@@ -208,6 +208,7 @@ v1.0 quick 130건: `.planning/milestones/v1.0-quick/README.md`. 이전 이력: [
 | 261125-lju | 탐침 — 정각 기준 시장별 µs 목록(칩 편집 · 전체 이동 · ⇄) + 경계 지도 축 값에 맞춤 · 먼 점 숨김 · 점 툴팁 최근접 | 2026-11-25 | 0d81f39e | [261125-lju-probe-abs-per-market](./quick/261125-lju-probe-abs-per-market/) |
 | 105 | relay 탐침 와이어 연결 — op 10 목록 모드 · 94 시장별 행 · kyobo_q16_combined · canSet 켬 (261125-lju 후속 · 마커 63e7632a) | 2026-11-25 | f444af4e | — |
 | 106 | 러쉬 주문 경계 지도 — 08:30 세그먼트 비활성(증권사 예약 주문) · 계획 고치기 칸 − 고정 접두(탐침 칩 규칙) · 계획 · 탐침 변경 이력 표 제거 · 「지금 › 바꿀 › 쐈다면」 미리보기 표 제거 (fast) | 2026-11-27 | a02b5d2a | — |
+| 107 | 러쉬 주문 경계 지도 — 계획 고치기 「전체 이동」 −10 ~ +10µs 8버튼(탐침 고치기와 공용 컴포넌트) (fast) | 2026-11-30 | b02d143c | — |
 | 107 | KB117(10.41.1.117) 개통 — radar-gw wgfwd · DOCKER-USER 9100·22 · AllowedIPs 일곱 /32 · 메타데이터 갱신 · alex-mac 적용 | 2026-11-30 | 7f1fb5a7 | — |
 
 ## Session Continuity
