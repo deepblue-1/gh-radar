@@ -14,11 +14,13 @@ import {
   planDraftCheck,
   sameOffsets,
   saveResultViewOf,
+  shiftPlanDraft,
   type LaunchPlanReread,
   type SaveTone,
 } from '@/lib/launch-plan-view';
 import { cn } from '@/lib/utils';
 
+import { LaunchShiftButtons } from './launch-shift-buttons';
 import { ADMIN_BUTTON_PRIMARY, ADMIN_BUTTON_SECONDARY, ReflectChip } from './reflect-chip';
 
 /**
@@ -32,6 +34,8 @@ import { ADMIN_BUTTON_PRIMARY, ADMIN_BUTTON_SECONDARY, ReflectChip } from './ref
  *   칸 순서는 자유 — 입력 중에는 칸을 움직이지 않고, 검증이 이른 시각부터 정렬한 값을 돌려줘 저장 · 미리보기는 정렬된 값이다
  *   (저장 뒤 칸이 정렬된 서버 값으로 다시 열린다 · fast-261125).
  *   09:00:30 = 「발사 시각」 한 칸(스테퍼 없음). 「첫 시각 + 간격」 · 「고르게 채우기」 도우미는 없다(Deferred).
+ * - 「전체 이동」 −10 ~ +10µs 8버튼(탐침 편집 칸과 같은 `LaunchShiftButtons` · 261130) — 모든 칸을 같이 옮긴다(`shiftPlanDraft`).
+ *   검증 오류 · 한 칸이라도 범위 밖이면 그 버튼 비활성 · 저장 중 비활성.
  * - 검증 위반 = 그 칸만 `aria-invalid` + 빨간 테두리 · `role=alert` 한 줄(shared 문구 원문) · 저장 비활성 · 입력값은 그대로.
  *   개수 위반(badIdx −1)은 칸 표시 없이 alert 만. 폭 위반(16:00 마지막 − 첫 > 500µs)은 마지막 칸에 표시.
  * - 「저장」 은 검증 통과 · 서버 값과 다름 · 저장 중 아님일 때만 켜진다. 「되돌리기」 = 서버 현재 값(같으면 비활성).
@@ -140,6 +144,17 @@ export function LaunchPlanEditor({
           <span className="text-[12px] text-[var(--muted-fg)] tabular-nums">{`${lim.minPieces} ~ ${lim.maxPieces}`}</span>
         </div>
       )}
+      <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1.5">
+        <span className={LABEL}>전체 이동</span>
+        <LaunchShiftButtons
+          slot="launch-plan-shift"
+          ariaPrefix="계획 전체"
+          shift={(d) => shiftPlanDraft(fire, draft, d)}
+          onDraft={onDraft}
+          disabled={saving}
+        />
+        <span className="text-[12px] break-keep text-[var(--muted-fg)]">µs · − 더 이르게 · + 더 늦게</span>
+      </div>
       <div className="flex min-w-0 flex-wrap items-center gap-3">
         <span className={LABEL}>{multi ? '조각 시각' : '발사 시각'}</span>
         <div className="flex min-w-0 flex-wrap gap-2">

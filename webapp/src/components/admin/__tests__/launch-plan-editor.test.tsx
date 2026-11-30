@@ -286,3 +286,37 @@ describe('LaunchPlanEditor — − 고정 접두(탐침 칩과 같은 규칙)', 
     expect(document.querySelector('table')).toBeNull();
   });
 });
+
+describe('LaunchPlanEditor — 전체 이동(261130 · 탐침 편집 칸과 같은 8버튼)', () => {
+  const shift = (d: number) => q(`[data-slot="launch-plan-shift"][data-delta="${d}"]`) as HTMLButtonElement;
+  const shifts = () => Array.from(document.querySelectorAll<HTMLButtonElement>('[data-slot="launch-plan-shift"]'));
+
+  it('16:00 — 8버튼 · −10 누르면 모든 칸이 정각 쪽에서 10µs 더 이르게 · 저장 켜짐 · aria-label 「계획 전체 −10µs」', () => {
+    render(<Harness />);
+    expect(shifts().map((b) => b.dataset.delta)).toEqual(['-10', '-5', '-3', '-1', '1', '3', '5', '10']);
+    expect(shift(-10).getAttribute('aria-label')).toBe(`계획 전체 ${M}10µs`);
+    fireEvent.click(shift(-10));
+    expect(inputs().map((i) => i.value)).toEqual(['360', '355', '335']);
+    expect(saveBtn()).not.toBeDisabled();
+    fireEvent.click(shift(10));
+    expect(inputs().map((i) => i.value)).toEqual(['350', '345', '325']);
+    expect(saveBtn()).toBeDisabled();
+  });
+
+  it('09:00:30 한 칸 — 정각을 넘으면 + 칩(−5 → +5)', () => {
+    render(<Harness fire="n0930" entry={{ ...N_ENTRY, offsets_us: [-5] }} />);
+    fireEvent.click(shift(10));
+    expect(inputs()[0]!.value).toBe('+5');
+  });
+
+  it('범위 밖으로 가는 버튼만 비활성 · 검증 오류면 전부 비활성 · 저장 중 전부 비활성', () => {
+    const { unmount } = render(<Harness entry={{ ...Q_ENTRY, offsets_us: [-2995] }} />);
+    expect(shift(-10).disabled).toBe(true);
+    expect(shift(-5).disabled).toBe(false);
+    type(inputs()[0]!, '');
+    expect(shifts().every((b) => b.disabled)).toBe(true);
+    unmount();
+    render(<Harness saving />);
+    expect(shifts().every((b) => b.disabled)).toBe(true);
+  });
+});

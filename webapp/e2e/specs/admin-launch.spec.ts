@@ -668,6 +668,15 @@ test.describe('어드민 발사 · 발사 계획(고치기)', () => {
     await expect(save, '서버 값과 같으면 저장 비활성').toBeDisabled();
 
     await expect(ed.getByLabel('2번 조각 시각(µs)'), '칩 원문 = 절댓값(앞 − 는 고정 접두)').toHaveValue('345');
+    // 전체 이동(261130) — −10 → 모든 칸 10µs 더 이르게 · +10 → 제자리(저장 비활성)
+    await expect(ed.locator('[data-slot="launch-plan-shift"]')).toHaveCount(8);
+    await ed.getByRole('button', { name: `계획 전체 ${MINUS}10µs` }).click();
+    for (const [i, v] of ['360', '355', '335'].entries()) {
+      await expect(ed.locator('[data-slot="launch-plan-input"]').nth(i)).toHaveValue(v);
+    }
+    await expect(save).toBeEnabled();
+    await ed.getByRole('button', { name: '계획 전체 +10µs' }).click();
+    await expect(save).toBeDisabled();
     await ed.getByLabel('2번 조각 시각(µs)').fill('340');
     await expect(save).toBeEnabled();
     await save.click();

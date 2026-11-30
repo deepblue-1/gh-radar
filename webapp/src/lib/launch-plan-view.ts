@@ -253,6 +253,22 @@ export function planDraftCheck(fire: LaunchFire, draft: readonly string[]): Laun
   return { ...check, message: `${label}은 숫자만 써요 — 정각 뒤는 앞에 + (${check.badIdx + 1}번)` };
 }
 
+/**
+ * 「전체 이동」(계획 편집 칸 · 탐침 `shiftLaunchTailProbeDraft` 와 같은 규칙) — 칸마다 delta µs 를 더한 칩 원문(칸 순서 그대로).
+ * null = 그 버튼 비활성(검증 오류 · 빈 초안 · 한 칸이라도 `LAUNCH_PLAN_LIMITS` 범위 밖). 폭은 이동으로 바뀌지 않는다.
+ */
+export function shiftPlanDraft(fire: LaunchFire, draft: readonly string[], delta: number): string[] | null {
+  if (draft.length === 0 || !planDraftCheck(fire, draft).ok) return null;
+  const lim = LAUNCH_PLAN_LIMITS[fire];
+  const out: string[] = [];
+  for (const c of draft) {
+    const v = parseLaunchTailProbeChip(c)! + delta;
+    if (v < lim.minUs || v > lim.maxUs) return null;
+    out.push(launchTailProbeChipText(v));
+  }
+  return out;
+}
+
 /** 입력 하나 반영 — 검증이 통과할 때만 `valid` 를 바꾼다(S9 · 검증은 `planDraftCheck` 한 벌). */
 export function planEditWithDraft(edit: LaunchPlanEdit, draft: string[]): LaunchPlanEdit {
   const check = planDraftCheck(edit.fire, draft);

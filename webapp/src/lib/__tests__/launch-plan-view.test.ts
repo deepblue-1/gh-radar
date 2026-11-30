@@ -19,6 +19,7 @@ import {
   maxChangeIdOf,
   panelPlanOf,
   planDraftCheck,
+  shiftPlanDraft,
   planEditOf,
   planEditWithDraft,
   planLineText,
@@ -839,5 +840,17 @@ describe('08:30 G2 계획(quick-261125-c2i)', () => {
     expect(planEditWithDraft(e, ['+20000']).valid).toEqual([20000]);
     expect(planEditWithDraft(e, ['+20001']).valid).toEqual([0]);
     expect(planEditWithDraft(e, ['1', '2']).valid).toEqual([0]);
+  });
+});
+
+describe('shiftPlanDraft(261130 · 계획 전체 이동)', () => {
+  it('칸 순서 그대로 delta 를 더한 칩 · 정각 넘으면 + · 범위 밖 · 검증 오류 · 빈 초안이면 null', () => {
+    expect(shiftPlanDraft('q16', ['345', '350'], -10)).toEqual(['355', '360']);
+    expect(shiftPlanDraft('n0930', ['5'], 10)).toEqual(['+5']);
+    expect(shiftPlanDraft('n0930', ['5'], 5)).toEqual(['0']);
+    expect(shiftPlanDraft('q16', ['2995'], -10)).toBeNull();
+    expect(shiftPlanDraft('q16', ['+995'], 10)).toBeNull();
+    expect(shiftPlanDraft('q16', ['345', ''], 1)).toBeNull();
+    expect(shiftPlanDraft('q16', [], 1)).toBeNull();
   });
 });

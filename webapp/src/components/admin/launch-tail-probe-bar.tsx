@@ -30,6 +30,7 @@ import {
 import { cn } from '@/lib/utils';
 
 import type { LaunchPlanSaveState } from './launch-plan-editor';
+import { LaunchShiftButtons } from './launch-shift-buttons';
 import { ADMIN_BUTTON_PRIMARY, ADMIN_BUTTON_SECONDARY, ReflectChip } from './reflect-chip';
 
 /**
@@ -212,10 +213,6 @@ function SummaryValue({
 // 편집 칸(목업 v4 `.ed`)
 // ─────────────────────────────────────────────────────────────────────────────
 
-/** 전체 이동 버튼 — 목업 SHIFTS(−10 −5 −3 −1 | +1 +3 +5 +10). */
-const SHIFT_LEFT = [-10, -5, -3, -1] as const;
-const SHIFT_RIGHT = [1, 3, 5, 10] as const;
-
 const MARKET_NAME: Record<LaunchMarket, string> = { K: '코스피', Q: '코스닥' };
 
 export interface LaunchTailProbeEditorProps {
@@ -243,8 +240,6 @@ export interface LaunchTailProbeEditorProps {
 
 const LABEL = 'min-w-[44px] shrink-0 text-[12.5px] font-semibold text-[var(--muted-fg)]';
 const HINT = 'text-[11.5px] break-keep text-[var(--muted-fg)]';
-const SHIFT_BTN =
-  'h-7 min-w-[34px] rounded-[7px] px-1 text-[12px] font-semibold text-[var(--fg)] tabular-nums enabled:hover:bg-[var(--card)] disabled:cursor-not-allowed disabled:opacity-35';
 const LINE_TONE: Record<SaveTone, string> = {
   ok: 'text-[var(--muted-fg)]',
   err: 'text-[var(--destructive)]',
@@ -286,25 +281,6 @@ export function LaunchTailProbeEditor({
   const view = result === null ? null : saveResultViewOf(result.result, fire, result.at, result.reread);
   const name = MARKET_NAME[market];
 
-  const shiftButton = (delta: number) => {
-    const next = shiftLaunchTailProbeDraft(fire, draft, delta);
-    const label = delta < 0 ? `−${-delta}` : `+${delta}`;
-    return (
-      <button
-        key={delta}
-        type="button"
-        data-slot="launch-tail-probe-shift"
-        data-delta={delta}
-        aria-label={`전체 ${label}µs`}
-        disabled={next === null || saving}
-        onClick={() => next !== null && onDraft(next)}
-        className={SHIFT_BTN}
-      >
-        {label}
-      </button>
-    );
-  };
-
   return (
     <div
       data-slot="launch-tail-probe-editor"
@@ -314,11 +290,13 @@ export function LaunchTailProbeEditor({
     >
       <div className="flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1.5">
         <span className={LABEL}>전체 이동</span>
-        <span className="inline-flex flex-wrap items-stretch gap-px rounded-[9px] bg-[var(--muted)] p-0.5">
-          {SHIFT_LEFT.map(shiftButton)}
-          <span aria-hidden className="mx-0.5 my-[5px] w-px bg-[var(--border-subtle)]" />
-          {SHIFT_RIGHT.map(shiftButton)}
-        </span>
+        <LaunchShiftButtons
+          slot="launch-tail-probe-shift"
+          ariaPrefix="전체"
+          shift={(d) => shiftLaunchTailProbeDraft(fire, draft, d)}
+          onDraft={onDraft}
+          disabled={saving}
+        />
         <span className={HINT}>{`µs · ${common ? '코스피 · 코스닥 공통' : `${name} 탐침만`} · − 더 이르게 · + 더 늦게`}</span>
       </div>
       <div className="flex min-w-0 items-start gap-x-2.5">
