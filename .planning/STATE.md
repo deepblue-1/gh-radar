@@ -211,6 +211,7 @@ v1.0 quick 130건: `.planning/milestones/v1.0-quick/README.md`. 이전 이력: [
 | 107 | 러쉬 주문 경계 지도 — 계획 고치기 「전체 이동」 −10 ~ +10µs 8버튼(탐침 고치기와 공용 컴포넌트) (fast) | 2026-11-30 | b02d143c | — |
 | 107 | KB117(10.41.1.117) 개통 — radar-gw wgfwd · DOCKER-USER 9100·22 · AllowedIPs 일곱 /32 · 메타데이터 갱신 · alex-mac 적용 | 2026-11-30 | 7f1fb5a7 | — |
 | 108 | 아이폰 트레이딩 화면 스크롤 밀림 — 스크롤 고정 미지원(WebKit)에서 위쪽 높이 변화만큼 창 스크롤 보정 훅 (fast) | 2026-12-01 | c358bc43 | — |
+| 109 | 러쉬 주문 경계 지도 — 「고치기」 하나로 발사 시각 · 탐침 한 칸에서 함께 고치기(목업 B · 전체 이동 하나가 켠 구역을 같이 옮김 · 저장 하나 = 바뀐 구역만 차례로) (fast) | 2026-12-01 | fbffdf1e | quick/261201-launch-unified-edit |
 
 ## Session Continuity
 
