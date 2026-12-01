@@ -5,6 +5,8 @@ import { LAUNCH_PLAN_LIMITS, type AdminServerResult, type LaunchFire } from '@gh
 import { commonPlanSplitText, planDraftCheck, type LaunchPlanReread } from '@/lib/launch-plan-view';
 import { cn } from '@/lib/utils';
 
+import { LaunchUsInput } from './launch-us-input';
+
 /**
  * 「발사 시각」 구역 — 경계 지도 패널 편집 칸(`LaunchPanelEditor` · 채택 목업 `mockup-launch-unified-edit` B · 261201) 안.
  * Phase 35 범위 7 · D-24 ~ D-28 · D-34 의 「계획 고치기」 편집 칸에서 전체 이동 · 되돌리기 · 저장 · 결과 줄을 떼어 패널 편집 칸으로
@@ -46,9 +48,6 @@ export const LAUNCH_EDIT_SECTION_TITLE = 'text-[12.5px] font-bold text-[var(--fg
 const LABEL = 'min-w-[44px] text-[12.5px] font-semibold text-[var(--muted-fg)]';
 const STEP_BTN =
   'inline-flex size-8 items-center justify-center text-[16px] text-[var(--fg)] disabled:cursor-not-allowed disabled:opacity-40';
-
-/** 입력값 거르기 — 숫자와 + 만 남긴다(탐침 칩과 같은 규칙 · 폰 숫자 키패드 · 붙여넣기). */
-const chipInputOf = (raw: string): string => raw.replace(/[^\d+]/g, '');
 
 export function LaunchPlanEditor({ gateway, fire, draft, onDraft, common = null }: LaunchPlanEditorProps) {
   const lim = LAUNCH_PLAN_LIMITS[fire];
@@ -105,24 +104,15 @@ export function LaunchPlanEditor({ gateway, fire, draft, onDraft, common = null 
                 )}
               >
                 {multi && <span className="text-[11.5px] font-bold text-[var(--muted-fg)]">{i + 1}</span>}
-                <span className="ml-auto inline-flex min-w-0 items-center">
-                  <span aria-hidden className="text-[14px] font-semibold text-[var(--fg)]">
-                    {s.trim().startsWith('+') ? '' : '−'}
-                  </span>
-                  <input
-                    data-slot="launch-plan-input"
-                    data-idx={i}
-                    inputMode="tel"
-                    autoComplete="off"
-                    aria-label={multi ? `${i + 1}번 조각 시각(µs)` : '발사 시각(µs)'}
-                    aria-invalid={bad ? true : undefined}
-                    value={s}
-                    onChange={(e) => setAt(i, chipInputOf(e.target.value))}
-                    // 글자 수만큼만 넓혀 − 접두가 숫자에 붙는다(ch = 숫자 한 칸 · 0.5ch 여유는 오른쪽).
-                    style={{ width: `${Math.max(s.length, 1) + 0.5}ch` }}
-                    className="max-w-[52px] min-w-0 border-0 bg-transparent text-left text-[14px] font-semibold text-[var(--fg)] tabular-nums outline-none"
-                  />
-                </span>
+                <LaunchUsInput
+                  className="ml-auto"
+                  data-slot="launch-plan-input"
+                  data-idx={i}
+                  aria-label={multi ? `${i + 1}번 조각 시각(µs)` : '발사 시각(µs)'}
+                  aria-invalid={bad ? true : undefined}
+                  value={s}
+                  onValue={(v) => setAt(i, v)}
+                />
                 <small className="text-[11.5px] text-[var(--muted-fg)]">µs</small>
               </label>
             );

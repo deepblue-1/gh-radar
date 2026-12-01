@@ -22,6 +22,7 @@ import {
 import { cn } from '@/lib/utils';
 
 import { LAUNCH_EDIT_SECTION_TITLE } from './launch-plan-editor';
+import { LaunchUsInput } from './launch-us-input';
 
 /**
  * 「탐침」 줄 · 편집 칸 · ⇄ — 경계 지도 시장 패널 안 「다음 발사 계획」 줄 바로 아래(quick-261125-lju · 채택 목업
@@ -199,9 +200,6 @@ export interface LaunchTailProbeEditorProps {
 
 const LABEL = 'min-w-[44px] shrink-0 text-[12.5px] font-semibold text-[var(--muted-fg)]';
 
-/** 입력값 거르기 — 숫자와 + 만 남긴다(폰 숫자 키패드 · 붙여넣기). */
-const chipInputOf = (raw: string): string => raw.replace(/[^\d+]/g, '');
-
 /**
  * 「탐침」 구역 — 제목(「탐침 n / 10발」) · 칩 한 묶음(− 고정 접두 · + 는 정각 뒤 · × 삭제 · 「+ 추가」) · alert(shared 검증 문구).
  * 전체 이동 · 되돌리기 · 저장 · 결과 줄은 패널 편집 칸(`LaunchPanelEditor`)이 발사 시각 구역과 함께 그린다. 상태는 지도 탭이 쥔다.
@@ -253,22 +251,12 @@ export function LaunchTailProbeEditor({
                   isBad && 'shadow-[inset_0_0_0_1.5px_var(--destructive)]',
                 )}
               >
-                <span aria-hidden className="w-2 text-[13.5px] font-semibold text-[var(--fg)]">
-                  {raw.trim().startsWith('+') ? '' : '−'}
-                </span>
-                <input
+                <LaunchUsInput
                   data-slot="launch-tail-probe-chip-input"
-                  inputMode="tel"
-                  autoComplete="off"
                   aria-label={`${name} 탐침 ${i + 1}번(정각 −µs)`}
                   aria-invalid={isBad ? true : undefined}
                   value={raw}
-                  onChange={(e) => {
-                    const next = [...draft];
-                    next[i] = chipInputOf(e.target.value);
-                    onDraft(next);
-                  }}
-                  className="w-10 border-0 bg-transparent text-right text-[13.5px] font-semibold text-[var(--fg)] tabular-nums outline-none"
+                  onValue={(v) => onDraft(draft.map((s, j) => (j === i ? v : s)))}
                 />
                 <small className="ml-0.5 text-[10.5px] text-[var(--muted-fg)]">µs</small>
                 {v !== null && !isBad && combined !== null && combined.has(v) && <CombinedMark title={combinedTitle} />}

@@ -226,7 +226,10 @@ describe('패널 편집 칸 「탐침」 구역(탐침만 고칠 수 있는 패�
   it('칩 — 숫자만은 「−」 접두 · 「+30」 은 접두 없음 · aria-label · inputMode tel · 칩 순서 = 원문 순서', () => {
     const { container } = ed({ draft: ['+30', '210'] });
     const cs = chips(container);
-    expect(cs.map((c) => c.firstElementChild!.textContent)).toEqual(['', M]);
+    expect(cs).toHaveLength(2);
+    // − 접두 = input 바로 앞 형제(발사 시각 칸과 같은 공용 입력 · 261201)
+    expect(inputs(container).map((i) => i.previousElementSibling!.textContent)).toEqual(['', M]);
+    expect(inputs(container).map((i) => i.style.width)).toEqual(['3.5ch', '3.5ch']);
     expect(inputs(container).map((i) => i.value)).toEqual(['+30', '210']);
     expect(inputs(container)[1]!.getAttribute('aria-label')).toBe('코스피 탐침 2번(정각 −µs)');
     expect(inputs(container)[0]!.getAttribute('inputmode')).toBe('tel');
