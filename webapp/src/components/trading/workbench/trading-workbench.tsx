@@ -212,6 +212,7 @@ import {
 import { breakoutFeedKey } from "@/lib/use-breakout-quotes";
 import { useAccumSignals } from "@/lib/use-accum-signals";
 import { useLeaveWarning } from "@/lib/use-leave-warning";
+import { useScrollAnchorFallback } from "@/lib/use-scroll-anchor-fallback";
 import { useTradingAlerts } from "@/lib/use-trading-alerts";
 import { holdingQuotePrice } from "@/lib/use-available-krw";
 import type { RelayStatus } from "@/lib/use-relay-socket";
@@ -1384,6 +1385,8 @@ function WorkbenchSurface() {
 
   /* ── ⑤ `wb` 폭 → 폰 밴드 ─────────────────────────────────────────── */
   const rootRef = useRef<HTMLDivElement>(null);
+  // iOS(WebKit)는 스크롤 고정이 없어 위쪽 돌파·매집 표에 줄이 들고 날 때 보던 카드가 밀린다 — 그때만 대신 붙잡는다.
+  useScrollAnchorFallback(rootRef);
   const [phoneBand, setPhoneBand] = useState<boolean | null>(null);
   const [singleColumnOnly, setSingleColumnOnly] = useState<boolean | null>(null);
   useEffect(() => {
