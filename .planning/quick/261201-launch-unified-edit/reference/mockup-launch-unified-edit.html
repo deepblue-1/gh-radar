@@ -1,0 +1,575 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>경계 지도 — 발사 시각 · 탐침 한 번에 고치기 목업</title>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css">
+<style>
+* { box-sizing: border-box; }
+html, body { margin: 0; touch-action: pan-y; }
+body { background: #0c0c0f; color: #ddd; font-family: -apple-system, 'Apple SD Gothic Neo', system-ui, sans-serif; }
+#nav { position: sticky; top: 0; z-index: 50; background: #0c0c0f; border-bottom: 1px solid #26262c; padding: 10px 16px; display: flex; flex-wrap: wrap; gap: 8px 18px; align-items: center; font-size: 13px; }
+#nav .g { display: flex; gap: 4px; align-items: center; flex-wrap: wrap; }
+#nav .l { color: #777; font-size: 12px; margin-right: 4px; }
+#nav button { font: inherit; background: #1b1b20; color: #bbb; border: 1px solid #2a2a31; border-radius: 7px; padding: 5px 10px; cursor: pointer; }
+#nav button.on { background: #f2f2f2; color: #111; border-color: #f2f2f2; font-weight: 700; }
+#nav .v button { font-weight: 700; }
+#desc { flex-basis: 100%; color: #9a9aa2; font-size: 12.5px; line-height: 1.65; }
+#desc b { color: #eee; }
+#stage { display: flex; justify-content: center; padding: 20px 12px 60px; overflow-x: auto; }
+
+.f {
+  --bg: #ffffff; --fg: #191f28; --fg-2: #333d4b; --muted: #f2f4f6; --muted-fg: #6b7684; --faint: #b0b8c1;
+  --border-subtle: #e5e8eb; --card: #ffffff; --band: #f7f8fa; --primary: #3182f6; --warn: #c98a00; --bad: #c8402f; --ok: #1f8a5b;
+  --gate: #7c5cff; --gate-band: rgba(124,92,255,.16);
+  --seg-on-bg: #ffffff; --seg-on-fg: #191f28; --seg-on-shadow: 0 1px 3px rgba(0,0,0,.1);
+  --font: 'Pretendard Variable', Pretendard, -apple-system, 'Apple SD Gothic Neo', sans-serif;
+  position: relative; flex: none; background: var(--bg); color: var(--fg-2); font-family: var(--font);
+  -webkit-font-smoothing: antialiased; word-break: keep-all; font-variant-numeric: tabular-nums;
+  box-shadow: 0 0 0 1px #2a2a30, 0 30px 80px rgba(0,0,0,.5); display: flex; border-radius: 12px; overflow: hidden;
+}
+.f.dark {
+  --bg: #0a0a0a; --fg: #ffffff; --fg-2: #e4e4e4; --muted: #2d2d2d; --muted-fg: #9e9e9e; --faint: #636363;
+  --border-subtle: #3d3d3d; --card: #151515; --band: #101013; --primary: #4c9bff; --warn: #e0a526; --bad: #ec6a57; --ok: #3fbf86;
+  --gate: #a48bff; --gate-band: rgba(164,139,255,.18);
+  --seg-on-bg: #4e4e4e; --seg-on-fg: #ffffff; --seg-on-shadow: none;
+}
+.f.phone { width: 390px; min-height: 844px; border-radius: 30px; }
+.f.desktop { width: 1280px; min-height: 760px; }
+.side { display: none; }
+.f.desktop .side { display: flex; flex-direction: column; gap: 2px; width: 232px; flex: none; padding: 18px 12px; background: var(--band); }
+.side .brand { font-weight: 700; font-size: 17px; padding: 4px 10px 16px; color: var(--fg); }
+.side a { display: flex; padding: 9px 10px; border-radius: 10px; color: var(--muted-fg); font-size: 15px; font-weight: 500; }
+.side a.sub { padding: 7px 10px 7px 38px; font-size: 14px; color: var(--fg-2); }
+.side a.sub.cur { background: var(--muted); color: var(--fg); font-weight: 600; }
+.col { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.appbar { display: flex; align-items: center; gap: 14px; height: 56px; padding: 0 16px; font-size: 19px; font-weight: 700; color: var(--fg); }
+.f.desktop .appbar { display: none; }
+.main { padding: 8px 16px 24px; display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+.f.desktop .main { padding: 24px 32px; max-width: 1120px; width: 100%; margin: 0 auto; }
+h1 { margin: 0; font-size: 22px; font-weight: 700; letter-spacing: -0.02em; color: var(--fg); }
+.tabs { display: flex; gap: 18px; border-bottom: 1px solid var(--border-subtle); font-size: 15px; font-weight: 600; }
+.tabs span { padding: 8px 2px 10px; color: var(--muted-fg); }
+.tabs span.on { color: var(--fg); box-shadow: inset 0 -2px 0 var(--fg); }
+.chips { display: flex; gap: 8px; overflow-x: auto; scrollbar-width: none; }
+.chip { flex: none; display: inline-flex; align-items: center; height: 30px; padding: 0 12px; border-radius: 999px; background: var(--muted); color: var(--muted-fg); font-size: 12.5px; font-weight: 600; white-space: nowrap; cursor: pointer; }
+.chip.sm { height: 26px; padding: 0 11px; }
+.chip.on { background: var(--fg); color: var(--bg); }
+.seg { display: inline-flex; background: var(--muted); border-radius: 10px; padding: 3px; gap: 2px; flex: none; }
+.seg span { font-size: 13px; font-weight: 600; padding: 5px 11px; border-radius: 8px; color: var(--muted-fg); white-space: nowrap; cursor: pointer; }
+.seg span.on { background: var(--seg-on-bg); color: var(--seg-on-fg); box-shadow: var(--seg-on-shadow); }
+.seg span.dis { opacity: .4; cursor: not-allowed; }
+.row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; min-width: 0; }
+.sp { flex: 1; }
+.f:not(.dark) .panel, .f:not(.dark) .kpi, .f:not(.dark) .card { box-shadow: inset 0 0 0 1px var(--border-subtle); }
+
+.note { background: var(--band); border-radius: 10px; padding: 8px 12px; font-size: 12.5px; color: var(--muted-fg); line-height: 1.5; }
+.lg { display: flex; flex-wrap: wrap; gap: 6px 16px; font-size: 12px; color: var(--muted-fg); padding: 0 4px; }
+.lg span { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+.kpis { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.kpi { background: var(--card); border-radius: 16px; padding: 12px 14px; display: flex; flex-direction: column; gap: 4px; font-size: 12.5px; color: var(--muted-fg); min-width: 0; }
+.kpi .t { font-size: 12px; font-weight: 600; }
+.kpi .r { display: flex; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.kpi .r b { font-weight: 600; margin-left: auto; }
+
+.panel, .card { background: var(--card); border-radius: 16px; padding: 12px 14px; display: flex; flex-direction: column; gap: 8px; font-size: 12.5px; color: var(--muted-fg); min-width: 0; }
+.panel .h, .card .h { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; }
+.panel .h b, .card .h b { font-weight: 700; color: var(--fg); font-size: 14px; }
+.panel .h small, .card .h small { color: var(--muted-fg); font-size: 12px; }
+.pl b { color: var(--primary); font-weight: 700; }
+.pl b.offc { color: var(--muted-fg); }
+.pl .last { margin-left: 6px; }
+.warnline { font-size: 12.5px; color: var(--warn); font-weight: 600; }
+.btn { font: inherit; display: inline-flex; align-items: center; justify-content: center; height: 30px; padding: 0 11px; border-radius: 9px; border: 0; background: var(--muted); color: var(--fg); font-size: 12.5px; font-weight: 600; white-space: nowrap; flex: none; cursor: pointer; }
+.btn.pri { background: var(--primary); color: #fff; }
+.btn:disabled { opacity: .4; cursor: not-allowed; }
+
+/* 편집 칸 */
+.ed { background: var(--band); border-radius: 16px; padding: 14px 14px 12px; display: flex; flex-direction: column; gap: 12px; color: var(--fg-2); font-size: 12.5px; }
+.f.dark .ed { background: #0f0f12; }
+.ed .blocks { display: flex; flex-direction: column; gap: 12px; }
+.f.desktop .ed .blocks.two { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+.blk { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.ed .blocks.two .blk, .ed .blocks.one-titled .blk { background: var(--card); border-radius: 12px; padding: 12px; }
+.blk .bt { font-size: 13px; font-weight: 700; color: var(--fg); }
+.sec { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.sec + .sec { border-top: 1px solid var(--border-subtle); padding-top: 10px; }
+.st { font-size: 12.5px; font-weight: 700; color: var(--fg); display: flex; align-items: center; gap: 8px; }
+.st small { font-weight: 500; color: var(--muted-fg); font-size: 11.5px; }
+.lab { min-width: 52px; flex: none; color: var(--muted-fg); font-size: 12.5px; font-weight: 600; }
+.hint { font-size: 11.5px; color: var(--muted-fg); }
+.alert { font-size: 12.5px; color: var(--bad); }
+
+.shift { display: inline-flex; flex-wrap: wrap; background: var(--muted); border-radius: 9px; padding: 2px; gap: 1px; }
+.shift button { font: inherit; border: 0; background: transparent; color: var(--fg); font-size: 12px; font-weight: 600; height: 28px; min-width: 34px; padding: 0 4px; border-radius: 7px; cursor: pointer; }
+.shift button:hover:not(:disabled) { background: var(--card); }
+.shift button:disabled { opacity: .35; cursor: not-allowed; }
+.shift .div { width: 1px; background: var(--border-subtle); margin: 5px 2px; }
+.tgl { display: inline-flex; gap: 4px; }
+.tgl label { display: inline-flex; align-items: center; gap: 5px; height: 28px; padding: 0 10px; border-radius: 999px; background: var(--muted); color: var(--muted-fg); font-size: 12px; font-weight: 600; cursor: pointer; user-select: none; }
+.tgl label.on { background: color-mix(in oklab, var(--primary) 16%, transparent); color: var(--primary); }
+.tgl input { display: none; }
+
+.stepper { display: inline-flex; align-items: center; background: var(--muted); border-radius: 10px; }
+.stepper button { font: inherit; border: 0; background: transparent; width: 32px; height: 32px; font-size: 16px; color: var(--fg); cursor: pointer; }
+.stepper button:disabled { opacity: .4; cursor: not-allowed; }
+.stepper b { min-width: 28px; text-align: center; font-size: 14px; color: var(--fg); }
+
+.cl { display: flex; flex-wrap: wrap; gap: 6px; min-width: 0; }
+.pc { display: inline-flex; align-items: center; gap: 6px; width: 104px; height: 34px; padding: 0 9px; border-radius: 10px; background: var(--muted); flex: none; }
+.pc.bad, .cc.bad { box-shadow: inset 0 0 0 1.5px var(--bad); }
+.pc .n { font-size: 11.5px; font-weight: 700; color: var(--muted-fg); }
+.pc .v { margin-left: auto; display: inline-flex; align-items: center; }
+.pc .sg, .cc .sg { color: var(--fg); font-size: 13.5px; font-weight: 600; width: 8px; }
+.pc input { font: inherit; width: 40px; border: 0; background: transparent; color: var(--fg); text-align: left; font-size: 14px; font-weight: 600; outline: none; font-variant-numeric: tabular-nums; }
+.pc small, .cc small { color: var(--muted-fg); font-size: 10.5px; }
+.cc { display: inline-flex; align-items: center; gap: 1px; background: var(--muted); border-radius: 9px; height: 32px; padding: 0 2px 0 8px; }
+.cc input { font: inherit; width: 40px; border: 0; background: transparent; color: var(--fg); text-align: right; font-size: 13.5px; font-weight: 600; outline: none; font-variant-numeric: tabular-nums; }
+.cc small { margin-left: 2px; }
+.cc .x { font: inherit; border: 0; background: transparent; color: var(--muted-fg); width: 24px; height: 26px; border-radius: 7px; font-size: 13px; cursor: pointer; }
+.cc .x:hover { color: var(--bad); }
+.cc.add { padding: 0 11px; color: var(--primary); font-weight: 600; font-size: 12.5px; cursor: pointer; border: 0; font-family: inherit; }
+.cc.add:disabled { opacity: .4; cursor: not-allowed; }
+.ch { display:inline-flex; align-items:center; justify-content:center; font-size:10px; font-weight:700; color:var(--primary); background:color-mix(in oklab, var(--primary) 14%, transparent); border-radius:5px; padding:0 4px; margin-left:3px; line-height:16px; }
+
+.foot { display: flex; flex-direction: column; gap: 8px; border-top: 1px solid var(--border-subtle); padding-top: 10px; }
+.res { display: flex; flex-direction: column; gap: 4px; }
+.res .ln { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 12.5px; }
+.res .ln .who { font-weight: 600; color: var(--fg-2); min-width: 92px; }
+.rc { font-size: 11px; font-weight: 600; border-radius: 6px; padding: 1px 7px; }
+.rc.ok { background: color-mix(in oklab, var(--ok) 18%, transparent); color: var(--ok); }
+.rc.err { background: color-mix(in oklab, var(--bad) 16%, transparent); color: var(--bad); }
+.rc.warn { background: color-mix(in oklab, var(--warn) 18%, transparent); color: var(--warn); }
+.res .ln.err .tx { color: var(--bad); }
+.res .ln.ok .tx { color: var(--muted-fg); }
+.chg { font-size: 12px; color: var(--muted-fg); }
+.chg b { color: var(--fg); font-weight: 600; }
+
+.chartwrap { overflow-x: auto; min-width: 0; }
+svg text { font-family: var(--font); font-size: 11px; fill: var(--muted-fg); }
+</style>
+</head>
+<body>
+<div id="nav">
+  <div class="g v"><span class="l">변형</span>
+    <button data-v="A" class="on">A 시장마다 한 칸</button>
+    <button data-v="B">B 시장마다 한 칸 · 이동 하나</button>
+    <button data-v="C">C 서버 한 칸(두 시장)</button>
+  </div>
+  <div class="g"><span class="l">상태</span>
+    <button data-s="view">보기</button>
+    <button data-s="edit" class="on">고치는 중</button>
+    <button data-s="one">탐침만 바뀜</button>
+    <button data-s="err">검증 오류</button>
+    <button data-s="ok">저장 — 둘 다 반영</button>
+    <button data-s="partial">저장 — 탐침만 실패</button>
+    <button data-s="legacy">탐침 모르는 서버</button>
+  </div>
+  <div class="g"><span class="l">서버</span>
+    <button data-g="kb" class="on">KB 120</button>
+    <button data-g="kyobo">교보 127</button>
+  </div>
+  <div class="g"><span class="l">기기</span>
+    <button data-d="phone" class="on">폰 390</button>
+    <button data-d="desktop">데스크톱</button>
+  </div>
+  <div class="g"><span class="l">테마</span>
+    <button data-t="light">라이트</button>
+    <button data-t="dark" class="on">다크</button>
+  </div>
+  <div id="desc"></div>
+</div>
+<div id="stage"></div>
+
+<script>
+const CAP = 10, SHIFTS = [10, 5, 3, 1];
+const LIM = { q16: { min: -3000, max: 1000, minP: 1, maxP: 10, span: 500 }, n: { min: -2000, max: 2000, minP: 1, maxP: 1, span: null } };
+const MKT = { K: '코스피', Q: '코스닥' };
+const ORDER = ['Q', 'K']; // 코스닥 → 코스피(LAUNCH_ORDER)
+const GW = { kb: 'KB 120', kyobo: '교보 127' };
+const FIRE_CLOCK = { q16: '16:00', n: '09:00:30' };
+const BASE = {
+  kb: {
+    q16: { plan: { K: [-260, -250, -240, -230, -220], Q: [-350, -345, -340, -335, -330] }, probe: { K: [-210, -200, -190, -180, -170], Q: [-320, -310, -300, -290, -280] } },
+    n: { plan: { K: [-40], Q: [-38] }, probe: { K: [-30, -20, -10, 0, 10], Q: [-28, -18, -8, 2, 12] } },
+  },
+  kyobo: {
+    q16: { plan: { K: [-260, -250, -240, -230, -220], Q: [-350, -345, -340, -335, -330] }, probe: { K: [-345, -210, -200, -190], Q: [-320, -310, -300] } },
+    n: { plan: { K: [-40], Q: [-40] }, probe: { K: [-30, -20, -10, 0, 10], Q: [-30, -20, -10, 0, 10] } },
+  },
+};
+const S = { v: 'A', s: 'edit', g: 'kb', d: (innerWidth < 640 ? 'phone' : 'phone'), t: 'dark', fire: 'q16', mv: { plan: true, probe: true } };
+let server, draft, open, result;
+
+const DAYS_K = {
+  q16: [
+    { d: '11/28', p: [-259, -249, -239, -228, -219], lo: -232, hi: -228 },
+    { d: '11/27', p: [-261, -251, -241, -231, -221], lo: -236, hi: -231 },
+    { d: '11/26', p: [-258, -248, -238, -229, -218], lo: -240, hi: -238 },
+    { d: '11/25', p: [-260, -250, -240, -230, -220], lo: -230, hi: -226 },
+  ],
+  n: [
+    { d: '11/28', p: [-41], lo: -41, hi: -35 }, { d: '11/27', p: [-39], lo: -45, hi: -39 },
+    { d: '11/26', p: [-40], lo: -40, hi: -33 }, { d: '11/25', p: [-42], lo: -48, hi: -42 },
+  ],
+};
+const DAYS = {};
+for (const f of ['q16', 'n']) {
+  const sh = f === 'q16' ? -90 : 2;
+  DAYS[f] = { K: DAYS_K[f], Q: DAYS_K[f].map(d => ({ d: d.d, p: d.p.map(v => v + sh), lo: d.lo + sh, hi: d.hi + sh })) };
+}
+
+const DESC = {
+  A: '<b>A — 시장 패널마다 「고치기」 하나</b>. 지금의 「계획 고치기」 · 「탐침 고치기」 두 버튼을 한 버튼으로 합친다. 열면 그 패널 안 한 칸에 <b>발사 시각</b>과 <b>탐침</b>이 위아래로 같이 있고, 각 구역에 지금처럼 「전체 이동」 이 따로 있다. 「되돌리기」 · 「저장」 은 하나.',
+  B: '<b>B — A 와 같은 칸인데 「전체 이동」 이 하나</b>. 칸 맨 위 이동 버튼 한 줄이 <b>발사 시각과 탐침을 같이</b> 옮긴다. 옆 「발사 시각」 · 「탐침」 켬/끔으로 하나만 옮길 수도 있다(기본 둘 다 켬). 경계가 밀렸을 때 계획과 탐침을 한 번에 옮기는 용도.',
+  C: '<b>C — 서버 하나를 한 칸에서</b>. 지도 위 「다음 발사 계획」 카드 하나에 코스닥 · 코스피의 발사 시각과 탐침이 다 있고(패널 안 계획 · 탐침 줄은 없어짐), 「고치기」 를 누르면 두 시장을 한 칸에서 고친다(데스크톱 2열 · 폰 위아래). 이동은 B 처럼 시장마다 하나. 저장 하나로 바뀐 것 전부.',
+};
+const COMMON_DESC = ' <b>공통</b>: 저장은 하나지만 실제로는 바뀐 것만 차례로 따로 보낸다(발사 시각 → 탐침 · 코스닥 → 코스피). 하나가 실패해도 나머지는 보내고, 결과는 항목마다 한 줄. 실패한 항목은 고친 값이 그대로 남아 「저장」 을 다시 누르면 그것만 다시 보낸다. 한 구역이라도 검증 오류면 저장이 꺼진다. 서버 「교보 127」 + 09:00:30 이면 발사 시각 · 탐침 둘 다 코스피 · 코스닥 공통 한 값.';
+
+const toStr = v => v > 0 ? '+' + v : String(-v);
+const parse = r => /^\+\d+$/.test(r) ? +r.slice(1) : /^\d+$/.test(r) ? -(+r) : NaN;
+const fmt = v => v > 0 ? `+${v}` : v === 0 ? '0' : `−${-v}`;
+const lim = () => LIM[S.fire];
+const common = () => S.g === 'kyobo' && S.fire === 'n';
+const key = m => common() ? 'K' : m;
+const legacy = () => S.s === 'legacy';
+const same = (a, b) => a.length === b.length && a.every((v, i) => v === b[i]);
+const sorted = a => a.slice().sort((x, y) => x - y);
+const nowHm = () => { const d = new Date(); return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`; };
+
+function init() {
+  const b = BASE[S.g][S.fire];
+  server = { plan: { K: b.plan.K.slice(), Q: b.plan.Q.slice() }, probe: { K: b.probe.K.slice(), Q: b.probe.Q.slice() } };
+  draft = { plan: { K: server.plan.K.map(toStr), Q: server.plan.Q.map(toStr) }, probe: { K: server.probe.K.map(toStr), Q: server.probe.Q.map(toStr) } };
+  open = S.s === 'view' ? null : (S.v === 'C' ? 'all' : key('K'));
+  result = null;
+  const k = key('K');
+  if (S.s === 'one') draft.probe[k] = server.probe[k].map(v => toStr(v + 3));
+  if (S.s === 'err') { draft.plan[k] = S.fire === 'q16' ? ['260', '250', '4000', '230', '220'] : ['4000']; draft.probe[k] = server.probe[k].map(v => toStr(v + 3)); }
+  if (S.s === 'legacy') draft.plan[k] = server.plan[k].map(v => toStr(v + 3));
+  if (S.s === 'edit') { draft.plan[k] = server.plan[k].map(v => toStr(v + 3)); draft.probe[k] = server.probe[k].map(v => toStr(v + 3)); }
+  if (S.s === 'ok') {
+    server.plan[k] = server.plan[k].map(v => v + 3); server.probe[k] = server.probe[k].map(v => v + 3);
+    draft.plan[k] = server.plan[k].map(toStr); draft.probe[k] = server.probe[k].map(toStr);
+    result = [
+      { who: whoOf(k, 'plan'), tone: 'ok', chip: `${GW[S.g]} · 반영`, text: `저장됨 · ${nowHm()} · 다음 ${FIRE_CLOCK[S.fire]} 발사부터` },
+      { who: whoOf(k, 'probe'), tone: 'ok', chip: `${GW[S.g]} · 반영`, text: `저장됨 · ${nowHm()} · 다음 ${FIRE_CLOCK[S.fire]} 발사부터` },
+    ];
+  }
+  if (S.s === 'partial') {
+    server.plan[k] = server.plan[k].map(v => v + 3); draft.plan[k] = server.plan[k].map(toStr);
+    draft.probe[k] = server.probe[k].map(v => toStr(v + 3));
+    result = [
+      { who: whoOf(k, 'plan'), tone: 'ok', chip: `${GW[S.g]} · 반영`, text: `저장됨 · ${nowHm()} · 다음 ${FIRE_CLOCK[S.fire]} 발사부터` },
+      { who: whoOf(k, 'probe'), tone: 'err', chip: `${GW[S.g]} · 실패`, text: `${GW[S.g]} 실패: 요청 거부(400) · 고친 탐침은 그대로 — 「저장」 이면 탐침만 다시 보내요` },
+    ];
+  }
+  if (common()) { for (const g of ['plan', 'probe']) { server[g].Q = server[g].K.slice(); draft[g].Q = draft[g].K.slice(); } }
+}
+function whoOf(k, g) {
+  const m = common() ? '공통' : MKT[k];
+  return `${m} ${g === 'plan' ? '발사 시각' : '탐침'}`;
+}
+
+// ── 검증(shared 문구 원문) ─────────────────────────────────────────────
+function checkPlan(raw) {
+  const L = lim(), label = S.fire === 'q16' ? '조각 시각' : '발사 시각';
+  if (raw.length < L.minP || raw.length > L.maxP) return { ok: false, bad: [], msg: L.maxP === 1 ? `${label}은 한 값이에요` : `조각 수는 ${L.minP} ~ ${L.maxP} 사이여야 해요` };
+  const vs = [];
+  for (let i = 0; i < raw.length; i++) {
+    const v = parse(raw[i]);
+    if (!Number.isFinite(v)) return { ok: false, bad: [i], msg: `${label}은 정수 µs 여야 해요 — ${i + 1}번` };
+    if (v < L.min || v > L.max) return { ok: false, bad: [i], msg: `${label}은 ${fmt(L.min)} ~ ${L.max}µs 사이여야 해요` };
+    vs.push(v);
+  }
+  const s = sorted(vs), span = s[s.length - 1] - s[0];
+  if (L.span !== null && span > L.span) return { ok: false, bad: [vs.lastIndexOf(s[s.length - 1])], msg: `${label}은 가장 이른 조각과 가장 늦은 조각 차이가 ${L.span}µs 이하여야 해요 — 지금 ${span}µs` };
+  return { ok: true, bad: [], values: s };
+}
+function checkProbe(raw) {
+  const L = lim();
+  if (raw.length > CAP) return { ok: false, bad: [], msg: `탐침은 0 ~ ${CAP}발이에요` };
+  const bad = []; let msg = null; const vs = [];
+  raw.forEach((r, i) => {
+    const v = parse(r);
+    if (!Number.isFinite(v)) { bad.push(i); msg ??= `탐침 시각은 숫자만 써요 — 정각 뒤는 앞에 + (${i + 1}번)`; }
+    else if (v < L.min || v > L.max) { bad.push(i); msg ??= `탐침 시각은 ${fmt(L.min)} ~ +${L.max}µs 사이여야 해요`; }
+    else vs.push(v);
+  });
+  return bad.length ? { ok: false, bad, msg } : { ok: true, bad: [], values: sorted(vs) };
+}
+const chk = (g, k) => g === 'plan' ? checkPlan(draft.plan[k]) : checkProbe(draft.probe[k]);
+const changedOf = (g, k) => { if (g === 'probe' && legacy()) return false; const c = chk(g, k); return c.ok && !same(c.values, sorted(server[g][k])); };
+const invalidOf = (g, k) => !(g === 'probe' && legacy()) && !chk(g, k).ok;
+const keysOpen = () => open === null ? [] : open === 'all' ? (common() ? ['K'] : ORDER) : [open];
+
+function shiftOf(g, k, d) {
+  const raw = draft[g][k]; if (raw.length === 0) return g === 'probe' ? [] : null;
+  const c = chk(g, k); if (!c.ok) return null;
+  const vs = raw.map(parse), L = lim();
+  if (vs.some(v => v + d < L.min || v + d > L.max)) return null;
+  return vs.map(v => toStr(v + d));
+}
+// B · C — 켠 구역(발사 시각 · 탐침)을 같이 옮긴다. 빈 탐침은 그냥 둔다.
+function shiftBoth(k, d) {
+  const gs = ['plan', 'probe'].filter(g => S.mv[g] && !(g === 'probe' && legacy()));
+  if (!gs.length) return null;
+  const out = {};
+  for (const g of gs) { const r = shiftOf(g, k, d); if (r === null) return null; out[g] = r; }
+  return out;
+}
+
+// ── ⇄ (교보 16:00 · 다른 시장과 같은 µs) ──────────────────────────────
+function shown(g, m) {
+  const k = key(m);
+  if (keysOpen().includes(k)) { const c = chk(g, k); if (c.ok) return c.values; }
+  return server[g][k];
+}
+function combinedSet(m) {
+  if (!(S.g === 'kyobo' && S.fire === 'q16')) return null;
+  const o = m === 'K' ? 'Q' : 'K';
+  return new Set([...server.plan[o], ...shown('probe', o)]);
+}
+const chMark = (m, v) => { const s = combinedSet(m); return s && s.has(v) ? `<span class="ch" title="${MKT[m === 'K' ? 'Q' : 'K']}과 같은 시각 — 한 번에 쏨">⇄</span>` : ''; };
+
+// ── 줄(보기) ──────────────────────────────────────────────────────────
+function planText(m) {
+  const vs = server.plan[key(m)];
+  const body = vs.map(v => `${fmt(v)}${chMark(m, v)}`).join(' · ');
+  return `<b>${S.fire === 'q16' ? vs.length + '조각 ' : ''}${body}µs</b>`;
+}
+function probeText(m) {
+  if (legacy()) return `<span class="warnline">이 서버 버전은 시장별 탐침을 몰라요 — 서버 업데이트 뒤 고칠 수 있어요 · 지금 뒤탐침 5발 10µs 간격</span>`;
+  const vs = sorted(server.probe[key(m)]);
+  if (!vs.length) return `탐침 <b class="offc">꺼짐</b> · 0발`;
+  const g = []; for (const v of vs) { const l = g[g.length - 1]; if (l && l.v === v) l.n++; else g.push({ v, n: 1 }); }
+  return `탐침 <b>${vs.length}발</b> · ${g.map(x => `${fmt(x.v)}${x.n > 1 ? '×' + x.n : ''}${chMark(m, x.v)}`).join(' · ')}µs`;
+}
+const lastText = '· 11-28 17:02 · ezmesya@…';
+
+// ── 편집 칸 조각 ─────────────────────────────────────────────────────
+function shiftBtns(attr, can) {
+  return `<span class="shift">${SHIFTS.map(d => `<button ${attr}="${-d}" ${can(-d) ? '' : 'disabled'}>−${d}</button>`).join('')}<span class="div"></span>${SHIFTS.slice().reverse().map(d => `<button ${attr}="${d}" ${can(d) ? '' : 'disabled'}>+${d}</button>`).join('')}</span>`;
+}
+function moveRowBoth(k) {
+  const probeOk = !legacy();
+  return `<div class="row" style="row-gap:6px"><span class="lab">전체 이동</span>${shiftBtns(`data-k="${k}" data-shb`, d => shiftBoth(k, d) !== null)}
+    <span class="tgl"><label class="${S.mv.plan ? 'on' : ''}"><input type="checkbox" data-mv="plan" ${S.mv.plan ? 'checked' : ''}>${S.mv.plan ? '✓ ' : ''}발사 시각</label>${probeOk ? `<label class="${S.mv.probe ? 'on' : ''}"><input type="checkbox" data-mv="probe" ${S.mv.probe ? 'checked' : ''}>${S.mv.probe ? '✓ ' : ''}탐침</label>` : ''}</span>
+    <span class="hint">µs · − 더 이르게 · + 더 늦게</span></div>`;
+}
+function planSec(k) {
+  const L = lim(), multi = L.maxP > 1, raw = draft.plan[k], c = checkPlan(raw);
+  const chips = raw.map((r, i) => `<label class="pc ${c.bad.includes(i) ? 'bad' : ''}">${multi ? `<span class="n">${i + 1}</span>` : ''}<span class="v"><span class="sg">${r.startsWith('+') ? '' : '−'}</span><input data-g="plan" data-k="${k}" data-i="${i}" value="${r}" inputmode="tel" aria-label="${i + 1}번 조각 시각(µs)"></span><small>µs</small></label>`).join('');
+  return `<div class="sec">
+    <div class="st">발사 시각${common() ? '<small>코스피 · 코스닥 공통 한 값</small>' : ''}</div>
+    ${multi ? `<div class="row"><span class="lab">조각 수</span><span class="stepper"><button data-step="-1" data-k="${k}" ${raw.length <= L.minP ? 'disabled' : ''}>−</button><b>${raw.length}</b><button data-step="1" data-k="${k}" ${raw.length >= L.maxP ? 'disabled' : ''}>+</button></span><span class="hint">${L.minP} ~ ${L.maxP}</span></div>` : ''}
+    ${S.v === 'A' ? `<div class="row"><span class="lab">전체 이동</span>${shiftBtns(`data-k="${k}" data-g="plan" data-sh`, d => shiftOf('plan', k, d) !== null)}<span class="hint">µs</span></div>` : ''}
+    <div class="row" style="align-items:flex-start"><span class="lab" style="padding-top:9px">${multi ? '조각' : '시각'}</span><div class="cl" style="flex:1">${chips}</div></div>
+    ${!multi && !common() ? '<div class="hint">이 시장 주문 전부가 이 시각에 붙어서 나가요</div>' : ''}
+    ${!multi && common() ? '<div class="hint">두 시장 주문이 한 묶음으로 이 시각에 나가요</div>' : ''}
+    ${!c.ok ? `<div class="alert" role="alert">${c.msg}</div>` : ''}
+  </div>`;
+}
+function probeSec(k, m) {
+  if (legacy()) return `<div class="sec"><div class="st">탐침</div><div class="warnline">이 서버 버전은 시장별 탐침을 몰라요 — 서버 업데이트 뒤 고칠 수 있어요</div></div>`;
+  const raw = draft.probe[k], c = checkProbe(raw);
+  const chips = raw.map((r, i) => { const v = parse(r); return `<span class="cc ${c.bad.includes(i) ? 'bad' : ''}"><span class="sg">${r.startsWith('+') ? '' : '−'}</span><input data-g="probe" data-k="${k}" data-i="${i}" value="${r}" inputmode="tel" aria-label="탐침 ${i + 1}번(정각 −µs)"><small>µs</small>${Number.isFinite(v) && !c.bad.includes(i) ? chMark(m, v) : ''}<button class="x" data-del="${i}" data-k="${k}" aria-label="탐침 ${i + 1}번 지우기">×</button></span>`; }).join('');
+  return `<div class="sec">
+    <div class="st">탐침<small>${raw.length} / ${CAP}발${common() ? ' · 코스피 · 코스닥 공통' : ''}</small></div>
+    ${S.v === 'A' ? `<div class="row"><span class="lab">전체 이동</span>${shiftBtns(`data-k="${k}" data-g="probe" data-sh`, d => raw.length > 0 && shiftOf('probe', k, d) !== null)}<span class="hint">µs</span></div>` : ''}
+    <div class="row" style="align-items:flex-start"><span class="lab" style="padding-top:7px">탐침</span><div class="cl" style="flex:1">${chips}<button class="cc add" data-add data-k="${k}" ${raw.length >= CAP ? 'disabled' : ''}>+ 추가</button></div></div>
+    ${!c.ok ? `<div class="alert" role="alert">${c.msg}</div>` : ''}
+  </div>`;
+}
+function block(k, titled) {
+  const title = common() ? '코스피 · 코스닥 공통' : MKT[k];
+  return `<div class="blk">${titled ? `<div class="bt">${title}</div>` : ''}${S.v !== 'A' ? moveRowBoth(k) : ''}${planSec(k)}${probeSec(k, k)}</div>`;
+}
+function editor() {
+  const ks = keysOpen();
+  const items = [];
+  for (const k of ks) for (const g of ['plan', 'probe']) if (changedOf(g, k)) items.push(whoOf(k, g));
+  const anyBad = ks.some(k => invalidOf('plan', k) || invalidOf('probe', k));
+  const pristine = ks.every(k => same(draft.plan[k], server.plan[k].map(toStr)) && same(draft.probe[k], server.probe[k].map(toStr)));
+  const canSave = items.length > 0 && !anyBad;
+  const two = S.v === 'C' && ks.length > 1;
+  return `<div class="ed">
+    <div class="blocks ${two ? 'two' : S.v === 'C' ? 'one-titled' : ''}">${ks.map(k => block(k, S.v === 'C')).join('')}</div>
+    <div class="foot">
+      <div class="hint">정각 기준 · 숫자만 치면 정각 −, 정각 뒤는 앞에 + · 저장할 때 이른 시각부터 정렬</div>
+      ${result ? `<div class="res">${result.map(r => `<div class="ln ${r.tone}"><span class="who">${r.who}</span><span class="rc ${r.tone}">${r.chip}</span><span class="tx">${r.text}</span></div>`).join('')}</div>` : ''}
+      <div class="row">
+        <span class="chg">${items.length ? `바뀐 것 <b>${items.join(' · ')}</b>` : anyBad ? '' : '바뀐 것 없음'}</span>
+        <span class="sp"></span>
+        <button class="btn" data-revert ${pristine ? 'disabled' : ''}>되돌리기</button>
+        <button class="btn pri" data-save ${canSave ? '' : 'disabled'}>저장</button>
+      </div>
+    </div>
+  </div>`;
+}
+
+// ── 지도 ────────────────────────────────────────────────────────────
+function axisOf(values, marks) {
+  const all = [...values, ...marks]; const lo = Math.min(...all), hi = Math.max(...all);
+  const wide = hi - lo > 40, pad = wide ? 8 : 3, unit = wide ? 10 : 1;
+  return [Math.floor((lo - pad) / unit) * unit, Math.ceil((hi + pad) / unit) * unit];
+}
+function niceStep(span, px) {
+  for (const c of [1, 2, 5, 10, 20, 25, 50, 100, 200, 250, 500, 1000]) if (span / c <= 12 && (c / span) * px >= 36) return c;
+  return 1000;
+}
+function chart(m) {
+  const W = S.d === 'desktop' ? 960 : 640, L = 48, R = 14, T = 20, RH = 24;
+  const k = key(m), days = DAYS[S.fire][m], plan = server.plan[k];
+  const editing = keysOpen().includes(k);
+  const dp = editing ? chk('plan', k) : null;
+  const draftPlan = dp && dp.ok && !same(dp.values, sorted(plan)) ? dp.values : [];
+  const probes = legacy() ? [] : shown('probe', m);
+  const [xmin, xmax] = axisOf(days.flatMap(d => d.p), [...plan, ...probes, ...draftPlan]);
+  const x = v => L + (v - xmin) / (xmax - xmin) * (W - L - R);
+  const H = T + days.length * RH + 16 + 22, yb = T + days.length * RH;
+  const step = niceStep(xmax - xmin, W - L - R);
+  let g = '';
+  for (let t = Math.ceil(xmin / step) * step; t <= xmax; t += step) {
+    g += `<line x1="${x(t)}" x2="${x(t)}" y1="${T - 6}" y2="${yb}" stroke="var(--border-subtle)"/><text x="${x(t)}" y="${H - 6}" text-anchor="middle">${fmt(t)}</text>`;
+  }
+  if (0 >= xmin && 0 <= xmax) g += `<line x1="${x(0)}" x2="${x(0)}" y1="${T - 10}" y2="${yb}" stroke="var(--fg-2)" stroke-width="1.5"/><text x="${x(0)}" y="${T - 12}" text-anchor="middle" style="fill:var(--fg)">정각</text>`;
+  days.forEach((d, i) => {
+    const y = T + i * RH + RH / 2;
+    g += `<text x="6" y="${y + 4}">${d.d}</text><rect x="${Math.min(x(d.lo), x(d.hi))}" y="${y - 8}" width="${Math.max(2, Math.abs(x(d.hi) - x(d.lo)))}" height="16" rx="3" fill="var(--gate-band)"/>`;
+    d.p.forEach(v => { g += `<circle cx="${x(v)}" cy="${y}" r="4" fill="${v <= d.lo ? 'var(--ok)' : 'var(--bad)'}" opacity=".9"/>`; });
+  });
+  plan.forEach(v => { g += `<line x1="${x(v)}" x2="${x(v)}" y1="${T - 4}" y2="${yb}" stroke="var(--primary)" stroke-dasharray="4 3"/>`; });
+  draftPlan.forEach((v, i) => { g += `<line x1="${x(v)}" x2="${x(v)}" y1="${T - 4}" y2="${yb}" stroke="var(--gate)" stroke-width="2.5"/><text x="${x(v)}" y="${T - 6}" text-anchor="middle" style="fill:var(--gate);font-weight:700;font-size:10px">${i + 1}</text>`; });
+  probes.forEach((v, i) => {
+    g += `<line x1="${x(v)}" x2="${x(v)}" y1="${T - 4}" y2="${yb}" stroke="var(--muted-fg)" stroke-dasharray="1.5 3"/>`;
+    g += `<path d="M${x(v)} ${yb + 2} l5 9 h-10 z" fill="none" stroke="var(--muted-fg)" stroke-width="1.3"><title>탐침 ${i + 1}번 ${fmt(v)}µs</title></path>`;
+  });
+  return `<svg width="${W}" height="${H}" viewBox="0 0 ${W} ${H}">${g}</svg>`;
+}
+
+// ── 화면 ────────────────────────────────────────────────────────────
+function panel(m) {
+  const k = key(m), isOpen = S.v !== 'C' && open === k && (common() ? m === 'K' || true : true);
+  // 공통(교보 N): 어느 패널에서 열어도 한 칸 — 편집 칸은 연 패널(코스피) 하나에만 그린다.
+  const showEd = S.v !== 'C' && open !== null && open !== 'all' && (common() ? m === (S.openM ?? 'K') : open === m);
+  return `<div class="panel">
+    <div class="h"><b>${GW[S.g]} ${MKT[m]}</b><small>${S.fire === 'q16' ? '16:00' : '09:00:30 N'} · 최근 4일 · 발사 4번</small></div>
+    ${S.v !== 'C' ? `
+      <div class="row pl"><span>다음 발사 계획</span>${planText(m)}<span class="last">${lastText}</span><span class="sp"></span><button class="btn" data-toggle data-m="${m}">${showEd ? '닫기' : '고치기'}</button></div>
+      <div class="row pl">${probeText(m)}</div>
+      ${showEd ? editor() : ''}` : ''}
+    <div class="chartwrap">${chart(m)}</div>
+  </div>`;
+}
+function planCard() {
+  const isOpen = open === 'all';
+  const rows = common()
+    ? `<div class="row pl"><span style="min-width:72px">공통</span>${planText('K')}</div><div class="row pl"><span style="min-width:72px"></span>${probeText('K')}</div>`
+    : ORDER.map(m => `<div class="row pl" style="align-items:flex-start"><span style="min-width:44px;font-weight:600;color:var(--fg-2)">${MKT[m]}</span><span style="display:flex;flex-direction:column;gap:4px;flex:1;min-width:0"><span>발사 ${planText(m)}</span><span>${probeText(m)}</span></span></div>`).join('');
+  return `<div class="card">
+    <div class="row"><div class="h"><b>다음 발사 계획</b><small>${GW[S.g]} · ${S.fire === 'q16' ? '16:00' : '09:00:30 N'} ${lastText}</small></div><span class="sp"></span><button class="btn" data-toggle-all>${isOpen ? '닫기' : '고치기'}</button></div>
+    ${rows}
+    ${isOpen ? editor() : ''}
+  </div>`;
+}
+function kpis() {
+  return `<div class="kpis">${ORDER.map(m => `<div class="kpi"><div class="t">${GW[S.g]} ${MKT[m]} · 4일</div>
+    <div class="r"><span>접수된 가장 이른</span><b style="color:var(--ok)">${fmt(Math.min(...DAYS[S.fire][m].map(d => d.lo)))}µs</b></div>
+    <div class="r"><span>거부된 가장 늦은</span><b style="color:var(--bad)">${fmt(Math.max(...DAYS[S.fire][m].map(d => d.hi)))}µs</b></div>
+    <div class="r"><span>다음 첫 조각</span><b style="color:var(--primary)">${fmt(server.plan[key(m)][0])}µs</b></div></div>`).join('')}</div>`;
+}
+function legend() {
+  const drafting = keysOpen().some(k => { const c = chk('plan', k); return c.ok && !same(c.values, sorted(server.plan[k])); });
+  return `<div class="lg">
+    <span><i style="width:10px;height:10px;border-radius:50%;background:var(--ok)"></i>접수</span>
+    <span><i style="width:10px;height:10px;border-radius:50%;background:var(--bad)"></i>${S.fire === 'n' ? '101·515 거부' : '101 거부(너무 이름)'}</span>
+    <span><i style="width:16px;height:10px;border-radius:2px;background:var(--gate-band)"></i>그날 경계(마지막 거부 ~ 첫 접수)</span>
+    <span><i style="width:2px;height:14px;background:var(--primary)"></i>다음 발사 계획(${S.fire === 'q16' ? '조각마다 점선' : '시각'})</span>
+    ${legacy() ? '' : '<span><svg width="12" height="12" viewBox="0 0 12 12"><path d="M6 0 V4" stroke="var(--muted-fg)" stroke-dasharray="1.5 1.5"/><path d="M6 4 l3.6 6.5 h-7.2 z" fill="none" stroke="var(--muted-fg)" stroke-width="1.2"/></svg>예정 탐침</span>'}
+    ${S.g === 'kyobo' && S.fire === 'q16' ? '<span><span class="ch">⇄</span>다른 시장과 한 번에 쏨</span>' : ''}
+    ${drafting ? '<span><i style="width:3px;height:14px;background:var(--gate)"></i>바꿀 계획(저장 전 · 번호 = 조각)</span>' : ''}
+  </div>`;
+}
+
+function render() {
+  const f = document.createElement('div');
+  f.className = `f ${S.d} ${S.t}`;
+  f.innerHTML = `
+    <div class="side"><div class="brand">gh-radar</div><a>대시보드</a><a>관리</a><a class="sub">사용자</a><a class="sub cur">발사</a></div>
+    <div class="col"><div class="appbar">☰ 발사</div><div class="main">
+      ${S.d === 'desktop' ? '<h1>발사</h1>' : ''}
+      <div class="tabs"><span>주문</span><span class="on">경계 지도</span></div>
+      <div class="chips"><span class="chip ${S.g === 'kb' ? 'on' : ''}" data-gw="kb">KB 120</span><span class="chip">KB 121</span><span class="chip">교보 119</span><span class="chip ${S.g === 'kyobo' ? 'on' : ''}" data-gw="kyobo">교보 127</span></div>
+      <div class="row"><span class="chips"><span class="chip sm on">최근 10일</span><span class="chip sm">20일</span><span class="chip sm">전체</span></span>
+        <span class="seg"><span class="dis" title="08:30 은 증권사 예약 주문을 써요 — 경계 지도 없음">08:30</span><span data-fire="n" class="${S.fire === 'n' ? 'on' : ''}">09:00:30</span><span data-fire="q16" class="${S.fire === 'q16' ? 'on' : ''}">16:00</span></span></div>
+      ${legend()}
+      <div class="note">저장하면 서버 재기동 없이 다음 발사부터 적용돼요. 발사 1초 전(15:59:59 · 09:00:29) 이후에 저장하면 그다음 발사부터 적용돼요.</div>
+      ${kpis()}
+      ${S.v === 'C' ? planCard() : ''}
+      ${ORDER.map(panel).join('')}
+    </div></div>`;
+  const st = document.getElementById('stage'); st.innerHTML = ''; st.appendChild(f);
+  document.getElementById('desc').innerHTML = DESC[S.v] + COMMON_DESC;
+  wire(f);
+}
+function touched() { result = null; }
+function wire(f) {
+  const K = el => el.dataset.k;
+  f.querySelectorAll('input[data-i]').forEach(inp => inp.oninput = () => {
+    const g = inp.dataset.g, k = K(inp), i = +inp.dataset.i;
+    draft[g][k][i] = inp.value.replace(/[^\d+]/g, ''); touched();
+    const pos = inp.selectionStart; render();
+    const a = document.querySelector(`input[data-g="${g}"][data-k="${k}"][data-i="${i}"]`); if (a) { a.focus(); a.setSelectionRange(pos, pos); }
+  });
+  f.querySelectorAll('[data-sh]').forEach(b => b.onclick = () => { const r = shiftOf(b.dataset.g, K(b), +b.dataset.sh); if (r) { draft[b.dataset.g][K(b)] = r; touched(); render(); } });
+  f.querySelectorAll('[data-shb]').forEach(b => b.onclick = () => { const r = shiftBoth(K(b), +b.dataset.shb); if (r) { for (const g in r) draft[g][K(b)] = r[g]; touched(); render(); } });
+  f.querySelectorAll('[data-mv]').forEach(c => c.onchange = () => { S.mv[c.dataset.mv] = c.checked; render(); });
+  f.querySelectorAll('[data-step]').forEach(b => b.onclick = () => {
+    const k = K(b), raw = draft.plan[k];
+    draft.plan[k] = +b.dataset.step > 0 ? [...raw, raw[raw.length - 1] ?? '0'] : raw.slice(0, -1); touched(); render();
+  });
+  f.querySelectorAll('[data-del]').forEach(b => b.onclick = () => { draft.probe[K(b)].splice(+b.dataset.del, 1); touched(); render(); });
+  f.querySelectorAll('[data-add]').forEach(b => b.onclick = () => {
+    const k = K(b), ns = draft.probe[k].map(parse).filter(Number.isFinite);
+    const last = ns.length ? Math.max(...ns) : Math.max(...server.plan[k]);
+    draft.probe[k].push(toStr(Math.min(lim().max, last + 10))); touched(); render();
+  });
+  f.querySelectorAll('[data-revert]').forEach(b => b.onclick = () => { for (const k of keysOpen()) for (const g of ['plan', 'probe']) draft[g][k] = server[g][k].map(toStr); touched(); render(); });
+  f.querySelectorAll('[data-save]').forEach(b => b.onclick = () => {
+    const out = [];
+    for (const k of keysOpen()) for (const g of ['plan', 'probe']) if (changedOf(g, k)) {
+      server[g][k] = chk(g, k).values; draft[g][k] = server[g][k].map(toStr);
+      if (common()) { server[g].Q = server[g].K.slice(); draft[g].Q = draft[g].K.slice(); }
+      out.push({ who: whoOf(k, g), tone: 'ok', chip: `${GW[S.g]} · 반영`, text: `저장됨 · ${nowHm()} · 다음 ${FIRE_CLOCK[S.fire]} 발사부터` });
+    }
+    result = out; render();
+  });
+  f.querySelectorAll('[data-toggle]').forEach(b => b.onclick = () => {
+    const m = b.dataset.m, k = key(m);
+    const isOpen = open === k && (!common() || S.openM === m);
+    for (const kk of keysOpen()) for (const g of ['plan', 'probe']) draft[g][kk] = server[g][kk].map(toStr);
+    if (isOpen) open = null; else { open = k; S.openM = m; }
+    result = null; render();
+  });
+  f.querySelectorAll('[data-toggle-all]').forEach(b => b.onclick = () => {
+    for (const k of ORDER) for (const g of ['plan', 'probe']) draft[g][k] = server[g][k].map(toStr);
+    open = open === 'all' ? null : 'all'; result = null; render();
+  });
+  f.querySelectorAll('[data-fire]').forEach(s => s.onclick = () => { S.fire = s.dataset.fire; S.openM = 'K'; init(); render(); });
+  f.querySelectorAll('[data-gw]').forEach(s => s.onclick = () => { S.g = s.dataset.gw; S.openM = 'K'; navSync(); init(); render(); });
+}
+function navSync() { document.querySelectorAll('#nav [data-g]').forEach(x => x.classList.toggle('on', x.dataset.g === S.g)); }
+document.querySelectorAll('#nav button').forEach(b => b.onclick = () => {
+  const k = b.dataset.v ? 'v' : b.dataset.s ? 's' : b.dataset.g ? 'g' : b.dataset.d ? 'd' : 't';
+  document.querySelectorAll(`#nav [data-${k}]`).forEach(x => x.classList.toggle('on', x === b));
+  S[k] = b.dataset[k];
+  if (k === 'v' || k === 's' || k === 'g') { S.openM = 'K'; init(); }
+  render();
+});
+S.openM = 'K';
+init(); render();
+</script>
+</body>
+</html>

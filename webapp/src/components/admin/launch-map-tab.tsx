@@ -66,9 +66,10 @@ import { cn } from '@/lib/utils';
 
 import { LaunchGateChart } from './launch-gate-chart';
 import { LaunchFireSeg } from './launch-orders-tab';
+import { LaunchPanelEditor, type LaunchPanelSaveTargets } from './launch-panel-editor';
 import { LaunchPlanBar } from './launch-plan-bar';
-import { LaunchPlanEditor, type LaunchPlanSaveState } from './launch-plan-editor';
-import { CombinedMark, LaunchTailProbeEditor, LaunchTailProbeLine } from './launch-tail-probe-bar';
+import type { LaunchPlanSaveState } from './launch-plan-editor';
+import { CombinedMark, LaunchTailProbeLine } from './launch-tail-probe-bar';
 
 /**
  * 경계 지도 탭 (Phase 35 · D-15 ~ D-18 · 채택 목업 `mockup-launch-gate-map.html` — 프리셋 칩 · 리본 켬 · 09:00:30 합패널).
@@ -87,8 +88,11 @@ import { CombinedMark, LaunchTailProbeEditor, LaunchTailProbeLine } from './laun
  *   (발사 세그먼트 · 범위 칩을 바꿔도 다시 부르지 않는다). 서버 계획이 ok 면 조각마다 점선 + 패널 「다음 발사 계획」 줄,
  *   서버 실패 · 조회 실패면 최신 머리 값(`mapNextOffsetOf`) 하나로 대신 그린다. 404(배포 전 · D-35)면 계획 기능을 숨기고
  *   35-08 그대로 머리 값 점선만. 상수로 박지 않는다 — 머리가 없거나 값이 null 이면 「—」 · 점선 없음.
- * - 계획 고치기(범위 7 · D-24 ~ D-28): 편집 칸은 한 번에 한 패널 — 다른 패널을 열면 앞 편집이 닫히고, 발사 세그먼트가
- *   바뀌면 닫힌다(편집의 fire 가 지금 fire 와 다르면 닫힌 것으로 본다). 「저장」 = PUT 1건 → 응답 plan · change 로 계획 상태만
+ * - 고치기(범위 7 · D-24 ~ D-28 → 261201 채택 목업 B): 패널의 「고치기」 하나가 그 패널의 발사 시각(`edit`)과 탐침(`tpEdit`)을 한
+ *   편집 칸(`LaunchPanelEditor`)에서 함께 연다 — 고칠 수 있는 쪽만(서버 계획 · 탐침 set/off). 편집 칸은 한 번에 한 패널 — 다른
+ *   패널을 열면 앞 편집이 닫히고, 발사 세그먼트가 바뀌면 닫힌다(편집의 fire 가 지금 fire 와 다르면 닫힌 것으로 본다).
+ *   「저장」 하나 = 바뀐 구역만 차례로(발사 시각 `savePlan` → 탐침 `saveTailProbe` · 앞이 실패해도 뒤는 보낸다) · 결과는 구역마다.
+ *   발사 시각 저장 = PUT 1건 → 응답 plan · change 로 계획 상태만
  *   바꾼다(Pitfall S6 — 지도 재조회 없음). server 가 4xx 로 거부하면(401 세션 만료 · 400 등 — 35 R2-IN-01) 확정 「실패」 로
  *   보이고 다시 읽지 않는다. 결과를 모르면(응답 timeout · 그 밖 요청 실패(throw) — 35 CR-01) 「응답 없음」 으로
  *   보이고 계획을 1회 다시 읽는다(`planNeedsReload` · 요청 실패는 늘). 「미반영」 으로 단정하지 않는다. 저장 ok 인데 응답 plan 이
@@ -107,11 +111,11 @@ import { CombinedMark, LaunchTailProbeEditor, LaunchTailProbeLine } from './laun
  * - 탐침(quick-261125-lju · 채택 목업 `mockup-probe-per-market-v4` · 앞선 개수 · 간격 막대를 대체): 시장 패널마다 「다음 발사 계획」
  *   줄 바로 아래 「탐침」 줄(`LaunchTailProbeLine` — 정각 기준 µs 목록 · 시장별). 값은 같은 `GET /plan` 응답의 그 서버 `tail_probes` 의
  *   (profile, market) 행 — 계획 404(absent)면 줄 자체가 없고, 계획을 못 읽었으면 「탐침 값을 읽지 못했어요」, 그 시장 목록이 없으면
- *   (구 서버 · relay 와이어 대기 — 지금 운영) 경고색 「이 서버 버전은 시장별 탐침을 몰라요 …」 · 고치기 버튼 없음.
- *   「탐침 고치기」(set · off 일 때만) → 그 패널 안 칩 편집 칸 · 「저장」 = 정렬한 값으로 PUT `/tail-probe/:gateway/:fire` 1건 — 계획
+ *   (구 서버 · relay 와이어 대기 — 지금 운영) 경고색 「이 서버 버전은 시장별 탐침을 몰라요 …」 · 편집 칸에 탐침 구역 없음.
+ *   탐침 구역(set · off 일 때만) 저장 = 정렬한 값으로 PUT `/tail-probe/:gateway/:fire` 1건 — 계획
  *   저장과 같은 흐름(응답 plan · change 로 상태만 바꾼다 · 결과 모름이면 1회 다시 읽기 · 4xx 는 확정 실패 · 세대 가드 · `reloadPlan`).
  *   교보 09:00:30 N 은 공통 한 목록 — 두 패널이 K 행을 읽고 어느 패널에서 저장해도 market K 1건(gh-trade 가 두 행을 맞춘다).
- *   계획 편집 칸과 탐침 편집 칸은 시장 상관없이 **한 번에 하나만** 열린다. 서버 칩 · 발사 세그먼트를 바꾸면 닫힌다.
+ *   편집 칸은 시장 상관없이 **한 번에 하나만** 열린다. 서버 칩 · 발사 세그먼트를 바꾸면 닫힌다.
  *   지도 표식(muted 점선 + 빈 삼각형 · 범례 「예정 탐침」)은 정각 기준 절대 µs 그대로 — 편집 중인 패널은 유효 초안(data-src draft).
  *   ⇄(「다른 시장과 한 번에 쏨」)는 `tailProbeCombinedOn`(교보 16:00 · 94 bool `kyobo_q16_combined` true)일 때만 — 다른 시장의 계획 ·
  *   탐침과 같은 µs 인 값(계획 줄 · 탐침 줄 · 편집 칩)에 붙고 범례 항목이 생긴다. 칸이 없으면(지금 와이어) 꺼짐.
@@ -203,26 +207,19 @@ export function LaunchMapTab({ gw, fire, range, onFire, onRange }: LaunchMapTabP
     setTpLastSave(null);
   };
 
-  const onEdit = (target: LaunchEditTarget | null) => {
+  // 「고치기」(그 패널의 발사 시각 · 탐침 — 고칠 수 있는 쪽만) · 「닫기」(null). 열면 다른 패널 편집 칸을 닫는다(한 번에 하나).
+  const onPanelEdit = (target: LaunchPanelEditTarget | null) => {
     setLastSave(null);
-    setEdit(target === null ? null : planEditOf(target.gateway, target.market, fire, target.offsets));
-    // 한 번에 하나 — 계획 편집 칸을 열면 탐침 칸을 닫는다.
-    if (target !== null) {
-      setTpEdit(null);
-      setTpLastSave(null);
-    }
-  };
-
-  // 「탐침 고치기」(그 패널 시장 · 서버 값) · 「닫기」(null). 열면 계획 편집 칸과 다른 시장 탐침 칸을 닫는다(한 번에 하나).
-  const onTailProbeEdit = (target: LaunchTailProbeTarget | null) => {
-    // 08:30(G2)은 탐침이 없다(인박스 ⓑ) — 줄을 그리지 않으니 오지 않지만 타입으로도 막는다.
-    if (!isLaunchTailProbeFire(fire)) return;
     setTpLastSave(null);
-    setTpEdit(target === null ? null : tailProbeEditOf(gw, fire, target.market, target.base));
-    if (target !== null) {
+    if (target === null) {
       setEdit(null);
-      setLastSave(null);
+      setTpEdit(null);
+      return;
     }
+    const { plan: p, tailProbe: t } = target;
+    setEdit(p === null ? null : planEditOf(p.gateway, p.market, fire, p.offsets));
+    // 08:30(G2)은 탐침이 없다(인박스 ⓑ) — 탐침 대상이 오지 않지만 타입으로도 막는다.
+    setTpEdit(t === null || !isLaunchTailProbeFire(fire) ? null : tailProbeEditOf(gw, fire, t.market, t.base));
   };
 
   const onTailProbeDraft = (draft: string[]) => {
@@ -280,8 +277,9 @@ export function LaunchMapTab({ gw, fire, range, onFire, onRange }: LaunchMapTabP
     );
   };
 
-  const onSave = () => {
-    if (editing === null || saving !== null) return;
+  // 발사 시각 저장 — 끝나면(결과 줄까지 정한 뒤) resolve. 탐침 저장이 이 뒤에 이어진다(`onSaveAll`).
+  const savePlan = (): Promise<void> => {
+    if (editing === null || saving !== null) return Promise.resolve();
     const { gateway, market, fire: f, valid, draft } = editing;
     // 응답 때 편집 칸을 저장 값으로 다시 열어도 되나 — 같은 칸이고 저장 중에 입력을 고치지 않았을 때만(35 IN-03 · 저장 중
     // 친 초안을 덮어쓰지 않는다).
@@ -359,17 +357,16 @@ export function LaunchMapTab({ gw, fire, range, onFire, onRange }: LaunchMapTabP
         },
       );
     };
-    send(0)
-      .finally(() => setSaving(null));
+    return send(0).finally(() => setSaving(null));
   };
 
-  // 탐침 저장 — `onSave` 와 같은 흐름(세대 가드 · 다시 읽기 · 4xx 확정 실패 · throw = 결과 모름). 보낼 값 = 검증 통과 정렬 값 ·
+  // 탐침 저장 — `savePlan` 과 같은 흐름(세대 가드 · 다시 읽기 · 4xx 확정 실패 · throw = 결과 모름). 보낼 값 = 검증 통과 정렬 값 ·
   // 저장 시장 = `tailProbeSaveMarketOf`(교보 N 공통 = K) · PUT 1건.
-  const onTailProbeSave = () => {
-    if (tpEditing === null || tpSaving !== null) return;
+  const saveTailProbe = (): Promise<void> => {
+    if (tpEditing === null || tpSaving !== null) return Promise.resolve();
     const { gateway, fire: f, market, draft } = tpEditing;
     const check = validateLaunchTailProbeDraft(f, draft);
-    if (!check.ok) return;
+    if (!check.ok) return Promise.resolve();
     const offsets = check.values;
     const saveMarket = tailProbeSaveMarketOf(gateway, f, market);
     const sentMarkets: LaunchMarket[] = isCommonLaunchPlan(gateway, f) ? ['K', 'Q'] : [saveMarket];
@@ -389,7 +386,7 @@ export function LaunchMapTab({ gw, fire, range, onFire, onRange }: LaunchMapTabP
       setTpLastSave((l) => (l !== null && l.id === id ? { ...l, save: { ...l.save, reread } } : l));
     setTpSaving(key);
     setTpLastSave(null);
-    saveLaunchTailProbe(gateway, f, saveMarket, offsets)
+    return saveLaunchTailProbe(gateway, f, saveMarket, offsets)
       .then(
         (resp) => {
           const ok = resp.result.outcome === 'ok';
@@ -428,6 +425,16 @@ export function LaunchMapTab({ gw, fire, range, onFire, onRange }: LaunchMapTabP
       .finally(() => setTpSaving(null));
   };
 
+  // 패널 편집 칸 「저장」 하나 — 바뀐 구역만 차례로(발사 시각 → 탐침). 앞 구역이 실패해도 뒤 구역은 보낸다(서로 다른 설정 ·
+  // 결과는 구역마다). 두 결과 줄은 먼저 비운다(이번에 안 보낸 구역의 옛 결과가 남지 않게). 두 저장 모두 클릭 때의 초안을 보낸다.
+  const onSaveAll = (targets: LaunchPanelSaveTargets) => {
+    if (saving !== null || tpSaving !== null) return;
+    setLastSave(null);
+    setTpLastSave(null);
+    const first = targets.plan ? savePlan() : Promise.resolve();
+    void first.then(() => (targets.tailProbe ? saveTailProbe() : undefined));
+  };
+
   return (
     <LaunchMapView
       status={phase.kind}
@@ -443,15 +450,13 @@ export function LaunchMapTab({ gw, fire, range, onFire, onRange }: LaunchMapTabP
       onRange={onRange}
       onRetry={() => setAttempt((n) => n + 1)}
       editing={editing}
-      onEdit={onEdit}
+      onPanelEdit={onPanelEdit}
       onDraft={onDraft}
-      onSave={onSave}
+      onSave={onSaveAll}
       saving={editing !== null && saving === planEditKeyOf(editing)}
       lastSave={editing !== null && lastSave?.key === planEditKeyOf(editing) ? lastSave.save : null}
       tpEditing={tpEditing}
-      onTailProbeEdit={onTailProbeEdit}
       onTailProbeDraft={onTailProbeDraft}
-      onTailProbeSave={onTailProbeSave}
       tpSaving={tpEditing !== null && tpSaving === tpKeyOf(tpEditing)}
       tpLastSave={tpEditing !== null && tpLastSave?.key === tpKeyOf(tpEditing) ? tpLastSave.save : null}
     />
@@ -462,17 +467,23 @@ const tpKeyOf = (e: Pick<LaunchTailProbeEdit, 'gateway' | 'fire' | 'market'>): s
 
 const planEditKeyOf = (e: Pick<LaunchPlanEdit, 'gateway' | 'market' | 'fire'>): string => `${e.gateway}|${e.market}|${e.fire}`;
 
-/** 「탐침 고치기」 대상 — 그 패널 시장과 서버 현재 목록(교보 N 공통이면 K 행). */
+/** 탐침 구역 대상 — 그 패널 시장과 서버 현재 목록(교보 N 공통이면 K 행). */
 export interface LaunchTailProbeTarget {
   market: LaunchMarket;
   base: readonly number[];
 }
 
-/** 「계획 고치기」 대상 — 그 패널 서버 × 시장과 서버 현재 값. */
+/** 발사 시각 구역 대상 — 그 패널 서버 × 시장과 서버 현재 값(교보 N 공통이면 N/K 값). */
 export interface LaunchEditTarget {
   gateway: string;
   market: LaunchMarket;
   offsets: readonly number[];
+}
+
+/** 「고치기」 대상 — 그 패널에서 고칠 수 있는 구역(없는 쪽은 null · 둘 다 null 이면 버튼이 꺼져 있다). */
+export interface LaunchPanelEditTarget {
+  plan: LaunchEditTarget | null;
+  tailProbe: LaunchTailProbeTarget | null;
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -492,20 +503,18 @@ export interface LaunchMapViewProps {
   onRetry?: () => void;
   /** 발사 계획 조회 상태(D-25) — 기본 absent(계획 기능 숨김 · 35-08 그대로). */
   plan?: LaunchPlanState;
-  /** 열린 편집 칸(한 번에 한 패널) — 기본 null(비편집). */
+  /** 열린 발사 시각 편집(한 번에 한 패널) — 기본 null(비편집). */
   editing?: LaunchPlanEdit | null;
-  /** 「계획 고치기」(대상) · 「닫기」(null). 없으면 버튼을 그리지 않는다. */
-  onEdit?: (target: LaunchEditTarget | null) => void;
+  /** 「고치기」(그 패널 대상) · 「닫기」(null). 없으면 버튼을 그리지 않는다(보기만). */
+  onPanelEdit?: (target: LaunchPanelEditTarget | null) => void;
   onDraft?: (draft: string[]) => void;
-  onSave?: () => void;
+  /** 패널 편집 칸 「저장」 — 바뀐 구역. */
+  onSave?: (targets: LaunchPanelSaveTargets) => void;
   saving?: boolean;
   lastSave?: LaunchPlanSaveState | null;
-  /** 열린 탐침 편집 칸(quick-261125-lju) — 기본 null. */
+  /** 열린 탐침 편집(quick-261125-lju) — 기본 null. 발사 시각 편집과 같은 패널. */
   tpEditing?: LaunchTailProbeEdit | null;
-  /** 「탐침 고치기」(그 패널 시장 · 서버 값) · 「닫기」(null). 없으면 버튼을 그리지 않는다(보기만). */
-  onTailProbeEdit?: (target: LaunchTailProbeTarget | null) => void;
   onTailProbeDraft?: (draft: string[]) => void;
-  onTailProbeSave?: () => void;
   tpSaving?: boolean;
   tpLastSave?: LaunchPlanSaveState | null;
 }
@@ -567,15 +576,13 @@ export function LaunchMapView({
   onRetry,
   plan = PLAN_ABSENT,
   editing = null,
-  onEdit,
+  onPanelEdit,
   onDraft,
   onSave,
   saving = false,
   lastSave = null,
   tpEditing = null,
-  onTailProbeEdit,
   onTailProbeDraft,
-  onTailProbeSave,
   tpSaving = false,
   tpLastSave = null,
 }: LaunchMapViewProps) {
@@ -697,18 +704,26 @@ export function LaunchMapView({
           )}
           <div data-slot="launch-panels" className="flex min-w-0 flex-col gap-3">
             {panels.map((p) => {
-              const open = editing !== null && editing.gateway === p.gateway && editing.market === p.market;
+              const planOpen = editing !== null && editing.gateway === p.gateway && editing.market === p.market;
               const entry = p.plan.entry;
               // 교보 09:00:30 N 은 어느 패널에서 열어도 공통 한 값(N/K) — 인박스 261109-kyobo-n-single-field.
               const common = isCommonLaunchPlan(p.gateway, fire);
               const base = common && entry !== null ? (commonEntry ?? entry) : entry;
+              // 발사 시각을 고칠 수 있나 — 서버 계획(source server · 값 있음)일 때만(대신 값 · 조회 중 · 08:30 모름은 기준이 없다).
+              const planBase = p.plan.source === 'server' ? base : null;
               const draftLines =
-                open && entry !== null && !sameOffsets(editing.valid, entry.offsets_us) ? editing.valid : undefined;
+                planOpen && entry !== null && !sameOffsets(editing.valid, entry.offsets_us) ? editing.valid : undefined;
               const m = p.market as LaunchMarket;
               const tpBase = tpServerOf(m);
               const tpOpen = tpOpenOf(m) && tpBase !== null;
+              const open = planOpen || tpOpen;
               const combined = combinedOf(m);
               const combinedTitle = tailProbeCombinedTitleOf(m);
+              const target: LaunchPanelEditTarget = {
+                plan: planBase === null ? null : { gateway: p.gateway, market: m, offsets: planBase.offsets_us },
+                tailProbe: tpBase === null ? null : { market: m, base: tpBase },
+              };
+              const editable = target.plan !== null || target.tailProbe !== null;
               return (
                 <LaunchGateChart
                   key={`${p.gateway}|${p.market}`}
@@ -727,31 +742,9 @@ export function LaunchMapView({
                     combined={combined}
                     combinedTitle={combinedTitle}
                     editing={open}
-                    onToggle={
-                      onEdit === undefined
-                        ? undefined
-                        : () =>
-                            onEdit(
-                              open || base === null
-                                ? null
-                                : { gateway: p.gateway, market: p.market as LaunchMarket, offsets: base.offsets_us },
-                            )
-                    }
-                  >
-                    {open && base !== null && (
-                      <LaunchPlanEditor
-                        gateway={p.gateway}
-                        fire={fire}
-                        entry={base}
-                        common={common ? { split: commonSplit } : null}
-                        draft={editing.draft}
-                        onDraft={(d) => onDraft?.(d)}
-                        onSave={() => onSave?.()}
-                        saving={saving}
-                        result={lastSave}
-                      />
-                    )}
-                  </LaunchPlanBar>
+                    editable={editable}
+                    onToggle={onPanelEdit === undefined ? undefined : () => onPanelEdit(open || !editable ? null : target)}
+                  />
                   {tpFire !== null && (
                     <LaunchTailProbeLine
                       gateway={p.gateway}
@@ -759,33 +752,44 @@ export function LaunchMapView({
                       market={m}
                       stateMarket={tailProbeSaveMarketOf(p.gateway, tpFire, m)}
                       plan={plan}
-                      editing={tpOpen}
                       combined={combined}
                       combinedTitle={combinedTitle}
-                      onToggle={
-                        onTailProbeEdit === undefined || tpBase === null
-                          ? undefined
-                          : () => onTailProbeEdit(tpOpen ? null : { market: m, base: tpBase })
+                    />
+                  )}
+                  {open && (
+                    <LaunchPanelEditor
+                      gateway={p.gateway}
+                      fire={fire}
+                      market={m}
+                      plan={
+                        planOpen && base !== null
+                          ? {
+                              entry: base,
+                              draft: editing.draft,
+                              onDraft: (d) => onDraft?.(d),
+                              common: common ? { split: commonSplit } : null,
+                            }
+                          : null
                       }
-                    >
-                      {tpOpen && tpEditing !== null && tpBase !== null && (
-                        <LaunchTailProbeEditor
-                          gateway={p.gateway}
-                          fire={tpFire}
-                          market={m}
-                          common={isCommonLaunchPlan(p.gateway, tpFire)}
-                          server={tpBase}
-                          draft={tpEditing.draft}
-                          planOffsets={entry?.offsets_us ?? NO_LINES}
-                          combined={combined}
-                          combinedTitle={combinedTitle}
-                          onDraft={(d) => onTailProbeDraft?.(d)}
-                          onSave={() => onTailProbeSave?.()}
-                          saving={tpSaving}
-                          result={tpLastSave}
-                        />
-                      )}
-                    </LaunchTailProbeLine>
+                      tailProbe={
+                        tpOpen && tpEditing !== null && tpFire !== null
+                          ? {
+                              fire: tpFire,
+                              server: tpBase,
+                              draft: tpEditing.draft,
+                              onDraft: (d) => onTailProbeDraft?.(d),
+                              common: isCommonLaunchPlan(p.gateway, tpFire),
+                              planOffsets: entry?.offsets_us ?? NO_LINES,
+                              combined,
+                              combinedTitle,
+                            }
+                          : null
+                      }
+                      onSave={(t) => onSave?.(t)}
+                      saving={saving || tpSaving}
+                      planResult={planOpen ? lastSave : null}
+                      tailProbeResult={tpOpen ? tpLastSave : null}
+                    />
                   )}
                 </LaunchGateChart>
               );

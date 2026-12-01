@@ -6,10 +6,12 @@ import { launchTailProbeChipText, type LaunchFire, type LaunchPlanEntry } from '
 
 import { planEditOf, planEditWithDraft } from '@/lib/launch-plan-view';
 
+import { LaunchPanelEditor } from '../launch-panel-editor';
 import { LaunchPlanEditor, type LaunchPlanSaveState } from '../launch-plan-editor';
 
 /**
- * Phase 35 (35-15) — 「계획 고치기」 편집 칸(D-26 · D-27 · D-34 · 채택 목업 편집 칸 A).
+ * Phase 35 (35-15) — 「계획 고치기」 편집 칸(D-26 · D-27 · D-34) → 261201 패널 편집 칸(목업 B)의 「발사 시각」 구역.
+ * 발사 시각만 고칠 수 있는 패널(탐침 구역 없음)로 그려 전체 이동 · 되돌리기 · 저장 · 결과 줄까지 본다.
  * 문구는 계획 behavior 원문 그대로(U+2212 마이너스).
  */
 
@@ -32,23 +34,23 @@ function Harness({
 }) {
   const [draft, setDraft] = useState<string[]>(entry.offsets_us.map(launchTailProbeChipText));
   return (
-    <LaunchPlanEditor
+    <LaunchPanelEditor
       gateway="KB120"
       fire={fire}
-      entry={entry}
-      draft={draft}
-      onDraft={setDraft}
+      market={entry.market}
+      plan={{ entry, draft, onDraft: setDraft }}
+      tailProbe={null}
       onSave={onSave}
       saving={saving}
-      result={result}
+      planResult={result}
     />
   );
 }
 
 const inputs = () => Array.from(document.querySelectorAll<HTMLInputElement>('[data-slot="launch-plan-input"]'));
 const q = (sel: string) => document.querySelector<HTMLElement>(sel);
-const saveBtn = () => q('[data-slot="launch-plan-save"]') as HTMLButtonElement;
-const revertBtn = () => q('[data-slot="launch-plan-revert"]') as HTMLButtonElement;
+const saveBtn = () => q('[data-slot="launch-edit-save"]') as HTMLButtonElement;
+const revertBtn = () => q('[data-slot="launch-edit-revert"]') as HTMLButtonElement;
 const plus = () => screen.getByRole('button', { name: '조각 하나 더하기' });
 const minus = () => screen.getByRole('button', { name: '조각 하나 빼기' });
 const type = (el: HTMLInputElement, v: string) => fireEvent.change(el, { target: { value: v } });
@@ -248,10 +250,8 @@ function EditHarness({ entry = Q_ENTRY }: { entry?: LaunchPlanEntry }) {
       <LaunchPlanEditor
         gateway="KB120"
         fire="q16"
-        entry={entry}
         draft={edit.draft}
         onDraft={(d) => setEdit((e) => planEditWithDraft(e, d))}
-        onSave={() => {}}
       />
       <output data-slot="valid">{edit.valid.join(',')}</output>
     </>
@@ -288,13 +288,13 @@ describe('LaunchPlanEditor — − 고정 접두(탐침 칩과 같은 규칙)', 
 });
 
 describe('LaunchPlanEditor — 전체 이동(261130 · 탐침 편집 칸과 같은 8버튼)', () => {
-  const shift = (d: number) => q(`[data-slot="launch-plan-shift"][data-delta="${d}"]`) as HTMLButtonElement;
-  const shifts = () => Array.from(document.querySelectorAll<HTMLButtonElement>('[data-slot="launch-plan-shift"]'));
+  const shift = (d: number) => q(`[data-slot="launch-edit-shift"][data-delta="${d}"]`) as HTMLButtonElement;
+  const shifts = () => Array.from(document.querySelectorAll<HTMLButtonElement>('[data-slot="launch-edit-shift"]'));
 
-  it('16:00 — 8버튼 · −10 누르면 모든 칸이 정각 쪽에서 10µs 더 이르게 · 저장 켜짐 · aria-label 「계획 전체 −10µs」', () => {
+  it('16:00 — 8버튼 · −10 누르면 모든 칸이 정각 쪽에서 10µs 더 이르게 · 저장 켜짐 · aria-label 「전체 −10µs」', () => {
     render(<Harness />);
     expect(shifts().map((b) => b.dataset.delta)).toEqual(['-10', '-5', '-3', '-1', '1', '3', '5', '10']);
-    expect(shift(-10).getAttribute('aria-label')).toBe(`계획 전체 ${M}10µs`);
+    expect(shift(-10).getAttribute('aria-label')).toBe(`전체 ${M}10µs`);
     fireEvent.click(shift(-10));
     expect(inputs().map((i) => i.value)).toEqual(['360', '355', '335']);
     expect(saveBtn()).not.toBeDisabled();

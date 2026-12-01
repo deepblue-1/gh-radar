@@ -1,37 +1,27 @@
 'use client';
 
-import type { ReactNode } from 'react';
-
 import {
   LAUNCH_TAIL_PROBE_MAX_SHOTS,
-  launchTailProbeChipText,
   launchTailProbeStateOf,
   parseLaunchTailProbeChip,
-  shiftLaunchTailProbeDraft,
   validateLaunchTailProbeDraft,
   type LaunchMarket,
   type LaunchTailProbeFire,
 } from '@gh-radar/shared';
 
-import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
 import {
   TAIL_PROBE_UNKNOWN_TEXT,
   TAIL_PROBE_UNSUPPORTED_TEXT,
-  sameOffsets,
-  saveResultViewOf,
   tailProbeAddChipOf,
   tailProbeGroupText,
   tailProbeLegacyText,
   tailProbeSummaryParts,
   type LaunchPlanState,
-  type SaveTone,
 } from '@/lib/launch-plan-view';
 import { cn } from '@/lib/utils';
 
-import type { LaunchPlanSaveState } from './launch-plan-editor';
-import { LaunchShiftButtons } from './launch-shift-buttons';
-import { ADMIN_BUTTON_PRIMARY, ADMIN_BUTTON_SECONDARY, ReflectChip } from './reflect-chip';
+import { LAUNCH_EDIT_SECTION_TITLE } from './launch-plan-editor';
 
 /**
  * 「탐침」 줄 · 편집 칸 · ⇄ — 경계 지도 시장 패널 안 「다음 발사 계획」 줄 바로 아래(quick-261125-lju · 채택 목업
@@ -47,7 +37,7 @@ import { ADMIN_BUTTON_PRIMARY, ADMIN_BUTTON_SECONDARY, ReflectChip } from './ref
  * - set → 「탐침 」 + 굵은 `--primary` 「n발」 + 「 · 」 + 묶음(−270×2 · ⇄) + 「µs」.
  * - off(빈 목록) → 「탐침 」 + 굵은 muted 「꺼짐」 + 「 · 0발」.
  *
- * 「탐침 고치기」/「닫기」 는 `onToggle` 이 있고 set · off 일 때만. `children` = 편집 칸 자리(`editing` 일 때).
+ * 고치기 버튼은 이 줄에 없다 — 「다음 발사 계획」 줄의 「고치기」 하나가 발사 시각과 탐침을 한 편집 칸에서 연다(261201 · 목업 B).
  * 탐침 변경 이력 표는 그리지 않는다(사용자 결정 261127).
  * 서버 라벨 제목 · 「코스피 · 코스닥 공통」 부제는 없다(패널 머리가 이미 서버 · 시장을 말한다).
  * 위치 경고(실조각 앞 · 사이 · 뒤)는 어디에도 없다(사용자 결정).
@@ -79,13 +69,9 @@ export interface LaunchTailProbeLineProps {
   /** 상태 읽기 시장 — 교보 N 공통이면 K(`tailProbeSaveMarketOf`) · 아니면 패널 시장. */
   stateMarket: LaunchMarket;
   plan: LaunchPlanState;
-  editing?: boolean;
-  /** 「탐침 고치기」/「닫기」 — 없으면 버튼을 그리지 않는다. */
-  onToggle?: () => void;
   /** ⇄ 를 붙일 µs 집합 — 없거나 비면 붙이지 않는다. */
   combined?: ReadonlySet<number> | null;
   combinedTitle?: string;
-  children?: ReactNode;
 }
 
 export function LaunchTailProbeLine({
@@ -94,11 +80,8 @@ export function LaunchTailProbeLine({
   market,
   stateMarket,
   plan,
-  editing = false,
-  onToggle,
   combined = null,
   combinedTitle = '',
-  children,
 }: LaunchTailProbeLineProps) {
   if (plan.kind === 'absent') return null;
   const st =
@@ -109,7 +92,6 @@ export function LaunchTailProbeLine({
         : launchTailProbeStateOf(plan.resp.servers[gateway], fire, stateMarket);
   const state: LaunchTailProbeLineState =
     st === null ? 'loading' : st.kind === 'set' ? (st.offsets_us.length > 0 ? 'set' : 'off') : st.kind;
-  const editable = st !== null && st.kind === 'set';
 
   return (
     <div
@@ -152,24 +134,7 @@ export function LaunchTailProbeLine({
             )}
           </span>
         )}
-        {onToggle !== undefined && editable && (
-          <>
-            <span className="flex-1" />
-            <Button
-              type="button"
-              size="sm"
-              variant="secondary"
-              data-slot="launch-tail-probe-toggle"
-              aria-expanded={editing}
-              onClick={onToggle}
-              className={ADMIN_BUTTON_SECONDARY}
-            >
-              {editing ? '닫기' : '탐침 고치기'}
-            </Button>
-          </>
-        )}
       </div>
-      {editing && editable && children}
     </div>
   );
 }
@@ -210,7 +175,7 @@ function SummaryValue({
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// 편집 칸(목업 v4 `.ed`)
+// 「탐침」 구역(목업 v4 `.ed` 칩 묶음 → 패널 편집 칸 B 안 · 261201)
 // ─────────────────────────────────────────────────────────────────────────────
 
 const MARKET_NAME: Record<LaunchMarket, string> = { K: '코스피', Q: '코스닥' };
@@ -218,12 +183,10 @@ const MARKET_NAME: Record<LaunchMarket, string> = { K: '코스피', Q: '코스�
 export interface LaunchTailProbeEditorProps {
   gateway: string;
   fire: LaunchTailProbeFire;
-  /** 편집 칸이 열린 패널 시장(라벨 · 힌트). */
+  /** 편집 칸이 열린 패널 시장(라벨). */
   market: LaunchMarket;
-  /** 교보 09:00:30 N 공통 한 목록인가(힌트 「코스피 · 코스닥 공통」). */
+  /** 교보 09:00:30 N 공통 한 목록인가(제목 옆 「코스피 · 코스닥 공통」). */
   common?: boolean;
-  /** 서버 현재 값(정렬) — 「되돌리기」 · 변경 없음 판정 기준. */
-  server: readonly number[];
   /** 칩 원문(입력 중 자리 불변). */
   draft: readonly string[];
   /** 그 시장 계획 조각 — 「+ 추가」 기준(유효 칩이 없을 때). */
@@ -232,53 +195,32 @@ export interface LaunchTailProbeEditorProps {
   combined?: ReadonlySet<number> | null;
   combinedTitle?: string;
   onDraft: (draft: string[]) => void;
-  onSave: () => void;
-  saving?: boolean;
-  /** 마지막 저장 결과(이 서버 · 이 발사 · 이 시장) — 없으면 null. */
-  result?: LaunchPlanSaveState | null;
 }
 
 const LABEL = 'min-w-[44px] shrink-0 text-[12.5px] font-semibold text-[var(--muted-fg)]';
-const HINT = 'text-[11.5px] break-keep text-[var(--muted-fg)]';
-const LINE_TONE: Record<SaveTone, string> = {
-  ok: 'text-[var(--muted-fg)]',
-  err: 'text-[var(--destructive)]',
-  warn: 'text-[var(--led-latent)]',
-};
 
 /** 입력값 거르기 — 숫자와 + 만 남긴다(폰 숫자 키패드 · 붙여넣기). */
 const chipInputOf = (raw: string): string => raw.replace(/[^\d+]/g, '');
 
 /**
- * 「탐침 고치기」 편집 칸(목업 v4 `.ed`) — 전체 이동 8버튼 · 칩 한 묶음(− 고정 접두 · + 는 정각 뒤 · × 삭제 · 「+ 추가」) · 힌트 ·
- * alert(shared 검증 문구) · 결과 줄 · 되돌리기 · 저장. 상태는 부모(지도 탭)가 쥔다.
- * - 전체 이동 = `shiftLaunchTailProbeDraft` 한 함수 — null 이면 그 버튼 비활성(한 발이라도 한도 밖 · 검증 오류 · 빈 초안).
- * - 입력 중 칩 순서는 바뀌지 않는다(정렬은 저장 값에만). 저장 중에도 입력은 막지 않는다(계획 편집 칸 규칙).
- * - 「저장」 은 검증 통과 · 정렬 값이 서버 값과 다름 · 저장 중 아님일 때만. 「되돌리기」 = 서버 칩(같으면 비활성).
+ * 「탐침」 구역 — 제목(「탐침 n / 10발」) · 칩 한 묶음(− 고정 접두 · + 는 정각 뒤 · × 삭제 · 「+ 추가」) · alert(shared 검증 문구).
+ * 전체 이동 · 되돌리기 · 저장 · 결과 줄은 패널 편집 칸(`LaunchPanelEditor`)이 발사 시각 구역과 함께 그린다. 상태는 지도 탭이 쥔다.
+ * 입력 중 칩 순서는 바뀌지 않는다(정렬은 저장 값에만).
  */
 export function LaunchTailProbeEditor({
   gateway,
   fire,
   market,
   common = false,
-  server,
   draft,
   planOffsets,
   combined = null,
   combinedTitle = '',
   onDraft,
-  onSave,
-  saving = false,
-  result = null,
 }: LaunchTailProbeEditorProps) {
   const check = validateLaunchTailProbeDraft(fire, draft);
   const bad = new Set(check.ok ? [] : check.badIdx);
-  const changed = check.ok && !sameOffsets(check.values, server);
-  const canSave = changed && !saving;
-  const serverChips = server.map(launchTailProbeChipText);
-  const pristine = draft.length === serverChips.length && draft.every((v, i) => v === serverChips[i]);
   const full = draft.length >= LAUNCH_TAIL_PROBE_MAX_SHOTS;
-  const view = result === null ? null : saveResultViewOf(result.result, fire, result.at, result.reread);
   const name = MARKET_NAME[market];
 
   return (
@@ -286,18 +228,13 @@ export function LaunchTailProbeEditor({
       data-slot="launch-tail-probe-editor"
       data-gateway={gateway}
       data-market={market}
-      className="flex min-w-0 flex-col gap-2.5 rounded-[12px] bg-[var(--band)] px-3 py-3 text-[12.5px] text-[var(--fg-2)]"
+      className="flex min-w-0 flex-col gap-2.5 text-[12.5px] text-[var(--fg-2)]"
     >
-      <div className="flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1.5">
-        <span className={LABEL}>전체 이동</span>
-        <LaunchShiftButtons
-          slot="launch-tail-probe-shift"
-          ariaPrefix="전체"
-          shift={(d) => shiftLaunchTailProbeDraft(fire, draft, d)}
-          onDraft={onDraft}
-          disabled={saving}
-        />
-        <span className={HINT}>{`µs · ${common ? '코스피 · 코스닥 공통' : `${name} 탐침만`} · − 더 이르게 · + 더 늦게`}</span>
+      <div className="flex min-w-0 flex-wrap items-baseline gap-x-2">
+        <span className={LAUNCH_EDIT_SECTION_TITLE}>탐침</span>
+        <span data-slot="launch-tail-probe-count" className="text-[11.5px] break-keep text-[var(--muted-fg)] tabular-nums">
+          {`${draft.length} / ${LAUNCH_TAIL_PROBE_MAX_SHOTS}발${common ? ' · 코스피 · 코스닥 공통' : ''}`}
+        </span>
       </div>
       <div className="flex min-w-0 items-start gap-x-2.5">
         <span className={cn(LABEL, 'pt-[7px]')}>탐침</span>
@@ -358,51 +295,11 @@ export function LaunchTailProbeEditor({
           </button>
         </div>
       </div>
-      <div data-slot="launch-tail-probe-hint" className={HINT}>
-        {`${draft.length} / ${LAUNCH_TAIL_PROBE_MAX_SHOTS}발 · 정각 기준 · 숫자만 치면 정각 −, 정각 뒤는 앞에 + · 저장할 때 이른 시각부터 정렬`}
-      </div>
       {!check.ok && (
         <div data-slot="launch-tail-probe-alert" role="alert" className="text-[12.5px] break-keep text-[var(--destructive)]">
           {check.message}
         </div>
       )}
-      <div className="flex min-w-0 flex-wrap items-center justify-end gap-2">
-        {view !== null && (
-          <div data-slot="launch-tail-probe-result" className="flex min-w-0 flex-wrap items-center gap-2">
-            <ReflectChip serverKey={gateway} tone={view.chip.tone} text={view.chip.text} message={view.chip.title} />
-            <span
-              data-slot="launch-tail-probe-result-line"
-              data-tone={view.line.tone}
-              role={view.line.tone === 'ok' ? 'status' : 'alert'}
-              className={cn('text-[12.5px] break-keep', LINE_TONE[view.line.tone])}
-            >
-              {view.line.text}
-            </span>
-          </div>
-        )}
-        <span className="flex-1" />
-        <Button
-          type="button"
-          size="sm"
-          variant="secondary"
-          data-slot="launch-tail-probe-revert"
-          disabled={pristine}
-          onClick={() => onDraft(serverChips)}
-          className={ADMIN_BUTTON_SECONDARY}
-        >
-          되돌리기
-        </Button>
-        <Button
-          type="button"
-          size="sm"
-          data-slot="launch-tail-probe-save"
-          disabled={!canSave}
-          onClick={onSave}
-          className={ADMIN_BUTTON_PRIMARY}
-        >
-          {saving ? '저장 중…' : '저장'}
-        </Button>
-      </div>
     </div>
   );
 }

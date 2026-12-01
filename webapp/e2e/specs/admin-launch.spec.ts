@@ -639,10 +639,11 @@ test.describe('어드민 발사 · 발사 계획(읽기)', () => {
   });
 });
 
+// 패널 편집 칸(261201 목업 B) — 발사 시각 · 탐침 구역 + 전체 이동 · 되돌리기 · 저장 · 결과 줄.
 const editor = (page: Page, gateway: string, market: string) =>
-  panel(page, gateway, market).locator('[data-slot="launch-plan-editor"]');
+  panel(page, gateway, market).locator('[data-slot="launch-panel-editor"]');
 const editToggle = (page: Page, gateway: string, market: string) =>
-  panel(page, gateway, market).locator('[data-slot="launch-plan-edit-toggle"]');
+  panel(page, gateway, market).locator('[data-slot="launch-edit-toggle"]');
 
 test.describe('어드민 발사 · 발사 계획(고치기)', () => {
   test('P35-P3 1280 — KB120 코스닥 「계획 고치기」 → 2번 −340 → 저장 → PUT 1건 · 결과 줄 · 줄 갱신 · 재요청 0', async ({ page }) => {
@@ -658,24 +659,24 @@ test.describe('어드민 발사 · 발사 계획(고치기)', () => {
     const mapsBefore = api.maps().length;
     const getsBefore = api.planGets().length;
 
-    await expect(editToggle(page, 'KB120', 'Q')).toHaveText('계획 고치기');
+    await expect(editToggle(page, 'KB120', 'Q')).toHaveText('고치기');
     await editToggle(page, 'KB120', 'Q').click();
     await expect(editToggle(page, 'KB120', 'Q')).toHaveText('닫기');
     const ed = editor(page, 'KB120', 'Q');
     await expect(ed).toBeVisible();
     await expect(ed.locator('[data-slot="launch-plan-input"]')).toHaveCount(3);
-    const save = ed.locator('[data-slot="launch-plan-save"]');
+    const save = ed.locator('[data-slot="launch-edit-save"]');
     await expect(save, '서버 값과 같으면 저장 비활성').toBeDisabled();
 
     await expect(ed.getByLabel('2번 조각 시각(µs)'), '칩 원문 = 절댓값(앞 − 는 고정 접두)').toHaveValue('345');
     // 전체 이동(261130) — −10 → 모든 칸 10µs 더 이르게 · +10 → 제자리(저장 비활성)
-    await expect(ed.locator('[data-slot="launch-plan-shift"]')).toHaveCount(8);
-    await ed.getByRole('button', { name: `계획 전체 ${MINUS}10µs` }).click();
+    await expect(ed.locator('[data-slot="launch-edit-shift"]')).toHaveCount(8);
+    await ed.getByRole('button', { name: `전체 ${MINUS}10µs` }).click();
     for (const [i, v] of ['360', '355', '335'].entries()) {
       await expect(ed.locator('[data-slot="launch-plan-input"]').nth(i)).toHaveValue(v);
     }
     await expect(save).toBeEnabled();
-    await ed.getByRole('button', { name: '계획 전체 +10µs' }).click();
+    await ed.getByRole('button', { name: '전체 +10µs' }).click();
     await expect(save).toBeDisabled();
     await ed.getByLabel('2번 조각 시각(µs)').fill('340');
     await expect(save).toBeEnabled();
@@ -737,7 +738,7 @@ test.describe('어드민 발사 · 발사 계획(고치기)', () => {
     await in2.fill('3500');
     await expect(ed.getByRole('alert')).toHaveText(`조각 시각은 ${MINUS}3000 ~ 1000µs 사이여야 해요`);
     await expect(in2).toHaveAttribute('aria-invalid', 'true');
-    await expect(ed.locator('[data-slot="launch-plan-save"]')).toBeDisabled();
+    await expect(ed.locator('[data-slot="launch-edit-save"]')).toBeDisabled();
     await expect(in2).toHaveValue('3500');
     await expect(kbq.locator('[data-slot="launch-draft-line"]')).toHaveCount(3);
     await expect(kbq.locator('[data-slot="launch-draft-line"][data-idx="1"] title')).toHaveText(`바꿀 2번 ${MINUS}340µs`);
@@ -746,7 +747,7 @@ test.describe('어드민 발사 · 발사 계획(고치기)', () => {
 
     // ② 서버 거부 code 1 — 칩 · 줄 · 입력값 유지
     await in2.fill('340');
-    await ed.locator('[data-slot="launch-plan-save"]').click();
+    await ed.locator('[data-slot="launch-edit-save"]').click();
     const chip = ed.locator('[data-slot="launch-plan-result"] [data-slot="reflect-chip"]');
     await expect(chip).toHaveText('KB120 · 실패', { timeout: 15_000 });
     await expect(chip).toHaveAttribute('title', '서버 미지원 · 알 수 없는 명령입니다');
@@ -764,7 +765,7 @@ test.describe('어드민 발사 · 발사 계획(고치기)', () => {
     //    (35 R3-IN-01 · 9b14921b 가 바꾼 문구 — 단위 테스트 R2-IN-01 5xx 와 같은 기대).
     mode = '502';
     const getsBefore502 = api.planGets().length;
-    await ed.locator('[data-slot="launch-plan-save"]').click();
+    await ed.locator('[data-slot="launch-edit-save"]').click();
     await expect(ed.locator('[data-slot="launch-plan-result-line"]')).toHaveText(
       'KB120 응답 없음: 반영됐는지 몰라요 — 다시 읽었지만 서버가 이 저장을 처리하기 전 값일 수 있어요 · 잠시 뒤 새로고침',
       { timeout: 15_000 },
@@ -802,12 +803,12 @@ test.describe('어드민 발사 · 발사 계획(고치기)', () => {
     await expect(input).toHaveValue('200');
     await input.fill('+2500');
     await expect(ed.getByRole('alert')).toHaveText(`발사 시각은 ${MINUS}2000 ~ 2000µs 사이여야 해요`);
-    await expect(ed.locator('[data-slot="launch-plan-save"]')).toBeDisabled();
+    await expect(ed.locator('[data-slot="launch-edit-save"]')).toBeDisabled();
     await input.fill('190');
     await expect(ed.getByRole('alert')).toHaveCount(0);
     await expect(ed.locator('[data-slot="launch-plan-preview"]')).toHaveCount(0);
 
-    await ed.locator('[data-slot="launch-plan-save"]').click();
+    await ed.locator('[data-slot="launch-edit-save"]').click();
     await expect(ed.locator('[data-slot="launch-plan-result-line"]')).toContainText(/저장됨 · \d\d:\d\d · 다음 09:00:30 발사부터/, {
       timeout: 15_000,
     });
@@ -859,7 +860,7 @@ test.describe('어드민 발사 · 발사 계획(고치기)', () => {
     await editToggle(page, 'KB120', 'K').click();
     await expect(root(page).locator('[data-slot="launch-plan-editor"]')).toHaveCount(1);
     await expect(editor(page, 'KB120', 'K')).toBeVisible();
-    await expect(editToggle(page, 'KB120', 'Q')).toHaveText('계획 고치기');
+    await expect(editToggle(page, 'KB120', 'Q')).toHaveText('고치기');
 
     // 세그먼트를 바꾸면 닫힌다
     await root(page).getByRole('button', { name: '09:00:30 개장차익' }).click();
@@ -881,7 +882,7 @@ test.describe('어드민 발사 · 발사 계획(고치기)', () => {
     await serverChip(page, 'KB120').click();
     await expect(panel(page, 'KB120', 'Q')).toBeVisible();
     await expect(root(page).locator('[data-slot="launch-plan-editor"]')).toHaveCount(0);
-    await expect(editToggle(page, 'KB120', 'Q')).toHaveText('계획 고치기');
+    await expect(editToggle(page, 'KB120', 'Q')).toHaveText('고치기');
     await page.waitForTimeout(300);
     expect(api.planGets(), '서버 전환은 계획을 다시 부르지 않는다').toHaveLength(getsBefore);
   });
@@ -895,9 +896,9 @@ const tpLine = (page: Page, gateway: string, market: string) =>
 const tpSummary = (page: Page, gateway: string, market: string) =>
   tpLine(page, gateway, market).locator('[data-slot="launch-tail-probe-summary"]');
 const tpToggle = (page: Page, gateway: string, market: string) =>
-  panel(page, gateway, market).locator('[data-slot="launch-tail-probe-toggle"]');
+  panel(page, gateway, market).locator('[data-slot="launch-edit-toggle"]');
 const tpEditor = (page: Page, gateway: string, market: string) =>
-  panel(page, gateway, market).locator('[data-slot="launch-tail-probe-editor"]');
+  panel(page, gateway, market).locator('[data-slot="launch-panel-editor"]');
 const tpChipInputs = (page: Page, gateway: string, market: string) =>
   tpEditor(page, gateway, market).locator('[data-slot="launch-tail-probe-chip-input"]');
 const tpPlanned = (page: Page, gateway: string, market: string) =>
@@ -924,7 +925,7 @@ test.describe('어드민 발사 · 탐침(읽기)', () => {
         .locator('[data-slot="launch-plan-bar"]')
         .evaluate((el) => el.nextElementSibling?.getAttribute('data-slot') ?? '');
       expect(next, `${m} 탐침 줄 = 계획 줄 바로 아래`).toBe('launch-tail-probe');
-      await expect(tpToggle(page, 'KB120', m)).toHaveText('탐침 고치기');
+      await expect(tpToggle(page, 'KB120', m)).toHaveText('고치기');
     }
     // KB 는 ⇄ 없음(bool 없음 · KB 는 늘 꺼짐)
     await expect(root(page).locator('[data-slot="launch-combined"]')).toHaveCount(0);
@@ -961,7 +962,7 @@ test.describe('어드민 발사 · 탐침(읽기)', () => {
     expect(api.planGets(), '세그먼트 · 서버 칩은 계획을 다시 부르지 않는다').toHaveLength(1);
   });
 
-  test('TP-R2 기본 픽스처(tail_probes 없음 = 지금 운영 와이어) → 패널마다 경고 원문 · 고치기 버튼 0 · ⇄ 0', async ({ page }) => {
+  test('TP-R2 기본 픽스처(tail_probes 없음 = 지금 운영 와이어) → 패널마다 경고 원문 · 「고치기」 는 발사 시각만(탐침 구역 0) · ⇄ 0', async ({ page }) => {
     await page.setViewportSize({ width: 1280, height: 900 });
     await mockLaunchApi(page, { plan: launchPlanFixture });
     await open(page, '/admin/launch?tab=map&range=all');
@@ -971,7 +972,9 @@ test.describe('어드민 발사 · 탐침(읽기)', () => {
       await expect(s).toHaveText('이 서버 버전은 시장별 탐침을 몰라요 — gh-trade 업데이트 뒤 바꿀 수 있어요', { timeout: 15_000 });
       await expect(s).toHaveAttribute('data-tone', 'warn');
     }
-    await expect(root(page).locator('[data-slot="launch-tail-probe-toggle"]')).toHaveCount(0);
+    await tpToggle(page, 'KB120', 'Q').click();
+    await expect(root(page).locator('[data-slot="launch-plan-editor"]')).toHaveCount(1);
+    await expect(root(page).locator('[data-slot="launch-tail-probe-editor"]')).toHaveCount(0);
     await expect(root(page).locator('[data-slot="launch-tail-probe-planned"]')).toHaveCount(0);
     await expect(root(page).locator('[data-slot="launch-combined"]')).toHaveCount(0);
   });
@@ -1003,26 +1006,29 @@ test.describe('어드민 발사 · 탐침(고치기)', () => {
     // 1번 칩을 정각 뒤 +30 으로 — 입력 중 칩 자리는 그대로
     await tpChipInputs(page, 'KB120', 'K').nth(0).fill('+30');
     await expect.poll(() => tpChipValues(page, 'KB120', 'K')).toEqual(['+30', '320', '310', '300', '290', '280']);
-    // 전체 이동 −5 → 칸 순서 그대로 이동
+    // 전체 이동 −5(「발사 시각」 끄고 탐침만 · 261201 목업 B) → 칸 순서 그대로 이동
+    await ed.locator('[data-slot="launch-edit-move"][data-move="plan"]').click();
+    await expect(ed.locator('[data-slot="launch-edit-move"][data-move="plan"]')).toHaveAttribute('aria-pressed', 'false');
     await ed.getByRole('button', { name: `전체 ${MINUS}5µs` }).click();
     await expect.poll(() => tpChipValues(page, 'KB120', 'K')).toEqual(['+25', '325', '315', '305', '295', '285']);
     await expect(tpPlanned(page, 'KB120', 'K')).toHaveCount(6);
     await expect(tpPlanned(page, 'KB120', 'K').first()).toHaveAttribute('data-src', 'draft');
     await page.screenshot({ path: test.info().outputPath('tail-probe-edit-1280.png'), fullPage: true });
     const mapsBefore = api.maps().length;
-    await ed.locator('[data-slot="launch-tail-probe-save"]').click();
+    await ed.locator('[data-slot="launch-edit-save"]').click();
 
     await expect(ed.locator('[data-slot="launch-tail-probe-result-line"]')).toHaveText(/^저장됨 · \d\d:\d\d · 다음 16:00 발사부터$/, {
       timeout: 15_000,
     });
     expect(api.tailProbePuts()).toHaveLength(1);
+    expect(api.planPuts(), '발사 시각은 안 바뀌었으니 보내지 않는다').toHaveLength(0);
     expect(api.tailProbePuts()[0]!.path).toBe('/tail-probe/KB120/q16');
     expect(api.tailProbePuts()[0]!.body).toEqual({ market: 'K', offsets_us: [-325, -315, -305, -295, -285, 25] });
     await expect(tpSummary(page, 'KB120', 'K')).toHaveText(
       `탐침 6발 · ${MINUS}325 · ${MINUS}315 · ${MINUS}305 · ${MINUS}295 · ${MINUS}285 · +25µs`,
     );
     await expect.poll(() => tpChipValues(page, 'KB120', 'K')).toEqual(['325', '315', '305', '295', '285', '+25']);
-    await expect(ed.locator('[data-slot="launch-tail-probe-save"]')).toBeDisabled();
+    await expect(ed.locator('[data-slot="launch-edit-save"]')).toBeDisabled();
     await expect(tpSummary(page, 'KB120', 'Q')).toHaveText(KB_Q_TEXT);
     await page.waitForTimeout(300);
     expect(api.maps()).toHaveLength(mapsBefore);
@@ -1043,12 +1049,12 @@ test.describe('어드민 발사 · 탐침(고치기)', () => {
     await expect(tpToggle(page, 'KB120', 'Q')).toBeVisible({ timeout: 15_000 });
     await tpToggle(page, 'KB120', 'Q').click();
     const ed = tpEditor(page, 'KB120', 'Q');
-    const save = ed.locator('[data-slot="launch-tail-probe-save"]');
+    const save = ed.locator('[data-slot="launch-edit-save"]');
     await tpChipInputs(page, 'KB120', 'Q').nth(1).fill('4000');
     await expect(ed.getByRole('alert')).toHaveText(`탐침 시각은 ${MINUS}3000 ~ +1000µs 사이여야 해요`);
     await expect(tpChipInputs(page, 'KB120', 'Q').nth(1)).toHaveAttribute('aria-invalid', 'true');
     await expect(save).toBeDisabled();
-    await expect(ed.locator('[data-slot="launch-tail-probe-shift"]:enabled')).toHaveCount(0);
+    await expect(ed.locator('[data-slot="launch-edit-shift"]:enabled')).toHaveCount(0);
     await tpChipInputs(page, 'KB120', 'Q').nth(1).fill('335');
     await expect(save).toBeEnabled();
     await save.click();
@@ -1058,23 +1064,28 @@ test.describe('어드민 발사 · 탐침(고치기)', () => {
     await expect(tpSummary(page, 'KB120', 'Q')).toHaveText(KB_Q_TEXT);
   });
 
-  test('TP-S3 1280 — 한 번에 하나(탐침 ↔ 계획 · 시장 사이) · 서버 칩 · 09:00:30 세그먼트 → 닫힘', async ({ page }) => {
+  test('TP-S3 1280 — 「고치기」 하나 = 발사 시각 + 탐침 한 칸 · 한 번에 한 패널 · 서버 칩 · 09:00:30 세그먼트 → 닫힘', async ({ page }) => {
     await page.setViewportSize({ width: 1280, height: 900 });
     await mockLaunchApi(page, { plan: launchPlanFixtureWithTailProbes });
     await open(page, '/admin/launch?tab=map&range=all');
     await expect(tpToggle(page, 'KB120', 'K')).toBeVisible({ timeout: 15_000 });
     const anyTp = root(page).locator('[data-slot="launch-tail-probe-editor"]');
 
+    const anyPlan = root(page).locator('[data-slot="launch-plan-editor"]');
     await tpToggle(page, 'KB120', 'K').click();
     await expect(anyTp).toHaveCount(1);
+    await expect(anyPlan).toHaveCount(1);
+    await expect(editor(page, 'KB120', 'K').locator('[data-slot="launch-tail-probe-editor"]')).toHaveCount(1);
+    await expect(editor(page, 'KB120', 'K').locator('[data-slot="launch-plan-editor"]')).toHaveCount(1);
     await editToggle(page, 'KB120', 'Q').click();
     await expect(editor(page, 'KB120', 'Q')).toHaveCount(1);
-    await expect(anyTp).toHaveCount(0);
-    await tpToggle(page, 'KB120', 'Q').click();
-    await expect(tpEditor(page, 'KB120', 'Q')).toHaveCount(1);
-    await expect(root(page).locator('[data-slot="launch-plan-editor"]')).toHaveCount(0);
-    await tpToggle(page, 'KB120', 'K').click();
+    await expect(editor(page, 'KB120', 'K')).toHaveCount(0);
     await expect(anyTp).toHaveCount(1);
+    await expect(anyPlan).toHaveCount(1);
+    await editToggle(page, 'KB120', 'Q').click();
+    await expect(anyTp).toHaveCount(0);
+    await expect(anyPlan).toHaveCount(0);
+    await tpToggle(page, 'KB120', 'K').click();
     await expect(tpEditor(page, 'KB120', 'K')).toHaveCount(1);
 
     await serverChip(page, '교보119').click();
@@ -1100,7 +1111,7 @@ test.describe('어드민 발사 · 탐침(고치기)', () => {
     const ed = tpEditor(page, 'KYOBO119', 'Q');
     await expect(ed).toContainText('코스피 · 코스닥 공통');
     await ed.locator('[data-slot="launch-tail-probe-chip-del"]').first().click();
-    await ed.locator('[data-slot="launch-tail-probe-save"]').click();
+    await ed.locator('[data-slot="launch-edit-save"]').click();
     await expect(ed.locator('[data-slot="launch-tail-probe-result-line"]')).toHaveText(/^저장됨 · /, { timeout: 15_000 });
     expect(api.tailProbePuts()).toHaveLength(1);
     expect(api.tailProbePuts()[0]!.path).toBe('/tail-probe/KYOBO119/n0930');

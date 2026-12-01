@@ -542,15 +542,20 @@ describe('LaunchMapView — 패널마다 탐침 줄(quick-261125-lju)', () => {
     expect(tpSummaryOf(ky.container, 'KYOBO119', 'Q')).toBe(`탐침 1발 · ${M}30µs`);
   });
 
-  it('기본 계획 응답(tail_probes 없음 = 지금 운영 와이어) → 패널마다 경고 문구 · 고치기 버튼 0 · 계획 줄은 그대로', () => {
-    const { container } = view({ plan: { kind: 'ready', resp: planResp() }, onTailProbeEdit: vi.fn() });
+  it('기본 계획 응답(tail_probes 없음 = 지금 운영 와이어) → 패널마다 경고 문구 · 「고치기」 는 발사 시각만 · 계획 줄은 그대로', () => {
+    const onPanelEdit = vi.fn();
+    const { container } = view({ plan: { kind: 'ready', resp: planResp() }, onPanelEdit });
     const lines = slots(container, 'launch-tail-probe');
     expect(lines.map((l) => l.dataset.state)).toEqual(['unsupported', 'unsupported']);
     expect(tpSummaryOf(container, 'KB120', 'Q')).toBe('이 서버 버전은 시장별 탐침을 몰라요 — gh-trade 업데이트 뒤 바꿀 수 있어요');
-    expect(slots(container, 'launch-tail-probe-toggle')).toHaveLength(0);
     expect(one(panelOf(container, 'KB120', 'Q'), '[data-slot="launch-plan-line"]').textContent).toBe(
       `3조각 ${M}350 · ${M}345 · ${M}325µs`,
     );
+    fireEvent.click(one(panelOf(container, 'KB120', 'Q'), '[data-slot="launch-edit-toggle"]'));
+    expect(onPanelEdit).toHaveBeenCalledWith({
+      plan: { gateway: 'KB120', market: 'Q', offsets: [-350, -345, -325] },
+      tailProbe: null,
+    });
   });
 
   it('옛 개수 · 간격 행만 → 경고 문구 + 「 · 지금 뒤탐침 5발 10µs 간격」 · 버튼 0', () => {
@@ -560,26 +565,31 @@ describe('LaunchMapView — 패널마다 탐침 줄(quick-261125-lju)', () => {
       { profile: 'N', count: 0, step_us: 10 },
     ];
     const resp = { ...base, servers: { ...base.servers, KB120: withTpRows(base.servers.KB120!, legacy) } };
-    const { container } = view({ plan: { kind: 'ready', resp }, onTailProbeEdit: vi.fn() });
+    const onPanelEdit = vi.fn();
+    const { container } = view({ plan: { kind: 'ready', resp }, onPanelEdit });
     expect(tpSummaryOf(container, 'KB120', 'K')).toBe(
       '이 서버 버전은 시장별 탐침을 몰라요 — gh-trade 업데이트 뒤 바꿀 수 있어요 · 지금 뒤탐침 5발 10µs 간격',
     );
-    expect(slots(container, 'launch-tail-probe-toggle')).toHaveLength(0);
+    fireEvent.click(one(panelOf(container, 'KB120', 'K'), '[data-slot="launch-edit-toggle"]'));
+    expect(onPanelEdit.mock.calls[0]![0].tailProbe).toBeNull();
   });
 
-  it('계획 조회 실패(error) → 패널마다 「탐침 값을 읽지 못했어요」 · 버튼 0', () => {
-    const { container } = view({ plan: { kind: 'error' }, onTailProbeEdit: vi.fn() });
+  it('계획 조회 실패(error) → 패널마다 「탐침 값을 읽지 못했어요」 · 고칠 것이 없어 「고치기」 비활성', () => {
+    const { container } = view({ plan: { kind: 'error' }, onPanelEdit: vi.fn() });
     expect(slots(container, 'launch-tail-probe').map((l) => l.dataset.state)).toEqual(['unknown', 'unknown']);
     expect(tpSummaryOf(container, 'KB120', 'K')).toBe('탐침 값을 읽지 못했어요');
-    expect(slots(container, 'launch-tail-probe-toggle')).toHaveLength(0);
+    expect(slots(container, 'launch-edit-toggle').every((b) => (b as HTMLButtonElement).disabled)).toBe(true);
   });
 
-  it('고치기 버튼 — set · off 이고 onTailProbeEdit 있으면 패널마다 · 누르면 그 시장 · 서버 값으로', () => {
-    const onTailProbeEdit = vi.fn();
-    const { container } = view({ plan: { kind: 'ready', resp: tpPlanResp() }, onTailProbeEdit });
-    expect(slots(container, 'launch-tail-probe-toggle')).toHaveLength(2);
-    fireEvent.click(one(panelOf(container, 'KB120', 'Q'), '[data-slot="launch-tail-probe-toggle"]'));
-    expect(onTailProbeEdit).toHaveBeenCalledWith({ market: 'Q', base: [-320, -310, -310] });
+  it('「고치기」 하나 — 패널마다 · 누르면 그 시장의 발사 시각 · 탐침 서버 값으로(261201)', () => {
+    const onPanelEdit = vi.fn();
+    const { container } = view({ plan: { kind: 'ready', resp: tpPlanResp() }, onPanelEdit });
+    expect(slots(container, 'launch-edit-toggle')).toHaveLength(2);
+    fireEvent.click(one(panelOf(container, 'KB120', 'Q'), '[data-slot="launch-edit-toggle"]'));
+    expect(onPanelEdit).toHaveBeenCalledWith({
+      plan: expect.objectContaining({ gateway: 'KB120', market: 'Q' }),
+      tailProbe: { market: 'Q', base: [-320, -310, -310] },
+    });
   });
 });
 
@@ -622,7 +632,7 @@ describe('LaunchMapView — ⇄ 다른 시장과 한 번에 쏨(quick-261125-lju
       gw: 'KYOBO119',
       plan: { kind: 'ready', resp: tpPlanResp({ kyCombined: true }) },
       tpEditing,
-      onTailProbeEdit: vi.fn(),
+      onPanelEdit: vi.fn(),
     });
     const k = panelOf(container, 'KYOBO119', 'K');
     expect(marksIn(one(k, '[data-slot="launch-plan-line"]')).map((x) => x.closest<HTMLElement>('[data-us]')!.dataset.us)).toEqual(['-410']);
@@ -652,7 +662,7 @@ describe('LaunchMapView — 지도 탐침 표식(정각 기준 절대 µs · qui
 
   it('편집 중인 패널만 유효 초안(data-src draft) · 다른 패널은 서버 값', () => {
     const tpEditing = { gateway: 'KB120', fire: 'q16' as const, market: 'K' as const, base: [-315, -305], draft: ['330', 'x'], valid: [-330] };
-    const { container } = view({ plan: { kind: 'ready', resp: tpPlanResp() }, tpEditing, onTailProbeEdit: vi.fn() });
+    const { container } = view({ plan: { kind: 'ready', resp: tpPlanResp() }, tpEditing, onPanelEdit: vi.fn() });
     const k = planned(panelOf(container, 'KB120', 'K'));
     expect(k).toHaveLength(1);
     expect(k[0]!.dataset.src).toBe('draft');
@@ -765,9 +775,9 @@ describe('LaunchMapTab — 저장 뒤 계획 다시 읽기(35 CR-01 결과 모�
       ),
     );
     const kbq = panelOf(container, 'KB120', 'Q');
-    fireEvent.click(one(kbq, '[data-slot="launch-plan-edit-toggle"]'));
+    fireEvent.click(one(kbq, '[data-slot="launch-edit-toggle"]'));
     fireEvent.change(within(kbq).getByLabelText('2번 조각 시각(µs)'), { target: { value: '-340' } });
-    fireEvent.click(one(kbq, '[data-slot="launch-plan-save"]'));
+    fireEvent.click(one(kbq, '[data-slot="launch-edit-save"]'));
     return container;
   }
 
@@ -857,11 +867,11 @@ describe('LaunchMapTab — 저장 뒤 계획 다시 읽기(35 CR-01 결과 모�
       expect(one(kbq(), '[data-slot="launch-plan-line"]').textContent).toBe(`3조각 ${M}350 · ${M}340 · ${M}325µs`),
     );
     expect(one(kbq(), '[data-slot="launch-plan-result-line"]').textContent).toMatch(/^저장됨 · /);
-    expect(one(kbq(), '[data-slot="launch-plan-save"]').hasAttribute('disabled')).toBe(true);
-    expect(one(kbq(), '[data-slot="launch-plan-revert"]').hasAttribute('disabled')).toBe(true);
+    expect(one(kbq(), '[data-slot="launch-edit-save"]').hasAttribute('disabled')).toBe(true);
+    expect(one(kbq(), '[data-slot="launch-edit-revert"]').hasAttribute('disabled')).toBe(true);
     expect(fetchLaunchPlan).toHaveBeenCalledTimes(2);
     releaseReload({ kind: 'ready', resp: reloaded() });
-    await waitFor(() => expect(one(kbq(), '[data-slot="launch-plan-save"]').hasAttribute('disabled')).toBe(true));
+    await waitFor(() => expect(one(kbq(), '[data-slot="launch-edit-save"]').hasAttribute('disabled')).toBe(true));
   });
 
   it('순서가 뒤섞인 칸 → 저장은 이른 시각부터 정렬해 보낸다 · 저장 뒤 칸도 정렬된 값으로 다시 열린다(fast-261125)', async () => {
@@ -879,13 +889,13 @@ describe('LaunchMapTab — 저장 뒤 계획 다시 읽기(35 CR-01 결과 모�
       ),
     );
     const kbq = () => panelOf(container, 'KB120', 'Q');
-    fireEvent.click(one(kbq(), '[data-slot="launch-plan-edit-toggle"]'));
+    fireEvent.click(one(kbq(), '[data-slot="launch-edit-toggle"]'));
     const in3 = within(kbq()).getByLabelText('3번 조각 시각(µs)');
     fireEvent.change(in3, { target: { value: '400' } });
     fireEvent.blur(in3);
     const values = () => within(kbq()).getAllByRole('textbox').map((i) => (i as HTMLInputElement).value);
     expect(values()).toEqual(['350', '345', '400']);
-    fireEvent.click(one(kbq(), '[data-slot="launch-plan-save"]'));
+    fireEvent.click(one(kbq(), '[data-slot="launch-edit-save"]'));
     expect(saveLaunchPlan).toHaveBeenCalledWith('KB120', 'q16', 'Q', [-400, -350, -345]);
     await waitFor(() => expect(values()).toEqual(['400', '350', '345']));
   });
@@ -908,7 +918,7 @@ describe('LaunchMapTab — 저장 뒤 계획 다시 읽기(35 CR-01 결과 모�
       expect(one(kbq(), '[data-slot="launch-plan-line"]').textContent).toBe(`3조각 ${M}350 · ${M}340 · ${M}325µs`),
     );
     expect(in3().value).toBe('320');
-    expect(one(kbq(), '[data-slot="launch-plan-save"]').hasAttribute('disabled')).toBe(false);
+    expect(one(kbq(), '[data-slot="launch-edit-save"]').hasAttribute('disabled')).toBe(false);
   });
 
   it('R2-WR-01 다시 읽기가 실패 모양(두 서버 offline 200) → 보낸 값 · 편집 칸 · 결과 줄 · 다른 서버 계획 유지', async () => {
@@ -932,7 +942,7 @@ describe('LaunchMapTab — 저장 뒤 계획 다시 읽기(35 CR-01 결과 모�
     await new Promise((r) => setTimeout(r, 0));
     expect(one(kbq(), '[data-slot="launch-plan-line"]').textContent).toBe(`3조각 ${M}350 · ${M}340 · ${M}325µs`);
     expect(one(kbq(), '[data-slot="launch-plan-result-line"]').textContent).toMatch(/^저장됨 · /);
-    expect(one(kbq(), '[data-slot="launch-plan-save"]').hasAttribute('disabled')).toBe(true);
+    expect(one(kbq(), '[data-slot="launch-edit-save"]').hasAttribute('disabled')).toBe(true);
     // 다른 서버(교보119) 계획은 교보119 칩에서 그대로
     switchGw('KYOBO119');
     expect(one(panelOf(container, 'KYOBO119', 'Q'), '[data-slot="launch-plan-line"]').textContent).toBe(
@@ -965,9 +975,9 @@ describe('LaunchMapTab — 저장 뒤 계획 다시 읽기(35 CR-01 결과 모�
     // R 이 비행 중에 교보119 칩으로 바꿔 교보119 코스닥을 저장 — 응답이 먼저 온다.
     switchGw('KYOBO119');
     const kyq = () => panelOf(container, 'KYOBO119', 'Q');
-    fireEvent.click(one(kyq(), '[data-slot="launch-plan-edit-toggle"]'));
+    fireEvent.click(one(kyq(), '[data-slot="launch-edit-toggle"]'));
     fireEvent.change(within(kyq()).getByLabelText('2번 조각 시각(µs)'), { target: { value: '-515' } });
-    fireEvent.click(one(kyq(), '[data-slot="launch-plan-save"]'));
+    fireEvent.click(one(kyq(), '[data-slot="launch-edit-save"]'));
     await waitFor(() =>
       expect(one(kyq(), '[data-slot="launch-plan-line"]').textContent).toBe(`3조각 ${M}530 · ${M}515 · ${M}500µs`),
     );
@@ -983,10 +993,10 @@ describe('LaunchMapTab — 저장 뒤 계획 다시 읽기(35 CR-01 결과 모�
     // 교보119 로 돌아오면 교보 저장 값 그대로(늦은 R 이 되돌리지 않음) — 다시 연 편집 칸 기준도 그 값이라 저장 비활성.
     switchGw('KYOBO119');
     expect(one(kyq(), '[data-slot="launch-plan-line"]').textContent).toBe(`3조각 ${M}530 · ${M}515 · ${M}500µs`);
-    expect(kyq().querySelector('[data-slot="launch-plan-save"]')).toBeNull(); // 서버 전환으로 편집 칸은 닫혀 있다
-    fireEvent.click(one(kyq(), '[data-slot="launch-plan-edit-toggle"]'));
+    expect(kyq().querySelector('[data-slot="launch-edit-save"]')).toBeNull(); // 서버 전환으로 편집 칸은 닫혀 있다
+    fireEvent.click(one(kyq(), '[data-slot="launch-edit-toggle"]'));
     expect((within(kyq()).getByLabelText('2번 조각 시각(µs)') as HTMLInputElement).value).toBe('515');
-    expect(one(kyq(), '[data-slot="launch-plan-save"]').hasAttribute('disabled')).toBe(true);
+    expect(one(kyq(), '[data-slot="launch-edit-save"]').hasAttribute('disabled')).toBe(true);
     expect(fetchLaunchPlan).toHaveBeenCalledTimes(2);
   });
 
@@ -1082,9 +1092,9 @@ describe('LaunchMapTab — 저장 뒤 계획 다시 읽기(35 CR-01 결과 모�
     const line = () => one(kbq(), '[data-slot="launch-plan-result-line"]')?.textContent;
     const PENDING = 'KB120 응답 없음: 반영됐는지 몰라요 — 계획을 다시 읽는 중이에요';
     await waitFor(() => expect(fetchLaunchPlan).toHaveBeenCalledTimes(2));
-    await waitFor(() => expect(one(kbq(), '[data-slot="launch-plan-save"]').hasAttribute('disabled')).toBe(false));
+    await waitFor(() => expect(one(kbq(), '[data-slot="launch-edit-save"]').hasAttribute('disabled')).toBe(false));
     // 같은 칸 다시 저장(입력 그대로 · 서버 값과 다르니 「저장」 이 켜져 있다) — 또 결과 모름.
-    fireEvent.click(one(kbq(), '[data-slot="launch-plan-save"]'));
+    fireEvent.click(one(kbq(), '[data-slot="launch-edit-save"]'));
     await waitFor(() => expect(fetchLaunchPlan).toHaveBeenCalledTimes(3));
     await waitFor(() => expect(line()).toBe(PENDING));
     // 앞 다시 읽기가 이제야 못 읽음으로 끝난다 — 두 번째 저장의 줄을 「못 읽음」 으로 바꾸지 않는다.
@@ -1110,9 +1120,9 @@ describe('LaunchMapTab — 저장 뒤 계획 다시 읽기(35 CR-01 결과 모�
     const PENDING = 'KB120 응답 없음: 반영됐는지 몰라요 — 계획을 다시 읽는 중이에요';
     // 저장 1(응답 timeout) → 다시 읽기 R1 비행 중.
     await waitFor(() => expect(fetchLaunchPlan).toHaveBeenCalledTimes(2));
-    await waitFor(() => expect(one(kbq(), '[data-slot="launch-plan-save"]').hasAttribute('disabled')).toBe(false));
+    await waitFor(() => expect(one(kbq(), '[data-slot="launch-edit-save"]').hasAttribute('disabled')).toBe(false));
     // 같은 칸 저장 2 — 요청 throw. 그 서버 세대를 올리고 다시 읽기 R2 를 보낸다.
-    fireEvent.click(one(kbq(), '[data-slot="launch-plan-save"]'));
+    fireEvent.click(one(kbq(), '[data-slot="launch-edit-save"]'));
     await waitFor(() => expect(fetchLaunchPlan).toHaveBeenCalledTimes(3));
     await waitFor(() => expect(one(kbq(), '[data-slot="launch-plan-result-line"]').textContent).toBe(PENDING));
 
@@ -1203,15 +1213,15 @@ describe('LaunchMapTab — 서버 전환(quick-261107-iep)', () => {
   it('KB120 코스닥 편집 칸을 연 채 교보119 로 → 편집 칸 없음 → 다시 KB120 → 여전히 닫힘', async () => {
     const { container, rerender } = await mount();
     const kbq = () => panelOf(container, 'KB120', 'Q');
-    fireEvent.click(one(kbq(), '[data-slot="launch-plan-edit-toggle"]'));
-    expect(kbq().querySelector('[data-slot="launch-plan-save"]')).not.toBeNull();
+    fireEvent.click(one(kbq(), '[data-slot="launch-edit-toggle"]'));
+    expect(kbq().querySelector('[data-slot="launch-edit-save"]')).not.toBeNull();
 
     rerender(tab('KYOBO119'));
-    expect(container.querySelector('[data-slot="launch-plan-save"]')).toBeNull();
+    expect(container.querySelector('[data-slot="launch-edit-save"]')).toBeNull();
 
     rerender(tab('KB120'));
-    expect(container.querySelector('[data-slot="launch-plan-save"]')).toBeNull();
-    expect(kbq().querySelector('[data-slot="launch-plan-edit-toggle"]')).not.toBeNull();
+    expect(container.querySelector('[data-slot="launch-edit-save"]')).toBeNull();
+    expect(kbq().querySelector('[data-slot="launch-edit-toggle"]')).not.toBeNull();
   });
 });
 
@@ -1267,14 +1277,14 @@ describe('LaunchMapTab — 탐침 저장(quick-261125-lju)', () => {
     vi.mocked(fetchLaunchMap).mockResolvedValue(Q16_ALL);
     const r = render(tab('KB120'));
     await waitFor(() => expect(summaryK(r.container)).toBe(`탐침 2발 · ${M}315 · ${M}305µs`));
-    fireEvent.click(one(kPanel(r.container), '[data-slot="launch-tail-probe-toggle"]'));
+    fireEvent.click(one(kPanel(r.container), '[data-slot="launch-edit-toggle"]'));
     fireEvent.click(one(kPanel(r.container), '[data-slot="launch-tail-probe-add"]'));
     expect(chipInputs(kPanel(r.container)).map((i) => i.value)).toEqual(['315', '305', '295']);
     fireEvent.change(chipInputs(kPanel(r.container))[0]!, { target: { value: '+30' } });
     fireEvent.change(chipInputs(kPanel(r.container))[2]!, { target: { value: '300' } });
     // 입력 중 칩 자리는 그대로(정렬은 저장 값에만).
     expect(chipInputs(kPanel(r.container)).map((i) => i.value)).toEqual(['+30', '305', '300']);
-    if (save) fireEvent.click(one(kPanel(r.container), '[data-slot="launch-tail-probe-save"]'));
+    if (save) fireEvent.click(one(kPanel(r.container), '[data-slot="launch-edit-save"]'));
     return r;
   }
 
@@ -1289,7 +1299,7 @@ describe('LaunchMapTab — 탐침 저장(quick-261125-lju)', () => {
       /^저장됨 · \d\d:\d\d · 다음 16:00 발사부터$/,
     );
     expect(chipInputs(kPanel(container)).map((i) => i.value)).toEqual(['305', '300', '+30']);
-    expect(one(kPanel(container), '[data-slot="launch-tail-probe-save"]').hasAttribute('disabled')).toBe(true);
+    expect(one(kPanel(container), '[data-slot="launch-edit-save"]').hasAttribute('disabled')).toBe(true);
     expect(kPanel(container).querySelector('[data-slot="launch-tail-probe-history-fold"]')).toBeNull(); // 이력 표 없음(261127)
     expect(fetchLaunchPlan).toHaveBeenCalledTimes(1);
     expect(fetchLaunchMap).toHaveBeenCalledTimes(1);
@@ -1364,20 +1374,94 @@ describe('LaunchMapTab — 탐침 저장(quick-261125-lju)', () => {
     expect(fetchLaunchPlan).toHaveBeenCalledTimes(1);
   });
 
-  it('한 번에 하나 — 코스피 탐침 칸 → 코스닥 계획 고치기(탐침 닫힘) → 코스닥 탐침(계획 닫힘) → 코스피 탐침(코스닥 탐침 닫힘)', async () => {
+  it('한 번에 하나 — 코스피 「고치기」(발사 시각 + 탐침 한 칸) → 코스닥 「고치기」(코스피 닫힘) → 다시 누르면 닫힘', async () => {
     vi.mocked(fetchLaunchPlan).mockResolvedValue({ kind: 'ready', resp: respWith(K0) });
     const { container } = await openTp(false);
     const q = () => panelOf(container, 'KB120', 'Q');
+    expect(slots(kPanel(container), 'launch-panel-editor')).toHaveLength(1);
+    expect(slots(kPanel(container), 'launch-plan-editor')).toHaveLength(1);
     expect(slots(kPanel(container), 'launch-tail-probe-editor')).toHaveLength(1);
-    fireEvent.click(one(q(), '[data-slot="launch-plan-edit-toggle"]'));
-    expect(slots(container, 'launch-plan-editor')).toHaveLength(1);
-    expect(slots(container, 'launch-tail-probe-editor')).toHaveLength(0);
-    fireEvent.click(one(q(), '[data-slot="launch-tail-probe-toggle"]'));
+    expect(one(kPanel(container), '[data-slot="launch-edit-toggle"]').textContent).toBe('닫기');
+    fireEvent.click(one(q(), '[data-slot="launch-edit-toggle"]'));
+    expect(slots(container, 'launch-panel-editor')).toHaveLength(1);
+    expect(slots(q(), 'launch-plan-editor')).toHaveLength(1);
     expect(slots(q(), 'launch-tail-probe-editor')).toHaveLength(1);
-    expect(slots(container, 'launch-plan-editor')).toHaveLength(0);
-    fireEvent.click(one(kPanel(container), '[data-slot="launch-tail-probe-toggle"]'));
-    expect(slots(container, 'launch-tail-probe-editor')).toHaveLength(1);
-    expect(slots(kPanel(container), 'launch-tail-probe-editor')).toHaveLength(1);
+    fireEvent.click(one(q(), '[data-slot="launch-edit-toggle"]'));
+    expect(slots(container, 'launch-panel-editor')).toHaveLength(0);
+  });
+
+  it('저장 하나 — 발사 시각 · 탐침 둘 다 바꾸면 PUT 2건(발사 시각 → 탐침) · 결과 줄 구역마다 · 「바뀐 것」', async () => {
+    vi.mocked(fetchLaunchPlan).mockResolvedValue({ kind: 'ready', resp: respWith(K0) });
+    const order: string[] = [];
+    vi.mocked(saveLaunchPlan).mockImplementation(async () => {
+      order.push('plan');
+      return { result: { server: 'KB120', outcome: 'ok' }, plan: kbWith(K0), change: null };
+    });
+    vi.mocked(saveLaunchTailProbe).mockImplementation(async () => {
+      order.push('tp');
+      return { result: { server: 'KB120', outcome: 'ok' }, plan: kbWith(SENT), change: null };
+    });
+    const { container } = await openTp(false);
+    fireEvent.change(within(kPanel(container)).getByLabelText('1번 조각 시각(µs)'), { target: { value: '345' } });
+    expect(one(kPanel(container), '[data-slot="launch-edit-changed"]').textContent).toBe('바뀐 것 발사 시각 · 탐침');
+    fireEvent.click(one(kPanel(container), '[data-slot="launch-edit-save"]'));
+    await waitFor(() => expect(summaryK(container)).toBe(`탐침 3발 · ${M}305 · ${M}300 · +30µs`));
+    expect(order).toEqual(['plan', 'tp']);
+    expect(saveLaunchPlan).toHaveBeenCalledWith('KB120', 'q16', 'K', [-345, -335, -320]);
+    expect(saveLaunchTailProbe).toHaveBeenCalledWith('KB120', 'q16', 'K', SENT);
+    expect(one(kPanel(container), '[data-slot="launch-plan-result-line"]').textContent).toMatch(/^저장됨 · /);
+    expect(one(kPanel(container), '[data-slot="launch-tail-probe-result-line"]').textContent).toMatch(/^저장됨 · /);
+  });
+
+  it('저장 하나 — 탐침만 바꾸면 PUT 1건(탐침) · 발사 시각 PUT 없음', async () => {
+    vi.mocked(fetchLaunchPlan).mockResolvedValue({ kind: 'ready', resp: respWith(K0) });
+    vi.mocked(saveLaunchTailProbe).mockResolvedValue({ result: { server: 'KB120', outcome: 'ok' }, plan: kbWith(SENT), change: null });
+    const { container } = await openTp(false);
+    expect(one(kPanel(container), '[data-slot="launch-edit-changed"]').textContent).toBe('바뀐 것 탐침');
+    fireEvent.click(one(kPanel(container), '[data-slot="launch-edit-save"]'));
+    await waitFor(() => expect(saveLaunchTailProbe).toHaveBeenCalledTimes(1));
+    expect(saveLaunchPlan).not.toHaveBeenCalled();
+    expect(kPanel(container).querySelector('[data-slot="launch-plan-result"]')).toBeNull();
+  });
+
+  it('발사 시각이 4xx 로 거부돼도 탐침은 보낸다 · 발사 시각 「실패」 줄 + 탐침 「저장됨」 줄 · 고친 발사 시각은 남아 다시 저장 가능', async () => {
+    vi.mocked(fetchLaunchPlan).mockResolvedValue({ kind: 'ready', resp: respWith(K0) });
+    vi.mocked(saveLaunchPlan).mockRejectedValue(new ApiClientError({ code: 'BAD_REQUEST', message: '요청 거부', status: 400 }));
+    vi.mocked(saveLaunchTailProbe).mockResolvedValue({ result: { server: 'KB120', outcome: 'ok' }, plan: kbWith(SENT), change: null });
+    const { container } = await openTp(false);
+    fireEvent.change(within(kPanel(container)).getByLabelText('1번 조각 시각(µs)'), { target: { value: '345' } });
+    fireEvent.click(one(kPanel(container), '[data-slot="launch-edit-save"]'));
+    await waitFor(() => expect(saveLaunchTailProbe).toHaveBeenCalledTimes(1));
+    await waitFor(() =>
+      expect(one(kPanel(container), '[data-slot="launch-tail-probe-result-line"]').textContent).toMatch(/^저장됨 · /),
+    );
+    expect(one(kPanel(container), '[data-slot="launch-plan-result-line"]').textContent).toContain('실패');
+    expect(within(kPanel(container)).getByLabelText<HTMLInputElement>('1번 조각 시각(µs)').value).toBe('345');
+    expect(one(kPanel(container), '[data-slot="launch-edit-changed"]').textContent).toBe('바뀐 것 발사 시각');
+    expect((one(kPanel(container), '[data-slot="launch-edit-save"]') as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it('전체 이동 하나 — 기본은 발사 시각 · 탐침을 같이 · 「탐침」 을 끄면 발사 시각만 · 한 구역이라도 검증 오류면 저장 비활성', async () => {
+    vi.mocked(fetchLaunchPlan).mockResolvedValue({ kind: 'ready', resp: respWith(K0) });
+    vi.mocked(fetchLaunchMap).mockResolvedValue(Q16_ALL);
+    const { container } = render(tab('KB120'));
+    await waitFor(() => expect(summaryK(container)).toBe(`탐침 2발 · ${M}315 · ${M}305µs`));
+    fireEvent.click(one(kPanel(container), '[data-slot="launch-edit-toggle"]'));
+    const planVals = () => (slots(kPanel(container), 'launch-plan-input') as HTMLInputElement[]).map((i) => i.value);
+    const shift = (d: number) => one(kPanel(container), `[data-slot="launch-edit-shift"][data-delta="${d}"]`);
+    fireEvent.click(shift(-5));
+    expect(planVals()).toEqual(['345', '340', '325']);
+    expect(chipInputs(kPanel(container)).map((i) => i.value)).toEqual(['320', '310']);
+    const tpToggle = one(kPanel(container), '[data-slot="launch-edit-move"][data-move="tail-probe"]');
+    expect(tpToggle.getAttribute('aria-pressed')).toBe('true');
+    fireEvent.click(tpToggle);
+    expect(tpToggle.getAttribute('aria-pressed')).toBe('false');
+    fireEvent.click(shift(5));
+    expect(planVals()).toEqual(['340', '335', '320']);
+    expect(chipInputs(kPanel(container)).map((i) => i.value)).toEqual(['320', '310']);
+    fireEvent.change(chipInputs(kPanel(container))[0]!, { target: { value: 'x' } });
+    expect((one(kPanel(container), '[data-slot="launch-edit-save"]') as HTMLButtonElement).disabled).toBe(true);
+    expect(kPanel(container).querySelector('[data-slot="launch-edit-changed"]')).toBeNull();
   });
 
   it('서버 칩 · 발사가 바뀌면 닫힘(돌아와도 닫힌 채)', async () => {
@@ -1388,7 +1472,7 @@ describe('LaunchMapTab — 탐침 저장(quick-261125-lju)', () => {
     expect(slots(r.container, 'launch-tail-probe-editor')).toHaveLength(0);
     r.rerender(tab('KB120'));
     expect(slots(r.container, 'launch-tail-probe-editor')).toHaveLength(0);
-    fireEvent.click(one(kPanel(r.container), '[data-slot="launch-tail-probe-toggle"]'));
+    fireEvent.click(one(kPanel(r.container), '[data-slot="launch-edit-toggle"]'));
     expect(slots(r.container, 'launch-tail-probe-editor')).toHaveLength(1);
     r.rerender(tab('KB120', 'n0930'));
     expect(slots(r.container, 'launch-tail-probe-editor')).toHaveLength(0);
@@ -1414,11 +1498,11 @@ describe('LaunchMapTab — 탐침 저장(quick-261125-lju)', () => {
     await waitFor(() => expect(sumOf('Q')).toBe(`탐침 1발 · ${M}30µs`));
     expect(sumOf('K')).toBe(`탐침 1발 · ${M}30µs`);
     const q = panelOf(container, 'KYOBO119', 'Q');
-    fireEvent.click(one(q, '[data-slot="launch-tail-probe-toggle"]'));
+    fireEvent.click(one(q, '[data-slot="launch-edit-toggle"]'));
     expect(chipInputs(q).map((i) => i.value)).toEqual(['30']);
     expect(q.textContent).toContain('코스피 · 코스닥 공통');
     fireEvent.click(one(q, '[data-slot="launch-tail-probe-add"]'));
-    fireEvent.click(one(q, '[data-slot="launch-tail-probe-save"]'));
+    fireEvent.click(one(q, '[data-slot="launch-edit-save"]'));
     await waitFor(() => expect(sumOf('Q')).toBe(`탐침 2발 · ${M}30 · ${M}20µs`));
     expect(sumOf('K')).toBe(`탐침 2발 · ${M}30 · ${M}20µs`);
     expect(saveLaunchTailProbe).toHaveBeenCalledTimes(1);
@@ -1461,8 +1545,8 @@ describe('LaunchMapTab — 교보 09:00:30 N 공통 칸(인박스 261109-kyobo-n
     const { container } = render(
       <LaunchMapTab gw={gw} fire="n0930" range="10d" onFire={vi.fn()} onRange={vi.fn()} />,
     );
-    await waitFor(() => expect(panelOf(container, gw, market).querySelector('[data-slot="launch-plan-edit-toggle"]')).not.toBeNull());
-    fireEvent.click(one(panelOf(container, gw, market), '[data-slot="launch-plan-edit-toggle"]'));
+    await waitFor(() => expect(panelOf(container, gw, market).querySelector('[data-slot="launch-edit-toggle"]')).not.toBeNull());
+    fireEvent.click(one(panelOf(container, gw, market), '[data-slot="launch-edit-toggle"]'));
     return panelOf(container, gw, market);
   }
 
@@ -1471,7 +1555,7 @@ describe('LaunchMapTab — 교보 09:00:30 N 공통 칸(인박스 261109-kyobo-n
     expect((within(p).getByLabelText('발사 시각(µs)') as HTMLInputElement).value).toBe('349');
     expect(one(p, '[data-slot="launch-plan-scope"]').textContent).toContain('코스피 · 코스닥 공통 한 값');
     expect(p.querySelector('[data-slot="launch-plan-split"]')).toBeNull();
-    expect((one(p, '[data-slot="launch-plan-save"]') as HTMLButtonElement).disabled).toBe(true);
+    expect((one(p, '[data-slot="launch-edit-save"]') as HTMLButtonElement).disabled).toBe(true);
   });
 
   it('저장 = op 8 K → Q 두 번 같은 값 · 두 패널 계획 줄이 같은 값', async () => {
@@ -1480,7 +1564,7 @@ describe('LaunchMapTab — 교보 09:00:30 N 공통 칸(인박스 261109-kyobo-n
       .mockResolvedValueOnce(saved('KYOBO119', -340, -340));
     const p = await openN('KYOBO119', 'Q', planResp({ KYOBO119: kyoboN(-349, -349) }));
     fireEvent.change(within(p).getByLabelText('발사 시각(µs)'), { target: { value: '-340' } });
-    fireEvent.click(one(p, '[data-slot="launch-plan-save"]'));
+    fireEvent.click(one(p, '[data-slot="launch-edit-save"]'));
     await waitFor(() => expect(saveLaunchPlan).toHaveBeenCalledTimes(2));
     expect(vi.mocked(saveLaunchPlan).mock.calls).toEqual([
       ['KYOBO119', 'n0930', 'K', [-340]],
@@ -1501,7 +1585,7 @@ describe('LaunchMapTab — 교보 09:00:30 N 공통 칸(인박스 261109-kyobo-n
     });
     const p = await openN('KYOBO119', 'K', planResp({ KYOBO119: kyoboN(-349, -349) }));
     fireEvent.change(within(p).getByLabelText('발사 시각(µs)'), { target: { value: '-340' } });
-    fireEvent.click(one(p, '[data-slot="launch-plan-save"]'));
+    fireEvent.click(one(p, '[data-slot="launch-edit-save"]'));
     await waitFor(() => expect(p.querySelector('[data-slot="launch-plan-result-line"]')).not.toBeNull());
     expect(saveLaunchPlan).toHaveBeenCalledTimes(1);
   });
@@ -1514,7 +1598,7 @@ describe('LaunchMapTab — 교보 09:00:30 N 공통 칸(인박스 261109-kyobo-n
     expect(one(p, '[data-slot="launch-plan-split"]').textContent).toBe(
       `지금 코스피 ${M}349 · 코스닥 ${M}348µs 로 갈라져 있어요 — 저장하면 하나로 맞춰요`,
     );
-    const save = one(p, '[data-slot="launch-plan-save"]') as HTMLButtonElement;
+    const save = one(p, '[data-slot="launch-edit-save"]') as HTMLButtonElement;
     expect(save.disabled).toBe(false);
     fireEvent.click(save);
     await waitFor(() => expect(saveLaunchPlan).toHaveBeenCalledTimes(2));
@@ -1531,7 +1615,7 @@ describe('LaunchMapTab — 교보 09:00:30 N 공통 칸(인박스 261109-kyobo-n
     const p = await openN('KB120', 'Q', planResp());
     expect(one(p, '[data-slot="launch-plan-scope"]').textContent).toContain('각각 한 값');
     fireEvent.change(within(p).getByLabelText('발사 시각(µs)'), { target: { value: '-240' } });
-    fireEvent.click(one(p, '[data-slot="launch-plan-save"]'));
+    fireEvent.click(one(p, '[data-slot="launch-edit-save"]'));
     await waitFor(() => expect(saveLaunchPlan).toHaveBeenCalledTimes(1));
     expect(vi.mocked(saveLaunchPlan).mock.calls[0]).toEqual(['KB120', 'n0930', 'Q', [-240]]);
   });
@@ -1590,38 +1674,37 @@ describe('08:30 G2 지도(quick-261125-c2i)', () => {
   });
 
   it('스위치 꺼진 서버(G2 행 없음) → 패널마다 「이 서버는 08:30 발사를 모름」 · 고치기 비활성 · 「서버 연결 안 됨」 없음', () => {
-    const { container } = view({ gw: 'KYOBO119', resp: g0830(), fire: 'g0830', range: '10d', plan: { kind: 'ready', resp: planG2() }, onEdit: vi.fn() });
+    const { container } = view({ gw: 'KYOBO119', resp: g0830(), fire: 'g0830', range: '10d', plan: { kind: 'ready', resp: planG2() }, onPanelEdit: vi.fn() });
     for (const m of ['K', 'Q']) {
       const p = panelOf(container, 'KYOBO119', m);
       const line = one(p, '[data-slot="launch-plan-line"]');
       expect(line.textContent).toBe('이 서버는 08:30 발사를 모름');
       expect(line.dataset.tone).toBe('warn');
       expect(p.textContent).not.toContain('서버 연결 안 됨');
-      expect((one(p, '[data-slot="launch-plan-edit-toggle"]') as HTMLButtonElement).disabled).toBe(true);
+      expect((one(p, '[data-slot="launch-edit-toggle"]') as HTMLButtonElement).disabled).toBe(true);
       expect(slots(p, 'launch-next')).toHaveLength(0);
     }
   });
 
   it('첫 발사 전(days []) 이어도 계획을 읽었으면 패널 · 계획 줄 · 고치기 — 빈 카드 · KPI 없음', () => {
-    const onEdit = vi.fn();
-    const { container } = view({ resp: { days: [], heads: [], pieces: [] }, fire: 'g0830', range: '10d', plan: { kind: 'ready', resp: planG2() }, onEdit });
+    const onPanelEdit = vi.fn();
+    const { container } = view({ resp: { days: [], heads: [], pieces: [] }, fire: 'g0830', range: '10d', plan: { kind: 'ready', resp: planG2() }, onPanelEdit });
     expect(slots(container, 'launch-empty')).toHaveLength(0);
     expect(slots(container, 'launch-kpi')).toHaveLength(0);
     const p = panelOf(container, 'KB120', 'K');
     expect(p.textContent).toContain('이 범위에 발사 없음');
     expect(one(p, '[data-slot="launch-plan-line"]').textContent).toBe('+12,000µs');
-    const toggle = one(p, '[data-slot="launch-plan-edit-toggle"]') as HTMLButtonElement;
+    const toggle = one(p, '[data-slot="launch-edit-toggle"]') as HTMLButtonElement;
     expect(toggle.disabled).toBe(false);
     fireEvent.click(toggle);
-    expect(onEdit).toHaveBeenCalledWith({ gateway: 'KB120', market: 'K', offsets: [12000] });
+    expect(onPanelEdit).toHaveBeenCalledWith({ plan: { gateway: 'KB120', market: 'K', offsets: [12000] }, tailProbe: null });
   });
 
   it('탐침 줄 · 예정 표식 없음(tail_probes 가 있어도) · 16:00 에서는 패널마다 줄', () => {
     const plan = { kind: 'ready', resp: planG2() } as const;
-    const g = view({ resp: g0830(), fire: 'g0830', range: '10d', plan, onTailProbeEdit: vi.fn() });
+    const g = view({ resp: g0830(), fire: 'g0830', range: '10d', plan, onPanelEdit: vi.fn() });
     expect(slots(g.container, 'launch-tail-probe')).toHaveLength(0);
     expect(slots(g.container, 'launch-tail-probe-planned')).toHaveLength(0);
-    expect(slots(g.container, 'launch-tail-probe-toggle')).toHaveLength(0);
     expect(one(panelOf(g.container, 'KB120', 'K'), '[data-slot="launch-plan-line"]').textContent).toBe('+12,000µs');
     g.unmount();
     const q = view({ plan });
@@ -1649,16 +1732,16 @@ describe('08:30 G2 지도(quick-261125-c2i)', () => {
     });
     const { container } = render(<LaunchMapTab gw="KB120" fire="g0830" range="10d" onFire={vi.fn()} onRange={vi.fn()} />);
     await waitFor(() =>
-      expect((panelOf(container, 'KB120', 'Q').querySelector('[data-slot="launch-plan-edit-toggle"]') as HTMLButtonElement | null)?.disabled).toBe(false),
+      expect((panelOf(container, 'KB120', 'Q').querySelector('[data-slot="launch-edit-toggle"]') as HTMLButtonElement | null)?.disabled).toBe(false),
     );
     expect(slots(container, 'launch-tail-probe')).toHaveLength(0);
     const p = panelOf(container, 'KB120', 'Q');
-    fireEvent.click(one(p, '[data-slot="launch-plan-edit-toggle"]'));
+    fireEvent.click(one(p, '[data-slot="launch-edit-toggle"]'));
     const input = within(p).getByLabelText('발사 시각(µs)') as HTMLInputElement;
     expect(input.value).toBe('0');
     expect(p.querySelectorAll('[data-slot="launch-plan-input"]')).toHaveLength(1);
     fireEvent.change(input, { target: { value: '+3000' } });
-    fireEvent.click(one(p, '[data-slot="launch-plan-save"]'));
+    fireEvent.click(one(p, '[data-slot="launch-edit-save"]'));
     await waitFor(() => expect(saveLaunchPlan).toHaveBeenCalledTimes(1));
     expect(vi.mocked(saveLaunchPlan).mock.calls).toEqual([['KB120', 'g0830', 'Q', [3000]]]);
     await waitFor(() =>

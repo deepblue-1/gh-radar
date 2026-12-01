@@ -1,7 +1,5 @@
 'use client';
 
-import type { ReactNode } from 'react';
-
 import type { LaunchFire } from '@gh-radar/shared';
 
 import { Button } from '@/components/ui/button';
@@ -36,8 +34,10 @@ import { ADMIN_BUTTON_SECONDARY } from './reflect-chip';
  * ⇄(`combined` · quick-261125-lju 목업 v4 `.ch`) — 교보 16:00 합친 레인이 켜졌을 때 다른 시장의 실조각 · 탐침과 같은 µs 인 계획 값
  * 뒤에 「⇄」(title = `combinedTitle`). 집합이 없거나 비면 지금과 글자 하나 다르지 않은 `planLineText` 그대로다.
  *
- * 「계획 고치기」/「닫기」(35-15 · D-24) — `onToggle` 이 있을 때만 첫 줄 끝에 붙는다. 서버 계획(source server)일 때만 켜지고,
- * 대신 값 · 조회 중이면 비활성 + title(지금 서버 값을 모르면 고칠 기준이 없다). `children` = 편집 칸 자리(첫 줄 바로 아래).
+ * 「고치기」/「닫기」(35-15 · D-24 → 261201 목업 B) — `onToggle` 이 있을 때만 첫 줄 끝에 붙는다. 이 버튼 하나가 발사 시각과 탐침을
+ * 한 편집 칸(`LaunchPanelEditor` — 지도 탭이 탐침 줄 아래에 그린다)에서 연다. 켜짐 = `editable`(지도 탭이 「발사 시각을 고칠 수
+ * 있다(서버 계획) 또는 탐침을 고칠 수 있다(set · off)」 로 넘긴다 · 없으면 서버 계획일 때만). 꺼지면 title(지금 서버 값을 모르면
+ * 고칠 기준이 없다).
  */
 
 export interface LaunchPlanBarProps {
@@ -46,10 +46,10 @@ export interface LaunchPlanBarProps {
   now?: Date;
   /** 이 패널 편집 칸이 열려 있는가. */
   editing?: boolean;
-  /** 「계획 고치기」/「닫기」 — 없으면 버튼을 그리지 않는다. */
+  /** 「고치기」/「닫기」 — 없으면 버튼을 그리지 않는다. */
   onToggle?: () => void;
-  /** 편집 칸(열렸을 때). */
-  children?: ReactNode;
+  /** 「고치기」 를 켤 수 있는가 — 없으면 서버 계획(source server · 값 있음)일 때만. */
+  editable?: boolean;
   /** ⇄ 를 붙일 µs 집합(`tailProbeCombinedSetOf`) — 없거나 비면 붙이지 않는다. */
   combined?: ReadonlySet<number> | null;
   /** ⇄ title(`tailProbeCombinedTitleOf`). */
@@ -65,13 +65,13 @@ export function LaunchPlanBar({
   now = new Date(),
   editing = false,
   onToggle,
-  children,
+  editable: editableProp,
   combined = null,
   combinedTitle = '',
 }: LaunchPlanBarProps) {
   if (plan.source === 'absent') return null;
   const loading = plan.source === 'loading';
-  const editable = plan.source === 'server' && plan.entry !== null;
+  const editable = editableProp ?? (plan.source === 'server' && plan.entry !== null);
 
   return (
     <div
@@ -122,7 +122,7 @@ export function LaunchPlanBar({
               type="button"
               size="sm"
               variant="secondary"
-              data-slot="launch-plan-edit-toggle"
+              data-slot="launch-edit-toggle"
               aria-expanded={editable ? editing : undefined}
               disabled={!editable}
               title={
@@ -131,12 +131,11 @@ export function LaunchPlanBar({
               onClick={onToggle}
               className={ADMIN_BUTTON_SECONDARY}
             >
-              {editing && editable ? '닫기' : '계획 고치기'}
+              {editing && editable ? '닫기' : '고치기'}
             </Button>
           </>
         )}
       </div>
-      {editing && editable && children}
     </div>
   );
 }

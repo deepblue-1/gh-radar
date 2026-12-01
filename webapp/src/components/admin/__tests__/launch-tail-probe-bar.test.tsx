@@ -1,20 +1,25 @@
 import { describe, expect, it, vi } from 'vitest';
 import { fireEvent, render } from '@testing-library/react';
 
-import type { LaunchPlanServer, LaunchTailProbe, LaunchTailProbeChangeRow } from '@gh-radar/shared';
+import type {
+  LaunchMarket,
+  LaunchPlanServer,
+  LaunchTailProbe,
+  LaunchTailProbeChangeRow,
+  LaunchTailProbeFire,
+} from '@gh-radar/shared';
 
 import type { LaunchPlanState } from '@/lib/launch-plan-view';
 
-import {
-  LaunchTailProbeEditor,
-  LaunchTailProbeLine,
-  type LaunchTailProbeEditorProps,
-  type LaunchTailProbeLineProps,
-} from '../launch-tail-probe-bar';
+import { LaunchPanelEditor } from '../launch-panel-editor';
+import type { LaunchPlanSaveState } from '../launch-plan-editor';
+import { LaunchTailProbeLine, type LaunchTailProbeLineProps } from '../launch-tail-probe-bar';
 
 /**
  * quick-261125-lju — 시장 패널 안 「탐침」 줄(absent · loading · unknown · unsupported · set · off) · 묶음 표기 · 옛 값 꼬리 ·
- * 고치기 버튼 조건 · ⇄ · 이력 접힘(그 시장 + 옛 행) / 칩 편집 칸(− 접두 · + 정각 뒤 · 위반 · 전체 이동 · 추가 · 삭제 · 되돌리기 · 저장).
+ * ⇄ · 이력 접힘(그 시장 + 옛 행) / 칩 편집(− 접두 · + 정각 뒤 · 위반 · 전체 이동 · 추가 · 삭제 · 되돌리기 · 저장).
+ * 261201 — 고치기 버튼은 탐침 줄에서 빠졌고(계획 줄의 「고치기」 하나), 칩 편집은 패널 편집 칸(목업 B)의 「탐침」 구역이다 —
+ * 탐침만 고칠 수 있는 패널(발사 시각 구역 없음)로 그려 전체 이동 · 되돌리기 · 저장 · 결과 줄까지 본다.
  */
 
 const M = '−';
@@ -98,7 +103,7 @@ describe('LaunchTailProbeLine — 상태', () => {
 
   it('error · 서버 non-ok · 서버 없음 → unknown 「탐침 값을 읽지 못했어요」 · 고치기 버튼 없음', () => {
     for (const plan of [{ kind: 'error' } as const, ready({ KB120: { status: 'failed', code: 1, message: 'x' } }), ready({})]) {
-      const { container, unmount } = line({ plan, onToggle: vi.fn() });
+      const { container, unmount } = line({ plan });
       expect(q(container, 'launch-tail-probe')!.dataset.state).toBe('unknown');
       expect(q(container, 'launch-tail-probe-summary')!.textContent).toBe('탐침 값을 읽지 못했어요');
       expect(q(container, 'launch-tail-probe-toggle')).toBeNull();
@@ -107,46 +112,36 @@ describe('LaunchTailProbeLine — 상태', () => {
   });
 
   it('unsupported — tail_probes 없음 → 경고색 문구만 · 옛 행 있으면 「 · 지금 뒤탐침 5발 10µs 간격」 · 버튼 없음', () => {
-    const a = line({ plan: ready({ KB120: okServer() }), onToggle: vi.fn() });
+    const a = line({ plan: ready({ KB120: okServer() }) });
     const s = q(a.container, 'launch-tail-probe-summary')!;
     expect(q(a.container, 'launch-tail-probe')!.dataset.state).toBe('unsupported');
     expect(s.dataset.tone).toBe('warn');
     expect(s.textContent).toBe('이 서버 버전은 시장별 탐침을 몰라요 — gh-trade 업데이트 뒤 바꿀 수 있어요');
     expect(q(a.container, 'launch-tail-probe-toggle')).toBeNull();
     a.unmount();
-    const b = line({ plan: ready({ KB120: okServer(LEGACY) }), onToggle: vi.fn() });
+    const b = line({ plan: ready({ KB120: okServer(LEGACY) }) });
     expect(q(b.container, 'launch-tail-probe-summary')!.textContent).toBe(
       '이 서버 버전은 시장별 탐침을 몰라요 — gh-trade 업데이트 뒤 바꿀 수 있어요 · 지금 뒤탐침 5발 10µs 간격',
     );
     expect(q(b.container, 'launch-tail-probe-toggle')).toBeNull();
   });
 
-  it('set — 「탐침 5발 · −210 · −200 · −190 · −180 · −170µs」 · 같은 값은 「−270×2」 · 「탐침 고치기」/「닫기」', () => {
-    const onToggle = vi.fn();
-    const a = line({ onToggle });
+  it('set — 「탐침 5발 · −210 · −200 · −190 · −180 · −170µs」 · 같은 값은 「−270×2」 · 고치기 버튼은 이 줄에 없다(261201)', () => {
+    const a = line();
     expect(q(a.container, 'launch-tail-probe')!.dataset.state).toBe('set');
     expect(q(a.container, 'launch-tail-probe-summary')!.textContent).toBe(
       `탐침 5발 · ${M}210 · ${M}200 · ${M}190 · ${M}180 · ${M}170µs`,
     );
-    const t = q(a.container, 'launch-tail-probe-toggle')!;
-    expect(t.textContent).toBe('탐침 고치기');
-    fireEvent.click(t);
-    expect(onToggle).toHaveBeenCalledTimes(1);
+    expect(a.container.querySelector('button')).toBeNull();
     a.unmount();
-    const b = line({ market: 'Q', stateMarket: 'Q', onToggle, editing: true, children: <i data-slot="ed" /> });
+    const b = line({ market: 'Q', stateMarket: 'Q' });
     expect(q(b.container, 'launch-tail-probe-summary')!.textContent).toBe(`탐침 3발 · ${M}270×2 · ${M}200µs`);
-    expect(q(b.container, 'launch-tail-probe-toggle')!.textContent).toBe('닫기');
-    expect(q(b.container, 'ed')).not.toBeNull();
   });
 
-  it('off — 「탐침 꺼짐 · 0발」 · 고치기 버튼 있음 · onToggle 없으면 버튼 없음', () => {
-    const a = line({ fire: 'n0930', onToggle: vi.fn() });
+  it('off — 「탐침 꺼짐 · 0발」', () => {
+    const a = line({ fire: 'n0930' });
     expect(q(a.container, 'launch-tail-probe')!.dataset.state).toBe('off');
     expect(q(a.container, 'launch-tail-probe-summary')!.textContent).toBe('탐침 꺼짐 · 0발');
-    expect(q(a.container, 'launch-tail-probe-toggle')).not.toBeNull();
-    a.unmount();
-    const b = line({ fire: 'n0930' });
-    expect(q(b.container, 'launch-tail-probe-toggle')).toBeNull();
   });
 
   it('stateMarket — 교보 N 공통이면 패널 Q 도 K 행을 읽는다', () => {
@@ -177,9 +172,25 @@ describe('LaunchTailProbeLine — 상태', () => {
   });
 });
 
-describe('LaunchTailProbeEditor — 칩 편집 칸', () => {
-  function ed(over: Partial<LaunchTailProbeEditorProps> = {}) {
-    const props: LaunchTailProbeEditorProps = {
+interface EdProps {
+  gateway: string;
+  fire: LaunchTailProbeFire;
+  market: LaunchMarket;
+  common?: boolean;
+  server: readonly number[];
+  draft: readonly string[];
+  planOffsets: readonly number[];
+  combined?: ReadonlySet<number> | null;
+  combinedTitle?: string;
+  onDraft: (d: string[]) => void;
+  onSave: () => void;
+  saving?: boolean;
+  result?: LaunchPlanSaveState | null;
+}
+
+describe('패널 편집 칸 「탐침」 구역(탐침만 고칠 수 있는 패널)', () => {
+  function ed(over: Partial<EdProps> = {}) {
+    const props: EdProps = {
       gateway: 'KB120',
       fire: 'q16',
       market: 'K',
@@ -190,10 +201,25 @@ describe('LaunchTailProbeEditor — 칩 편집 칸', () => {
       onSave: vi.fn(),
       ...over,
     };
-    return { ...render(<LaunchTailProbeEditor {...props} />), props };
+    const { gateway, fire, market, onSave, saving, result, ...tp } = props;
+    return {
+      ...render(
+        <LaunchPanelEditor
+          gateway={gateway}
+          fire={fire}
+          market={market}
+          plan={null}
+          tailProbe={{ fire, ...tp }}
+          onSave={onSave}
+          saving={saving}
+          tailProbeResult={result ?? null}
+        />,
+      ),
+      props,
+    };
   }
   const btn = (c: HTMLElement, slot: string) => q(c, slot) as HTMLButtonElement;
-  const shift = (c: HTMLElement, d: number) => c.querySelector<HTMLButtonElement>(`[data-slot="launch-tail-probe-shift"][data-delta="${d}"]`)!;
+  const shift = (c: HTMLElement, d: number) => c.querySelector<HTMLButtonElement>(`[data-slot="launch-edit-shift"][data-delta="${d}"]`)!;
   const chips = (c: HTMLElement) => qa(c, 'launch-tail-probe-chip');
   const inputs = (c: HTMLElement) => qa(c, 'launch-tail-probe-chip-input') as HTMLInputElement[];
 
@@ -217,9 +243,9 @@ describe('LaunchTailProbeEditor — 칩 편집 칸', () => {
     expect(inputs(container).map((i) => i.getAttribute('aria-invalid'))).toEqual(['true', 'true', null]);
     expect(chips(container).map((c) => c.dataset.bad ?? null)).toEqual(['true', 'true', null]);
     expect(q(container, 'launch-tail-probe-alert')!.textContent).toBe('탐침 시각은 −3000 ~ +1000µs 사이여야 해요');
-    expect(btn(container, 'launch-tail-probe-save').disabled).toBe(true);
-    expect(qa(container, 'launch-tail-probe-shift')).toHaveLength(8);
-    expect(qa(container, 'launch-tail-probe-shift').every((b) => (b as HTMLButtonElement).disabled)).toBe(true);
+    expect(btn(container, 'launch-edit-save').disabled).toBe(true);
+    expect(qa(container, 'launch-edit-shift')).toHaveLength(8);
+    expect(qa(container, 'launch-edit-shift').every((b) => (b as HTMLButtonElement).disabled)).toBe(true);
   });
 
   it('전체 이동 — 한 발이라도 한도 밖이면 그 버튼만 비활성 · 누르면 onDraft(칸 순서 그대로 이동한 칩)', () => {
@@ -234,15 +260,16 @@ describe('LaunchTailProbeEditor — 칩 편집 칸', () => {
 
   it('전체 이동 — 빈 초안이면 전부 비활성', () => {
     const { container } = ed({ draft: [], server: [] });
-    expect(qa(container, 'launch-tail-probe-shift').every((b) => (b as HTMLButtonElement).disabled)).toBe(true);
+    expect(qa(container, 'launch-edit-shift').every((b) => (b as HTMLButtonElement).disabled)).toBe(true);
   });
 
-  it('+ 추가 — 가장 늦은 유효 값 + 10 · 10칩이면 비활성 · 힌트 「n / 10발 …」', () => {
+  it('+ 추가 — 가장 늦은 유효 값 + 10 · 10칩이면 비활성 · 제목 옆 「n / 10발」 · 힌트는 편집 칸 아래 한 줄', () => {
     const a = ed({ draft: ['210', 'x'] });
     fireEvent.click(btn(a.container, 'launch-tail-probe-add'));
     expect(a.props.onDraft).toHaveBeenCalledWith(['210', 'x', '200']);
-    expect(q(a.container, 'launch-tail-probe-hint')!.textContent).toBe(
-      '2 / 10발 · 정각 기준 · 숫자만 치면 정각 −, 정각 뒤는 앞에 + · 저장할 때 이른 시각부터 정렬',
+    expect(q(a.container, 'launch-tail-probe-count')!.textContent).toBe('2 / 10발');
+    expect(q(a.container, 'launch-edit-hint')!.textContent).toBe(
+      '정각 기준 · 숫자만 치면 정각 −, 정각 뒤는 앞에 + · 저장할 때 이른 시각부터 정렬',
     );
     a.unmount();
     const b = ed({ draft: Array(10).fill('100') });
@@ -259,34 +286,35 @@ describe('LaunchTailProbeEditor — 칩 편집 칸', () => {
 
   it('되돌리기 = 서버 칩(같으면 비활성) · 저장 = 정렬 값이 서버와 다를 때만 · 입력 순서만 바뀐 같은 값은 비활성 · 저장 중 비활성', () => {
     const same = ed();
-    expect(btn(same.container, 'launch-tail-probe-revert').disabled).toBe(true);
-    expect(btn(same.container, 'launch-tail-probe-save').disabled).toBe(true);
+    expect(btn(same.container, 'launch-edit-revert').disabled).toBe(true);
+    expect(btn(same.container, 'launch-edit-save').disabled).toBe(true);
     same.unmount();
     const reordered = ed({ draft: ['200', '210'] });
-    expect(btn(reordered.container, 'launch-tail-probe-save').disabled).toBe(true);
-    expect(btn(reordered.container, 'launch-tail-probe-revert').disabled).toBe(false);
+    expect(btn(reordered.container, 'launch-edit-save').disabled).toBe(true);
+    expect(btn(reordered.container, 'launch-edit-revert').disabled).toBe(false);
     reordered.unmount();
     const diff = ed({ draft: ['210', '+30'] });
-    expect(btn(diff.container, 'launch-tail-probe-save').disabled).toBe(false);
-    fireEvent.click(btn(diff.container, 'launch-tail-probe-save'));
+    expect(btn(diff.container, 'launch-edit-save').disabled).toBe(false);
+    fireEvent.click(btn(diff.container, 'launch-edit-save'));
     expect(diff.props.onSave).toHaveBeenCalledTimes(1);
-    fireEvent.click(btn(diff.container, 'launch-tail-probe-revert'));
+    fireEvent.click(btn(diff.container, 'launch-edit-revert'));
     expect(diff.props.onDraft).toHaveBeenCalledWith(['210', '200']);
     diff.unmount();
     const off = ed({ draft: [] });
-    expect(btn(off.container, 'launch-tail-probe-save').disabled).toBe(false);
+    expect(btn(off.container, 'launch-edit-save').disabled).toBe(false);
     off.unmount();
     const saving = ed({ draft: ['210', '+30'], saving: true });
-    expect(btn(saving.container, 'launch-tail-probe-save').disabled).toBe(true);
-    expect(btn(saving.container, 'launch-tail-probe-save').textContent).toBe('저장 중…');
+    expect(btn(saving.container, 'launch-edit-save').disabled).toBe(true);
+    expect(btn(saving.container, 'launch-edit-save').textContent).toBe('저장 중…');
   });
 
-  it('힌트 — 「코스피 탐침만」 · 공통이면 「코스피 · 코스닥 공통」', () => {
+  it('공통이면 제목 옆 「코스피 · 코스닥 공통」 · 구역이 하나면 옮길 것 켬/끔이 없다', () => {
     const a = ed();
-    expect(a.container.textContent).toContain('µs · 코스피 탐침만 · − 더 이르게 · + 더 늦게');
+    expect(q(a.container, 'launch-tail-probe-count')!.textContent).toBe('2 / 10발');
+    expect(qa(a.container, 'launch-edit-move')).toHaveLength(0);
     a.unmount();
     const b = ed({ gateway: 'KYOBO119', fire: 'n0930', market: 'Q', common: true, server: [-30], draft: ['30'], planOffsets: [-40] });
-    expect(b.container.textContent).toContain('µs · 코스피 · 코스닥 공통 · − 더 이르게 · + 더 늦게');
+    expect(q(b.container, 'launch-tail-probe-count')!.textContent).toBe('1 / 10발 · 코스피 · 코스닥 공통');
   });
 
   it('⇄ — 유효 칩 값이 집합에 있으면 그 칩에만 · 위반 칩에는 없음', () => {

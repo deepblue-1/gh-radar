@@ -142,7 +142,7 @@ describe('LaunchPlanBar — ⇄ 다른 시장과 한 번에 쏨(quick-261125-lju
 });
 
 describe('LaunchPlanBar — 08:30 「이 서버는 08:30 발사를 모름」(quick-261125-c2i)', () => {
-  it('source unsupported → 경고 줄 · 「계획 고치기」 비활성 · title 같은 문구 · 「서버 연결 안 됨」 없음 · 편집 칸 안 열림', () => {
+  it('source unsupported → 경고 줄 · 「고치기」 비활성 · title 같은 문구 · 「서버 연결 안 됨」 없음', () => {
     let toggled = 0;
     render(
       <LaunchPlanBar
@@ -152,21 +152,30 @@ describe('LaunchPlanBar — 08:30 「이 서버는 08:30 발사를 모름」(qui
         onToggle={() => {
           toggled++;
         }}
-      >
-        <div data-slot="editor-child" />
-      </LaunchPlanBar>,
+      />,
     );
     const line = q('[data-slot="launch-plan-line"]')!;
     expect(line.textContent).toBe('이 서버는 08:30 발사를 모름');
     expect(line.dataset.tone).toBe('warn');
     expect(q('[data-slot="launch-plan-bar"]')!.textContent).not.toContain('서버 연결 안 됨');
-    const btn = q('[data-slot="launch-plan-edit-toggle"]') as HTMLButtonElement;
+    const btn = q('[data-slot="launch-edit-toggle"]') as HTMLButtonElement;
     expect(btn.disabled).toBe(true);
     expect(btn.getAttribute('title')).toBe('이 서버는 08:30 발사를 모름');
-    expect(btn.textContent).toBe('계획 고치기');
+    expect(btn.textContent).toBe('고치기');
     fireEvent.click(btn);
     expect(toggled).toBe(0);
-    expect(q('[data-slot="editor-child"]')).toBeNull();
+  });
+
+  it('editable 이 넘어오면 그 값으로 켜고 끈다 — 발사 시각을 못 고쳐도 탐침을 고칠 수 있으면 켜짐 · 열려 있으면 「닫기」', () => {
+    const { unmount } = render(
+      <LaunchPlanBar fire="q16" plan={plan({ source: 'fallback', entry: null, lines: [-337], fallbackUs: -337 })} editable onToggle={() => {}} />,
+    );
+    expect((q('[data-slot="launch-edit-toggle"]') as HTMLButtonElement).disabled).toBe(false);
+    unmount();
+    render(<LaunchPlanBar fire="q16" plan={plan({})} editable={false} editing onToggle={() => {}} />);
+    const btn = q('[data-slot="launch-edit-toggle"]') as HTMLButtonElement;
+    expect(btn.disabled).toBe(true);
+    expect(btn.textContent).toBe('고치기');
   });
 
   it('g0830 server → 한 값 줄 「+12,000µs」 · 고치기 켜짐', () => {
@@ -178,6 +187,6 @@ describe('LaunchPlanBar — 08:30 「이 서버는 08:30 발사를 모름」(qui
       />,
     );
     expect(q('[data-slot="launch-plan-line"]')!.textContent).toBe('+12,000µs');
-    expect((q('[data-slot="launch-plan-edit-toggle"]') as HTMLButtonElement).disabled).toBe(false);
+    expect((q('[data-slot="launch-edit-toggle"]') as HTMLButtonElement).disabled).toBe(false);
   });
 });
