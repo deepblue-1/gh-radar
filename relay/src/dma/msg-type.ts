@@ -104,6 +104,11 @@
  *     debug 드롭이다(RESEARCH Pitfall 5). 83 `QueueProgress` 는 25-06 부터 `INBOUND_MSG_TYPES` · hub 명시
  *     case 로 받는다(위 「유입 집합」 참조) — 이 목록에 없다.
  *     85 `LimitFeature` 는 28-01 부터 `INBOUND_MSG_TYPES` · hub 명시 case 로 받는다(위 「유입 집합」).
+ *   - 96 `LimitChaserAlert`(gh-trade Phase 52 · S→C Broadcast — 상따 취소 · 매도 임박 표시)는 상따
+ *     전략을 가진 사용자 세션에 0.5초마다 · 5초마다 전체로 온다. 인박스 노트의 「관찰자 연결에는
+ *     안 온다」 는 맞지만, relay 는 lc.set · vi.set 을 **그 사용자 세션**으로 보내므로 실제로 받는다.
+ *     웹은 아직 쓰지 않고(상따 임박 표시는 gh-trade 클라 전용), 정체불명 WARNING 으로 쌓으면 진짜
+ *     이상 신호가 묻히므로 debug 드롭이다(quick-261202-sa7).
  *
  *   ★ **이 목록이 바뀌면 아래 `OUT_OF_SCOPE_INBOUND_MSG_TYPES` 도 같이 바꾼다.** 주석과 상수가
  *     어긋나면 로그 레벨이 조용히 틀어지고, 그 틀어짐은 「경고가 안 뜬다」로만 드러나
@@ -348,7 +353,7 @@ export const INBOUND_MSG_TYPES: ReadonlySet<number> = new Set<number>([
  * 25~55초마다 밀어 넣으므로, 이것을 정체불명과 같은 WARNING 으로 쌓으면 진짜 이상 신호가
  * 그 사이에 묻힌다. 드롭 자체는 설계대로 옳다 — 틀린 것은 로그 레벨 하나였다.
  *
- * 원소는 **응답 대역 6종뿐**이다(생성 코드 `stock-dma/msg-type.ts` 의 enum 이름을 인용한다.
+ * 원소는 **응답 대역 7종뿐**이다(생성 코드 `stock-dma/msg-type.ts` 의 enum 이름을 인용한다.
  * 리터럴을 지어내지 않는다). 57 `SymbolMasterResp` 는 quick-260923-cqj 에서 `INBOUND_MSG_TYPES`
  * 로 옮겨 갔다:
  *   - `ReconcileAccountStateResp` = 68
@@ -357,11 +362,12 @@ export const INBOUND_MSG_TYPES: ReadonlySet<number> = new Set<number>([
  *   - `MemberStatsPush` = 75
  *   - `StrategyEventsResp` = 81 (Phase 25 — 전략 이벤트 정본은 관찰자 80 경로)
  *   - `StrategyEventPush` = 82 (Phase 25 — 같은 이유 · 호가 구독 세션에 Notice 로 쏟아진다)
+ *   - `LimitChaserAlert` = 96 (quick-261202-sa7 — 상따 전략 세션 Broadcast · 웹 미사용)
  *
  * 85 `LimitFeature` 는 28-01 에서 `INBOUND_MSG_TYPES` 로 옮겨 갔다(27-01 의 debug 드롭을 되돌림).
  *
  * 요청 대역(20 · 26 · 30 · 31)은 **의도적으로 뺐다** — 위 주석의 ★ 참조.
  */
 export const OUT_OF_SCOPE_INBOUND_MSG_TYPES: ReadonlySet<number> = new Set<number>([
-  68, 70, 74, 75, 81, 82,
+  68, 70, 74, 75, 81, 82, 96,
 ]);

@@ -280,6 +280,18 @@ describe("tryParseEnvelope — total 파서", () => {
     expect(debug).toHaveBeenCalledTimes(1);
   });
 
+  it("⑤-a96 범위 밖 응답(96 LimitChaserAlert)은 드롭하되 debug 로만 남는다 — 상따 전략 세션에 0.5초마다 온다", () => {
+    const payload = Buffer.from(buildBareEnvelope(96));
+
+    expect(tryParseEnvelope(payload)).toBeNull();
+    expect(droppedEnvelopeCount()).toBe(1);
+    expect(warn).not.toHaveBeenCalled();
+    expect(debug).toHaveBeenCalledTimes(1);
+    const [fields] = debug.mock.calls[0] as [Record<string, unknown>];
+    expect(fields.reason).toBe("out-of-scope-msg-type");
+    expect(fields.msgTypeHint).toBe(96);
+  });
+
   it("⑤-a3 요청 대역(30 SetLimitChaserNXTReq)은 범위 밖 목록에 있어도 WARNING 이다", () => {
     /*
       ★ 이 갈래가 이번 수정의 핵심이다. 30 은 「하지 않는 것」 목록에 있지만 **C→S 요청**이라
@@ -302,11 +314,12 @@ describe("tryParseEnvelope — total 파서", () => {
     expect(debug).not.toHaveBeenCalled();
   });
 
-  it("Phase 28 ⑤-a4 강등 집합은 **응답 대역 6종뿐**이고 요청 번호는 하나도 없다", () => {
+  it("Phase 28 ⑤-a4 강등 집합은 **응답 대역 7종뿐**이고 요청 번호는 하나도 없다", () => {
     // 57 은 quick-260923-cqj 에서 INBOUND 로 옮겨 갔다(보조 이름 원천).
     // 81 · 82 는 Phase 25 — 전략 이벤트 정본은 관찰자 80 경로다(83 은 25-06 이 INBOUND 로 넣는다).
     // 85 LimitFeature 는 28-01 에서 INBOUND 로 옮겨 갔다(27-01 의 debug 드롭을 되돌림).
-    expect([...OUT_OF_SCOPE_INBOUND_MSG_TYPES].sort((a, b) => a - b)).toEqual([68, 70, 74, 75, 81, 82]);
+    // 96 LimitChaserAlert 는 quick-261202-sa7 — 상따 임박 표시는 gh-trade 클라 전용.
+    expect([...OUT_OF_SCOPE_INBOUND_MSG_TYPES].sort((a, b) => a - b)).toEqual([68, 70, 74, 75, 81, 82, 96]);
     for (const n of OUT_OF_SCOPE_INBOUND_MSG_TYPES) expect(n).toBeGreaterThanOrEqual(50);
   });
 
