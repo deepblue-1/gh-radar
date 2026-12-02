@@ -92,6 +92,7 @@
  *   isin) → `ensureIsinCard(…, reveal=true)`(있으면 펼침 · 없으면 상태줄 계좌 · KRX 로 추가 · 머리 위로
  *   스크롤 + 헤더 토글 포커스). 매매 불가 · 실패는 카드 없이 로그만. 끝나면 `replaceState` 로 `code` 만
  *   지운다(다른 파라미터는 남김). 전략 등록 · 주문은 **보내지 않는다**(T-21-91).
+ *   `?account=` 가 함께 오면(My page 행 · 2026-12-02) 그 소비(⑥-c `accountLandingDone`) 뒤에 처리한다 — 카드가 그 계좌로 붙는다.
  *
  * ⑥-c `?account=` — 사이드바 VI 줄 착지(Phase 32 D-18) · 마운트 1회 · 그 계좌가 `accounts[]` 에 들어오고 배치 복원 뒤
  *   `pickAccount`(저장값도 그 계좌). 이미 이 화면 위면 `useTradingAccountRequest` 이벤트가 바꾼다(포커스 요청과 같은 짝).
@@ -698,6 +699,12 @@ function WorkbenchSurface() {
   if (pendingAccount.current === undefined) {
     pendingAccount.current = accountParam === null || accountParam === "" ? null : accountParam;
   }
+  /**
+   * `?account=` 를 소비했거나 버렸나 — `?code=` 착지(⑥-b)는 이것이 참이 된 **뒤에** 카드를 보장한다(2026-12-02 · My page
+   * 미체결 · 잔고 행 → `?code=&account=`). 먼저 보장하면 카드가 작업대 기억 계좌로 붙는다. 「계좌가 바뀜」 이 아니라 이 상태를
+   * 신호로 쓴다 — 대상이 이미 지금 계좌면 `accountNo` 가 바뀌지 않는다.
+   */
+  const [accountLandingDone, setAccountLandingDone] = useState(() => pendingAccount.current === null);
   /*
     소비했거나 버린 `?account=` 는 주소창에서 지운다(WR-05 — `?code=` 의 `clearCodeParam` 과 같은 방식 · `account` 만). 남겨 두면 새로고침 ·
     앱 새로고침이 마운트에서 그 값을 다시 소비해 사용자가 나중에 고른 계좌(저장값)를 덮는다. 이미 `/trading` 위에서 사이드바 VI 줄을 누르면
@@ -749,6 +756,7 @@ function WorkbenchSurface() {
     (next: string) => {
       // 어떤 전환이든(셀렉트 · 프로그램) 아직 소비 안 한 `?account=` 보다 나중 의사다 — 보류를 버리고 주소창에서도 지운다(WR-05).
       pendingAccount.current = null;
+      setAccountLandingDone(true);
       clearAccountParam();
       setAccountNo(next);
       setSavedAccount(next);
@@ -773,6 +781,7 @@ function WorkbenchSurface() {
     if (target === null || target === undefined || !layoutRestored) return;
     if (!accounts.some((a) => a.accountNo === target)) return; // 아직 그 계좌를 모른다 — 보류(목록은 세션마다 늦게 온다).
     pendingAccount.current = null;
+    setAccountLandingDone(true);
     clearAccountParam(); // 이미 그 계좌라 전환이 없어도 소비했다(WR-05).
     if (shouldSwitchTo(target)) pickAccount(target);
   }, [accounts, layoutRestored, shouldSwitchTo, pickAccount, clearAccountParam]);
@@ -941,7 +950,13 @@ function WorkbenchSurface() {
   const ensureIsinCardRef = useRef(ensureIsinCard);
   ensureIsinCardRef.current = ensureIsinCard;
   useEffect(() => {
-    if (landingCode === null || !layoutRestored || handledCodeRef.current === landingCode) return;
+    if (
+      landingCode === null ||
+      !layoutRestored ||
+      !accountLandingDone ||
+      handledCodeRef.current === landingCode
+    )
+      return;
     handledCodeRef.current = landingCode;
     /* `code` 만 지운다 — `focus` 등 다른 파라미터는 남긴다. */
     const clearCodeParam = () => {
@@ -983,7 +998,7 @@ function WorkbenchSurface() {
       /* 끝나기 전에 끊겼다(StrictMode 재실행 · 이탈) — 같은 코드를 다시 처리할 수 있게 비운다. */
       if (handledCodeRef.current === landingCode) handledCodeRef.current = null;
     };
-  }, [landingCode, layoutRestored]);
+  }, [landingCode, layoutRestored, accountLandingDone]);
 
   const toggleCard = useCallback((id: string) => {
     setCards((prev) => {

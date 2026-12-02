@@ -27,6 +27,8 @@ let mockAuthUser: { id: string } | null = null;
 let mockPanelAccounts: string[] = [];
 /* 계좌 패널 목이 마지막 렌더에 받은 현재가 함수(36 WR-05 — 작업대와 같은 `holdingQuotePrice` 를 넘기는지). */
 let mockPanelPriceOf: ((isin: string) => number | undefined) | undefined;
+/* 계좌 패널 목이 마지막 렌더에 받은 종목 링크 함수(2026-12-02 — 미체결 · 잔고 행 → 고른 계좌의 작업대 카드). */
+let mockPanelStockHref: ((isin: string) => string | null) | undefined;
 /* 오늘 주문 목 — 마운트 횟수(조회 1회 = 마운트 1회)와 건수 콜백으로 올릴 값. */
 let mockOrdersMounts = 0;
 let mockOrdersCount = 0;
@@ -83,9 +85,11 @@ vi.mock('@/components/orderbook/account-panel', () => ({
     hideAccountHeader?: boolean;
     account: unknown;
     priceOf?: (isin: string) => number | undefined;
+    stockHref?: (isin: string) => string | null;
   }) => {
     mockPanelAccounts.push(p.selectedAccountNo);
     mockPanelPriceOf = p.priceOf;
+    mockPanelStockHref = p.stockHref;
     return (
       <div
         data-slot="account-panel-mock"
@@ -123,6 +127,7 @@ beforeEach(() => {
   mockAuthUser = null;
   mockPanelAccounts = [];
   mockPanelPriceOf = undefined;
+  mockPanelStockHref = undefined;
   mockOrdersMounts = 0;
   mockOrdersCount = 0;
   mockFetchMyPnl.mockClear();
@@ -415,6 +420,27 @@ describe('P32 MeStatusBar 고른 계좌 (D-21) · 계좌 칩 (D-20)', () => {
     expect(mockPanelAccounts.length).toBeGreaterThan(0);
     expect(mockPanelAccounts.every((a) => a === ACC_B)).toBe(true);
     window.localStorage.clear();
+  });
+
+  it('2026-12-02 잔고 탭 종목 링크 — 고른 계좌(B)를 `?account=` 로 싣는다 · KR ISIN 아니면 링크 없음', async () => {
+    mockSearchParams = new URLSearchParams('tab=accounts');
+    render(<MeClient />);
+    expect(mockPanelStockHref?.('KR7005930003')).toBe(`/trading?code=005930&account=${ACC_A}`);
+    await userEvent.click(chip(ACC_B) as HTMLElement);
+    expect(mockPanelStockHref?.('KR7005930003')).toBe(`/trading?code=005930&account=${ACC_B}`);
+    expect(mockPanelStockHref?.('US0378331005')).toBeNull();
+  });
+
+  it('2026-12-02 잔고 탭 종목 링크 — relay accounts[] 밖 계좌(행 계좌만)는 `?account=` 를 싣지 않는다', async () => {
+    const ACC_X = '99999999901';
+    mockRelay = {
+      ...mockRelay,
+      limitChasers: [...mockRelay.limitChasers, chaser('KR7005930003', ACC_X)],
+    } as RelayContextValue;
+    mockSearchParams = new URLSearchParams('tab=accounts');
+    render(<MeClient />);
+    await userEvent.click(chip(ACC_X) as HTMLElement);
+    expect(mockPanelStockHref?.('KR7005930003')).toBe('/trading?code=005930');
   });
 
   it('accounts[] 미수신이면 칩 줄 없음 · 상태줄 · 카드는 전 계좌(종전)', () => {

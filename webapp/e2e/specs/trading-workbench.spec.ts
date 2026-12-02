@@ -837,6 +837,40 @@ test.describe('Phase 18 Plan 13 — /trading 작업대 (로컬 relay + 스텁 �
     await expect(cardA).toBeHidden();
   });
 
+  test('261202 ?code=&account= (My page 미체결 · 잔고 행) — 작업대 계좌가 그 계좌로 바뀐 뒤 그 계좌 카드가 펼쳐진다 · 기억 계좌 카드는 안 생긴다 · URL 에서 둘 다 빠진다', async ({
+    page,
+  }) => {
+    relay.gateway.respondLoginWithAccounts(P32_ACCOUNTS);
+    const account = statusBar(page).locator('[data-slot="workbench-account"]');
+    const keyA = `${E2E_ISIN}:${E2E_ACCOUNT_NO}:KRX`;
+    const keyB = `${E2E_ISIN}:${P32_ACCOUNT_B}:KRX`;
+
+    // 기억 계좌 = A 로 시작.
+    await page.goto(WORKBENCH_URL);
+    await waitForReady(page);
+    await expect(accountChips(account)).toHaveCount(2, { timeout: 30_000 });
+    await pickAccount(account, E2E_ACCOUNT_NO);
+
+    // My page 에서 B 계좌 행을 누른 것과 같은 링크로 들어온다 — 카드는 A 가 아니라 B 로 붙는다.
+    await page.goto(`${WORKBENCH_URL}?code=005930&account=${P32_ACCOUNT_B}`);
+    await waitForReady(page);
+    await expectAccount(account, P32_ACCOUNT_B, { timeout: 15_000 });
+    await expect(cardByKey(page, keyB)).toHaveAttribute('data-open', 'true', { timeout: 15_000 });
+    await expect(toggleOf(page, E2E_ISIN)).toBeFocused();
+    await expect(cardByKey(page, keyA)).toHaveCount(0);
+    await expect(page).toHaveURL(
+      (url) => url.pathname === '/trading' && !url.searchParams.has('code') && !url.searchParams.has('account'),
+    );
+
+    // 이미 그 계좌일 때(계좌가 바뀌지 않음)도 착지가 멈추지 않는다 — 카드를 닫았다 다시 들어오면 다시 펼쳐진다.
+    await toggleOf(page, E2E_ISIN).click();
+    await expect(cardByKey(page, keyB)).toHaveAttribute('data-open', 'false');
+    await page.goto(`${WORKBENCH_URL}?code=005930&account=${P32_ACCOUNT_B}`);
+    await waitForReady(page);
+    await expect(cardByKey(page, keyB)).toHaveAttribute('data-open', 'true', { timeout: 15_000 });
+    await expect(cardByKey(page, keyA)).toHaveCount(0);
+  });
+
   test('3. 돌파 칩 클릭 → 카드 1장(KRX · 스위치 전부 OFF · 기본값) → 그 칩이 「거래중」, 서버 송신 0 (D-07 · TRADE-06)', async ({
     page,
   }) => {

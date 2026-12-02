@@ -301,10 +301,16 @@ function MeStatusBar({ accountNo }: { accountNo?: string }) {
 /**
  * 미체결·잔고 행 → 그 종목의 작업대 카드(2026-09-27). 작업대 `?code=` 는 카드를 보장하고 펼친 채 머리 위로
  * 올린다(D-30 착지와 같은 경로). ISIN 이 KR 형식이 아니면 링크를 만들지 않는다 — 지어내지 않는다.
+ * `accountNo` — 이 화면에서 고른 계좌(2026-12-02). 작업대 `?account=` 가 그 계좌로 바꾼 **뒤** 카드를 보장한다 —
+ * 작업대 기억 계좌가 달라도 누른 행의 계좌 카드가 열린다. relay `accounts[]` 밖 계좌면 싣지 않는다(작업대가
+ * 그 계좌로 바꿀 수 없어 착지가 보류된 채 남는다).
  */
-function tradingCardHref(isin: string): string | null {
+export function tradingCardHref(isin: string, accountNo?: string): string | null {
   const code = stockCodeOf(isin);
-  return code === null ? null : `/trading?code=${code}`;
+  if (code === null) return null;
+  return accountNo === undefined
+    ? `/trading?code=${code}`
+    : `/trading?code=${code}&account=${encodeURIComponent(accountNo)}`;
 }
 
 /** D-1 — 탭 순서 · 값 · 라벨 확정값(위 ①). 현황 → 잔고 → 주문 → 손익 → 설정(quick-261107-fbj — 설정을 맨 뒤로). */
@@ -535,7 +541,12 @@ function MeTabs() {
               stack
               hideAccountHeader
               priceOf={priceOf}
-              stockHref={tradingCardHref}
+              stockHref={(isin) =>
+                tradingCardHref(
+                  isin,
+                  accounts.some((a) => a.accountNo === shownAccountNo) ? shownAccountNo : undefined,
+                )
+              }
             />
           </section>
         )}
