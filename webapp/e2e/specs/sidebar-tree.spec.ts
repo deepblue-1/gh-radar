@@ -279,6 +279,7 @@ test.describe('Phase 16 Plan 11 · Phase 18 — 사이드바 트리 (로컬 rela
       orderAmountKrw: 10_000_000n,
       checkRate: 22,
       priceType: 'U',
+      minMcapEok: 200,
       run: true,
     };
     relay.seedViTrigger(cfg);
@@ -616,6 +617,7 @@ test.describe('Phase 16 Plan 11 · Phase 18 — 사이드바 트리 (로컬 rela
       orderAmountKrw: 10_000_000n,
       checkRate: 22,
       priceType: 'U',
+      minMcapEok: 200,
       run: true,
     };
     // gh-trade Phase 33 서버 흉내(슬롯 모드) — A KRX 가동 · B 는 미등록 슬롯(`unregistered`).

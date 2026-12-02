@@ -794,6 +794,7 @@ describe('RelayProvider — 전략 프레임 반영 (D-12)', () => {
           orderAmountKrw: 1_000_000,
           checkRate: 25,
           priceType: 'U',
+          minMcapEok: 200,
           run: true,
         },
       });
@@ -826,7 +827,7 @@ describe('RelayProvider — 전략 프레임 반영 (D-12)', () => {
       ws.push({
         t: 'vi',
         x: 'KRX',
-        cfg: { accountNo: PROBE_ACCOUNT, exchange: 'KRX', orderAmountKrw: 1_000_000, checkRate: 25, priceType: 'U', run: true },
+        cfg: { accountNo: PROBE_ACCOUNT, exchange: 'KRX', orderAmountKrw: 1_000_000, checkRate: 25, priceType: 'U', run: true, minMcapEok: 200 },
       });
       // 거래소를 모르는 계약 밖 프레임도 마찬가지다.
       ws.push({ t: 'vi', cfg: null });

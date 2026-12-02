@@ -7,7 +7,8 @@
  *
  * ① 무엇을 그리는가
  *   거래소당 한 줄 — 줄 = 거래소 태그 · on/off 스위치(`run`) · 「상승률」 % · 「금액」 만원 ·
- *   더티면 줄 끝 「수정」. 본문(`@container/wb`) 830 미만은 KRX·NXT 가 위아래로 쌓이고, 830
+ *   더티면 줄 끝 「수정」. 줄 바로 아래 보조 줄(`vi-mcap-row` · quick-261202-r2d · 스케치 035 B)이 「시총 [200]억
+ *   이상만 · 0이면 끔」 — 같은 폼 · 같은 「수정」 으로 나가고 원래 줄을 밀지 않는다. 본문(`@container/wb`) 830 미만은 KRX·NXT 가 위아래로 쌓이고, 830
  *   이상은 한 줄에 나란히(2열 · 세로 구분선) 선다. 경계 정본은 `globals.css` §2.2b.
  *   가동 상태는 스위치가 말한다 — 색·위치와 `aria-checked` · `aria-label` 「VI {EX} 중지|시작」.
  *   ★ **계좌 셀렉터는 줄에 없다** — 계좌는 상태줄이 고르고 prop 으로 내려온다(Q-1 채택값, 18-11).
@@ -67,7 +68,7 @@
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { serverMsgBadge } from '@gh-radar/shared';
+import { MAX_VI_MIN_MCAP_EOK, VI_DEFAULT_MIN_MCAP_EOK, serverMsgBadge } from '@gh-radar/shared';
 import type {
   RelayAccount,
   RelayExchange,
@@ -145,12 +146,17 @@ interface ViSlotRejection {
 
 /* ───────────────────────────── 순수 조각 ───────────────────────────── */
 
-/** 줄 폼이 다루는 값 2개. `null` 은 **공란**이다(0 이 아니다 — 공란이면 「수정」이 잠긴다). */
+/** 줄 폼이 다루는 값 3개. `null` 은 **공란**이다(0 이 아니다 — 공란이면 「수정」이 잠긴다). */
 interface ViRowForm {
   /** 정수 %. */
   checkRate: number | null;
   /** **만원 단위**. 와이어(원)로는 `manwonToKrw` 를 통해서만 나간다. */
   amountManwon: number | null;
+  /**
+   * 시총 하한 — **억 원**(0 = 끔 · quick-261202-r2d · 스케치 035 B). 와이어 단위 그대로라 변환이 없다.
+   * 공란(`null`)은 0 으로 접지 않는다 — 0 은 「필터 끔」 이라 뜻이 다르다.
+   */
+  minMcapEok: number | null;
 }
 
 type ViRowField = keyof ViRowForm;
@@ -158,6 +164,7 @@ type ViRowField = keyof ViRowForm;
 const DEFAULT_FORM: ViRowForm = {
   checkRate: VI_DEFAULT_CHECK_RATE,
   amountManwon: VI_DEFAULT_AMOUNT_MANWON,
+  minMcapEok: VI_DEFAULT_MIN_MCAP_EOK,
 };
 
 /** 서버 에코 → 줄 폼. `null`/`undefined` 는 폼을 만들지 않는다(⑥ — 호출부가 거른다). */
@@ -165,6 +172,7 @@ function formFromServer(server: RelayViTrigger): ViRowForm {
   return {
     checkRate: server.checkRate,
     amountManwon: krwToManwon(server.orderAmountKrw),
+    minMcapEok: server.minMcapEok,
   };
 }
 
@@ -173,6 +181,7 @@ function dirtyFieldsOf(form: ViRowForm, base: ViRowForm): ReadonlySet<ViRowField
   const out = new Set<ViRowField>();
   if (form.checkRate !== base.checkRate) out.add('checkRate');
   if (form.amountManwon !== base.amountManwon) out.add('amountManwon');
+  if (form.minMcapEok !== base.minMcapEok) out.add('minMcapEok');
   return out;
 }
 
@@ -484,7 +493,7 @@ function ViSettingsRow({
   // 계좌가 목록에서 빠져 행이 사라지면 그 몫을 합에서 뺀다.
   useEffect(() => () => onDirtyCountChange(slotKey, 0), [slotKey, onDirtyCountChange]);
 
-  const blank = form.checkRate === null || form.amountManwon === null;
+  const blank = form.checkRate === null || form.amountManwon === null || form.minMcapEok === null;
   const amountOverLimit = form.amountManwon !== null && form.amountManwon > MAX_VI_ORDER_AMOUNT_MANWON;
   const showAmountLimit = amountClamped || amountOverLimit;
 
@@ -504,17 +513,28 @@ function ViSettingsRow({
     setForm((prev) => ({ ...prev, amountManwon: clamped ? MAX_VI_ORDER_AMOUNT_MANWON : next }));
   }, []);
 
+  /** 시총 하한 — 상한을 넘으면 상한으로 고정한다(상자에 그 값이 보인다 · 세 층 정본 `MAX_VI_MIN_MCAP_EOK`). */
+  const handleMcap = useCallback((raw: string) => {
+    const next = parseDigits(raw);
+    setForm((prev) => ({
+      ...prev,
+      minMcapEok: next !== null && next > MAX_VI_MIN_MCAP_EOK ? MAX_VI_MIN_MCAP_EOK : next,
+    }));
+  }, []);
+
   /* ── 전송 ── */
   const submit = useCallback(
     (nextRun: boolean): ViSubmitResult => {
       if (locked) return 'blocked';
       if (submittingRef.current) return 'blocked'; // 두 번째 등록을 만들지 않는다
-      if (form.checkRate === null || form.amountManwon === null) return 'blocked';
+      if (form.checkRate === null || form.amountManwon === null || form.minMcapEok === null) return 'blocked';
       // 금액 상한 가드 (WR-07 / T-16-41) — 에코발 상한 초과 값을 그대로 보내지 않는다.
       if (form.amountManwon > MAX_VI_ORDER_AMOUNT_MANWON) {
         setAmountClamped(true);
         return 'blocked';
       }
+      // 시총 하한 상한 가드 — 에코발 상한 밖 값을 그대로 보내지 않는다(relay zod 가 끊어 「미반영」 이 된다).
+      if (form.minMcapEok > MAX_VI_MIN_MCAP_EOK) return 'blocked';
       const msg: RelayViSetMsg = {
         t: 'vi.set',
         // ★ 행의 계좌(⑨ D-18) — 계좌별 슬롯이라 다른 계좌로 보내면 그 계좌 VI 를 새로 만든다.
@@ -524,6 +544,8 @@ function ViSettingsRow({
         orderAmountKrw: manwonToKrw(form.amountManwon),
         checkRate: form.checkRate,
         run: nextRun,
+        // ★ 늘 싣는다 — 생략하면 relay 가 슬롯 캐시값을 쓰므로 사용자가 고친 값이 안 나간다.
+        minMcapEok: form.minMcapEok,
       };
       setServerError(null);
       if (!send(msg)) {
@@ -620,6 +642,30 @@ function ViSettingsRow({
         )}
       </div>
 
+      {/* 시총 하한 보조 줄(스케치 035 B) — 원래 줄 아래 형제. 원래 줄을 밀지 않고 「수정」 한 번에 같이 나간다. */}
+      <div
+        data-slot="vi-mcap-row"
+        data-exchange={exchange}
+        className="flex min-w-0 flex-wrap items-center gap-1.5 text-[11px] text-[var(--muted-fg)]"
+      >
+        <RowField
+          id={`${idBase}-mcap`}
+          label="시총"
+          unit="억"
+          boxClassName="w-[72px]"
+          value={form.minMcapEok === null ? '' : NUM.format(form.minMcapEok)}
+          dirty={dirty.has('minMcapEok')}
+          disabled={locked}
+          onChange={handleMcap}
+        />
+        <span className="whitespace-nowrap">이상만 · 0이면 끔</span>
+        {form.minMcapEok === 0 && (
+          <span data-slot="vi-mcap-off" className="whitespace-nowrap font-semibold text-[var(--destructive)]">
+            · 꺼짐
+          </span>
+        )}
+      </div>
+
       {showAmountLimit && (
         <p role="status" data-slot="vi-amount-limit" className="m-0 text-[11px] text-[var(--destructive)]">
           {VI_AMOUNT_LIMIT_MESSAGE}
@@ -640,6 +686,7 @@ function ViSettingsRow({
         accountName={accountName}
         amountManwon={form.amountManwon}
         checkRate={form.checkRate}
+        minMcapEok={form.minMcapEok}
         todayOrderCount={todayOrderCount}
         unfilledCount={unfilledCount}
         error={dialogError}
@@ -782,6 +829,7 @@ export function ViConfirmDialog({
   accountName,
   amountManwon,
   checkRate,
+  minMcapEok,
   todayOrderCount,
   unfilledCount,
   error,
@@ -795,6 +843,8 @@ export function ViConfirmDialog({
   accountName?: string;
   amountManwon: number | null;
   checkRate: number | null;
+  /** 시총 하한(억 원 · 0 = 끔 · `null` = 공란) — 시작 요약 「시총 하한」 줄. */
+  minMcapEok: number | null;
   todayOrderCount: number;
   unfilledCount: number;
   /** 보내지 못한 사유(GC-WR-06). 빈 문자열이면 아무것도 그리지 않는다. */
@@ -842,6 +892,9 @@ export function ViConfirmDialog({
               </SummaryRow>
               <SummaryRow label="상승률 조건">
                 {checkRate === null ? '—' : `${NUM.format(checkRate)}% 이상`}
+              </SummaryRow>
+              <SummaryRow label="시총 하한">
+                {minMcapEok === null ? '—' : minMcapEok === 0 ? '끔 (시총 무관)' : `${NUM.format(minMcapEok)}억 이상`}
               </SummaryRow>
               <SummaryRow label="주문가">상한가 · {exchange}</SummaryRow>
             </>

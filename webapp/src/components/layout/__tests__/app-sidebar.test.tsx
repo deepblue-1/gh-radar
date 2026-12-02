@@ -164,6 +164,7 @@ function viCfg(
     orderAmountKrw: 1_000_000,
     checkRate: 25,
     priceType: "U",
+    minMcapEok: 200,
     run: false,
     ...over,
   };

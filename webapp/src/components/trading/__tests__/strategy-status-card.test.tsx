@@ -213,6 +213,7 @@ const VI_RUNNING = {
   orderAmountKrw: 10_000_000,
   checkRate: 22,
   priceType: "U" as const,
+  minMcapEok: 200,
   run: true,
 };
 
@@ -370,7 +371,7 @@ describe("StrategyStatusCard — 전략 현황 (UI-SPEC C2~C4)", () => {
     const viRow = document.querySelector('[data-slot="vi-status-row"]') as HTMLAnchorElement;
     expect(viRow.getAttribute("href")).toBe("/trading");
     expect(within(viRow).getByText("가동")).toBeInTheDocument();
-    expect(within(viRow).getByText("KRX 1,000만원 · 22.0% 이상")).toBeInTheDocument();
+    expect(within(viRow).getByText("KRX 1,000만원 · 22.0% 이상 · 시총 200억↑")).toBeInTheDocument();
   });
 });
 
@@ -474,10 +475,17 @@ describe("StrategyStatusCard — 단절 중 목록 유지 (gap 3)", () => {
 
 describe("viSummaryText — 거래소별 요약 · 단위 환산", () => {
   it("원 → 만원 환산은 반올림하지 않고, 어느 거래소인지 함께 말한다", () => {
-    expect(viSummaryText({ KRX: VI_RUNNING })).toBe("KRX 1,000만원 · 22.0% 이상");
+    expect(viSummaryText({ KRX: VI_RUNNING })).toBe("KRX 1,000만원 · 22.0% 이상 · 시총 200억↑");
     expect(
       viSummaryText({ KRX: { ...VI_RUNNING, orderAmountKrw: 15_000, checkRate: 25 } }),
-    ).toBe("KRX 1.5만원 · 25.0% 이상");
+    ).toBe("KRX 1.5만원 · 25.0% 이상 · 시총 200억↑");
+  });
+
+  it("시총 하한이 끝에 붙는다 — 0 은 「시총 무관」, 그 외는 「시총 {값}억↑」 (quick-261202-r2d)", () => {
+    expect(viSummaryText({ KRX: { ...VI_RUNNING, minMcapEok: 0 } })).toBe("KRX 1,000만원 · 22.0% 이상 · 시총 무관");
+    expect(viSummaryText({ KRX: { ...VI_RUNNING, minMcapEok: 1_500 } })).toBe(
+      "KRX 1,000만원 · 22.0% 이상 · 시총 1,500억↑",
+    );
   });
 
   it("★ 두 거래소가 함께 가동이면 둘 다 말한다 (한쪽만 말하면 화면이 거짓이 된다)", () => {
@@ -486,7 +494,7 @@ describe("viSummaryText — 거래소별 요약 · 단위 환산", () => {
         KRX: VI_RUNNING,
         NXT: { ...VI_RUNNING, exchange: "NXT", orderAmountKrw: 5_000_000, checkRate: 18 },
       }),
-    ).toBe("KRX 1,000만원 · 22.0% 이상 / NXT 500만원 · 18.0% 이상");
+    ).toBe("KRX 1,000만원 · 22.0% 이상 · 시총 200억↑ / NXT 500만원 · 18.0% 이상 · 시총 200억↑");
   });
 
   it("★ NXT 만 가동이면 **NXT 값**을 말한다 (KRX 숫자를 빌려 오지 않는다)", () => {
@@ -495,7 +503,7 @@ describe("viSummaryText — 거래소별 요약 · 단위 환산", () => {
         KRX: { ...VI_RUNNING, run: false },
         NXT: { ...VI_RUNNING, exchange: "NXT", orderAmountKrw: 5_000_000, checkRate: 18 },
       }),
-    ).toBe("NXT 500만원 · 18.0% 이상");
+    ).toBe("NXT 500만원 · 18.0% 이상 · 시총 200억↑");
   });
 
   it("중지·미등록·미조회는 전부 `—` 다", () => {
@@ -620,13 +628,13 @@ describe("StrategyStatusCard — P32 고른 계좌 (D-21 · S5′)", () => {
     const { unmount } = render(<StrategyStatusCard accountNo={ACC_A} />);
     expect(
       (viRow() as HTMLElement).querySelector('[data-slot="vi-status-summary"]'),
-    ).toHaveTextContent(/^KRX 1,000만원 · 22\.0% 이상$/);
+    ).toHaveTextContent(/^KRX 1,000만원 · 22\.0% 이상 · 시총 200억↑$/);
     unmount();
 
     render(<StrategyStatusCard accountNo={ACC_B} />);
     expect(
       (viRow() as HTMLElement).querySelector('[data-slot="vi-status-summary"]'),
-    ).toHaveTextContent(/^NXT 500만원 · 18\.0% 이상$/);
+    ).toHaveTextContent(/^NXT 500만원 · 18\.0% 이상 · 시총 200억↑$/);
     expect(summaryText()).toBe("상따 1 · VI 가동");
   });
 
@@ -694,12 +702,12 @@ describe("StrategyStatusCard — P32 VI 슬롯 표면 (D-18)", () => {
     mockRelay = populated({ viSlots: viSlotsOf(VI_RUNNING, B_KRX) });
     const a = render(<StrategyStatusCard accountNo={ACC_A} />);
     expect(within(viRow()).getByText("가동")).toBeInTheDocument();
-    expect(viSummary()).toHaveTextContent(/^KRX 1,000만원 · 22\.0% 이상$/);
+    expect(viSummary()).toHaveTextContent(/^KRX 1,000만원 · 22\.0% 이상 · 시총 200억↑$/);
     a.unmount();
 
     render(<StrategyStatusCard accountNo={ACC_B} />);
     expect(within(viRow()).getByText("가동")).toBeInTheDocument();
-    expect(viSummary()).toHaveTextContent(/^KRX 700만원 · 15\.0% 이상$/);
+    expect(viSummary()).toHaveTextContent(/^KRX 700만원 · 15\.0% 이상 · 시총 200억↑$/);
     expect(summaryText()).toBe("상따 1 · VI 가동");
   });
 
@@ -770,7 +778,7 @@ describe("StrategyStatusCard — P32 VI 슬롯 표면 (D-18)", () => {
     mockRelay = populated({ viSlots: viSlotsOf({ ...VI_RUNNING, accountNo: ACC_B, exchange: "NXT" }) });
     render(<StrategyStatusCard />);
     expect(summaryText()).toBe("상따 3 · VI 가동");
-    expect(viSummary()).toHaveTextContent(/^NXT 1,000만원 · 22\.0% 이상$/);
+    expect(viSummary()).toHaveTextContent(/^NXT 1,000만원 · 22\.0% 이상 · 시총 200억↑$/);
   });
 });
 

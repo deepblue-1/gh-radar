@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import type { RelayAccount, RelayViSetMsg, RelayViTrigger } from '@gh-radar/shared';
+import { MAX_VI_MIN_MCAP_EOK } from '@gh-radar/shared';
 
 /**
  * Phase 18 Plan 05 Task 1 — VI 설정 2줄 (TRADE-08 · D-05 · D-27 · UI-SPEC E2).
@@ -56,6 +57,7 @@ function trigger(over: Partial<RelayViTrigger> = {}): RelayViTrigger {
     orderAmountKrw: 10_000_000, // 1,000만원
     checkRate: 22,
     priceType: 'U',
+    minMcapEok: 200,
     run: false,
     ...over,
   };
@@ -181,6 +183,7 @@ describe('① 줄의 거래소를 실어 보낸다 (Pitfall 8)', () => {
       orderAmountKrw: manwonToKrw(1_000),
       checkRate: 30,
       run: false,
+      minMcapEok: 200,
     });
     expect(nxt).toEqual({
       t: 'vi.set',
@@ -189,6 +192,7 @@ describe('① 줄의 거래소를 실어 보낸다 (Pitfall 8)', () => {
       orderAmountKrw: manwonToKrw(700),
       checkRate: 25,
       run: false,
+      minMcapEok: 200,
     });
   });
 
@@ -431,6 +435,78 @@ describe('⑦ 금액 상한 (WR-07)', () => {
 
 /* ───────────── Task 3 — 옛 VI 설정 카드 단위 테스트(18-13 삭제) 커버리지 이관 ───────────── */
 
+describe('시총 하한 보조 줄 (quick-261202-r2d · 스케치 035 B)', () => {
+  const mcapInput = (ex: 'KRX' | 'NXT') =>
+    document.querySelector(`#vi-${ex.toLowerCase()}-mcap`) as HTMLInputElement;
+  const mcapRow = (ex: 'KRX' | 'NXT') =>
+    document.querySelector(`[data-slot="vi-mcap-row"][data-exchange="${ex}"]`) as HTMLElement;
+
+  it('미등록 행은 200 · 「이상만 · 0이면 끔」 · 꺼짐 표시 없음 — 원래 줄 다음 형제(원래 줄 마크업은 그대로)', () => {
+    renderRows({ accountSlots: { KRX: null, NXT: BOTH.NXT } });
+    expect(mcapInput('KRX').value).toBe('200');
+    expect(mcapRow('KRX')).toHaveTextContent('이상만 · 0이면 끔');
+    expect(mcapRow('KRX').querySelector('[data-slot="vi-mcap-off"]')).toBeNull();
+    // 보조 줄은 원래 줄의 바로 다음 형제다 — 원래 줄 안에 시총 칸이 없다(어느 폭에서도 원래 줄을 밀지 않는다).
+    expect(row('KRX').nextElementSibling).toBe(mcapRow('KRX'));
+    expect(row('KRX').querySelector('#vi-krx-mcap')).toBeNull();
+  });
+
+  it('서버 minMcapEok 0 인 행 — 입력 0 · 「 · 꺼짐」', () => {
+    renderRows({ accountSlots: { KRX: trigger({ minMcapEok: 0 }), NXT: BOTH.NXT } });
+    expect(mcapInput('KRX').value).toBe('0');
+    expect(mcapRow('KRX').querySelector('[data-slot="vi-mcap-off"]')).toHaveTextContent('· 꺼짐');
+    expect(mcapRow('NXT').querySelector('[data-slot="vi-mcap-off"]')).toBeNull();
+  });
+
+  it('시총만 500 으로 고치면 「● 시총」 더티 · 「수정」 한 번에 상승률 · 금액 · run 과 같이 나간다', () => {
+    renderRows({ accountSlots: { KRX: trigger({ run: true }), NXT: BOTH.NXT } });
+    expect(fixButton('KRX')).toBeNull();
+    fireEvent.change(mcapInput('KRX'), { target: { value: '500' } });
+    expect(within(mcapRow('KRX')).getByText('● 시총')).toBeInTheDocument();
+    fireEvent.click(fixButton('KRX')!);
+    expect(sentMsgs()).toEqual([
+      {
+        t: 'vi.set',
+        accountNo: ACCOUNT,
+        exchange: 'KRX',
+        orderAmountKrw: manwonToKrw(1_000),
+        checkRate: 22,
+        run: true,
+        minMcapEok: 500,
+      },
+    ]);
+  });
+
+  it('시총 공란이면 「수정」 이 잠기고 보내지 않는다 (0 으로 접지 않는다)', () => {
+    renderRows();
+    fireEvent.change(mcapInput('KRX'), { target: { value: '' } });
+    expect(mcapInput('KRX').value).toBe('');
+    expect(fixButton('KRX')).toBeDisabled();
+    fireEvent.click(fixButton('KRX')!);
+    expect(sendMock).not.toHaveBeenCalled();
+  });
+
+  it('상한을 넘게 넣으면 상한으로 고정돼 상자에 보인다', () => {
+    renderRows();
+    fireEvent.change(mcapInput('KRX'), { target: { value: String(MAX_VI_MIN_MCAP_EOK + 5) } });
+    expect(mcapInput('KRX').value).toBe(MAX_VI_MIN_MCAP_EOK.toLocaleString('ko-KR'));
+  });
+
+  it('시작 확인 창 「시총 하한」 — 200 은 「200억 이상」, 0 은 「끔 (시총 무관)」', async () => {
+    renderRows();
+    fireEvent.click(within(row('KRX')).getByRole('switch', { name: 'VI KRX 시작' }));
+    let dlg = await screen.findByTestId('vi-start-dialog');
+    expect(within(dlg).getByText('시총 하한')).toBeInTheDocument();
+    expect(within(dlg).getByText('200억 이상')).toBeInTheDocument();
+    fireEvent.click(within(dlg).getByRole('button', { name: '취소' }));
+
+    fireEvent.change(mcapInput('KRX'), { target: { value: '0' } });
+    fireEvent.click(within(row('KRX')).getByRole('switch', { name: 'VI KRX 시작' }));
+    dlg = await screen.findByTestId('vi-start-dialog');
+    expect(within(dlg).getByText('끔 (시총 무관)')).toBeInTheDocument();
+  });
+});
+
 describe('이관 — 표면 규율 (옛 「설정 4행」 describe)', () => {
   it('종목 축·주문유형·계좌 비밀번호 UI 가 없다', () => {
     renderRows();
@@ -462,6 +538,7 @@ describe('이관 — ② 확인 다이얼로그 나머지 경로', () => {
       orderAmountKrw: manwonToKrw(1_200),
       checkRate: 28,
       run: true,
+      minMcapEok: 200,
     });
     expect(screen.queryByTestId('vi-start-dialog')).toBeNull();
   });
@@ -668,7 +745,7 @@ describe('P32 고른 계좌 슬롯 (D-18 · S12)', () => {
     fireEvent.change(amountInput('KRX'), { target: { value: '700' } });
     fireEvent.click(slotFix(B, 'KRX')!);
     expect(sentMsgs()).toEqual([
-      { t: 'vi.set', accountNo: B, exchange: 'KRX', orderAmountKrw: manwonToKrw(700), checkRate: 22, run: false },
+      { t: 'vi.set', accountNo: B, exchange: 'KRX', orderAmountKrw: manwonToKrw(700), checkRate: 22, run: false, minMcapEok: 200 },
     ]);
   });
 
@@ -779,7 +856,7 @@ describe('P32 옮기기 제거 · 슬롯 오류 (D-18 · S12)', () => {
     expect(sentMsgs().map((m) => m.accountNo)).toEqual([A, B]);
   });
 
-  it('「계좌 … 에 등록된 VI 예요」 고지 줄이 없다 — 행 블록은 행 한 줄뿐이다(가동 · 중지 모두)', () => {
+  it('「계좌 … 에 등록된 VI 예요」 고지 줄이 없다 — 행 블록은 행 한 줄 + 시총 보조 줄뿐이다(가동 · 중지 모두)', () => {
     const slots = new Map<string, RelayViTrigger | null>([
       [`${A}|KRX`, trigger({ accountNo: OTHER, run: true })],
       [`${A}|NXT`, trigger({ exchange: 'NXT', accountNo: OTHER, run: false })],
@@ -789,7 +866,9 @@ describe('P32 옮기기 제거 · 슬롯 오류 (D-18 · S12)', () => {
     expect(document.querySelector('[data-slot="vi-row-account-box"]')).toBeNull();
     expect(screen.queryByText(/에 등록된 VI 예요/)).toBeNull();
     for (const ex of ['KRX', 'NXT'] as const) {
-      expect(slotBlock(A, ex).children).toHaveLength(1);
+      // quick-261202-r2d — 시총 하한 보조 줄(vi-mcap-row)이 행 다음 형제로 선다. 그 밖의 줄은 없다.
+      expect(slotBlock(A, ex).children).toHaveLength(2);
+      expect(slotBlock(A, ex).children[1]).toHaveAttribute('data-slot', 'vi-mcap-row');
     }
   });
 });

@@ -108,6 +108,7 @@ const VI_CFG = {
   orderAmountKrw: 10_000_000n,
   checkRate: 22,
   priceType: 'U',
+  minMcapEok: 200,
   run: true,
 };
 
@@ -634,7 +635,7 @@ test.describe('Phase 16 Plan 15 — My page (로컬 relay)', () => {
     // A — 그 계좌 KRX 슬롯 가동.
     await expect(viRow).toHaveCount(1);
     await expect(viRow).toContainText('가동', { timeout: 15_000 });
-    await expect(viSummary).toHaveText('KRX 1,000만원 · 22.0% 이상');
+    await expect(viSummary).toHaveText('KRX 1,000만원 · 22.0% 이상 · 시총 200억↑');
     await expect(statusBar).toContainText('VI 가동');
 
     // B — 슬롯 미등록 → 같은 자리 한 행 「중지」 · 「—」(A 의 가동을 빌려 오지 않는다).
@@ -651,13 +652,13 @@ test.describe('Phase 16 Plan 15 — My page (로컬 relay)', () => {
       sock,
       buildSetVITriggerRespFrame({ ...VI_CFG, accountNo: ACCOUNT_B, exchange: 'NXT', orderAmountKrw: 5_000_000n, checkRate: 18, run: true }),
     );
-    await expect(viSummary).toHaveText('NXT 500만원 · 18.0% 이상', { timeout: 15_000 });
+    await expect(viSummary).toHaveText('NXT 500만원 · 18.0% 이상 · 시총 200억↑', { timeout: 15_000 });
     await expect(statusBar).toContainText('VI 가동');
 
     // A 로 돌아오면 A 값 그대로.
     await accountChip(page, E2E_ACCOUNT_NO).click();
     await waitForStrategies(page, 2);
-    await expect(viSummary).toHaveText('KRX 1,000만원 · 22.0% 이상');
+    await expect(viSummary).toHaveText('KRX 1,000만원 · 22.0% 이상 · 시총 200억↑');
   });
 
   test('P32-disable 이 계좌 끄기 — 확인 → 게이트웨이 14 가 고른 계좌 키만 · 그 계좌 VI 11 run:false · 대기 잠금 → 완료 신호로 해제 · 그 계좌 전략이 현황 · 사이드바에서 빠지고 다른 계좌 칩의 전략은 그대로 (D-09 · D-21 · S5′)', async ({

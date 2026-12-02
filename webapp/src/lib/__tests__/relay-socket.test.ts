@@ -2010,6 +2010,7 @@ describe('P32 viSlots 리듀서 (D-17 · vi.slot)', () => {
     orderAmountKrw: over.orderAmountKrw ?? 3_000_000,
     checkRate: 25,
     priceType: 'U' as const,
+    minMcapEok: 200,
     run: over.run ?? false,
   });
 

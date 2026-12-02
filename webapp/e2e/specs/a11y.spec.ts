@@ -181,6 +181,7 @@ const A11Y_VI_CFG = {
   orderAmountKrw: 10_000_000n,
   checkRate: 22,
   priceType: 'U',
+  minMcapEok: 200,
   run: true,
 };
 

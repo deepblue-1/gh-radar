@@ -96,6 +96,7 @@ const VI_CFG = {
   orderAmountKrw: 10_000_000n,
   checkRate: 22,
   priceType: 'U',
+  minMcapEok: 200,
   run: false,
 };
 
@@ -2574,6 +2575,7 @@ test.describe('Phase 18 Plan 13 — /trading 작업대 (로컬 relay + 스텁 �
       orderAmountKrw: 15_000_000, // 화면은 만원, 와이어는 원 — 한 자리가 어긋나면 1만 배 주문이다
       checkRate: 22,
       priceType: 'U',
+      minMcapEok: 200,
       run: true,
       exchange: 'KRX',
     });

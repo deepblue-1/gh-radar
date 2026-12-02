@@ -129,7 +129,8 @@ const DISABLE_SEND_FAILED_TEXT = "연결이 끊겨 이 계좌 끄기 요청을 �
 // ---------------------------------------------------------------------------
 
 /**
- * VI 행 요약 — **가동 중인 거래소마다** `{거래소} {금액}만원 · {상승률}% 이상` (17-06 / D-06).
+ * VI 행 요약 — **가동 중인 거래소마다** `{거래소} {금액}만원 · {상승률}% 이상 · 시총 {하한}억↑` (17-06 / D-06).
+ * 시총 하한(억 원 · quick-261202-r2d)이 0 이면 끝 조각이 「 · 시총 무관」 이다(필터 끔).
  * 가동 중인 거래소가 없으면 `—` 다 — 꺼진 전략의 조건을 현재 상태처럼 읽히게 두지 않는다.
  *
  * ★ 거래소를 붙이는 이유: 배지는 두 거래소의 **합집합**인데(D-18) 요약이 한쪽 값만 말하면
@@ -146,7 +147,8 @@ export function viSummaryText(triggers: RelayViAccountSlots): string {
     if (cfg == null || cfg.run !== true) continue;
     const man = cfg.orderAmountKrw / 10_000;
     const amount = Number.isInteger(man) ? KRW.format(man) : man.toFixed(1);
-    parts.push(`${exchange} ${amount}만원 · ${cfg.checkRate.toFixed(1)}% 이상`);
+    const mcap = cfg.minMcapEok === 0 ? "시총 무관" : `시총 ${KRW.format(cfg.minMcapEok)}억↑`;
+    parts.push(`${exchange} ${amount}만원 · ${cfg.checkRate.toFixed(1)}% 이상 · ${mcap}`);
   }
   return parts.length === 0 ? "—" : parts.join(" / ");
 }
