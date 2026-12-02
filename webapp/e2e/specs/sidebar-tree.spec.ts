@@ -99,6 +99,7 @@ const TREE_LINKS = [
   'My page',
   'Admin',
   '매매손익',
+  '정산', // Phase 44 D-18 — 매매손익 다음
   '계좌',
   '사용자',
   '서버',
