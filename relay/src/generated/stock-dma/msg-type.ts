@@ -81,5 +81,6 @@ export enum MsgType {
   OpenArbJudgement = 92,
   OpenArbPreview = 93,
   LaunchPlanSnapshot = 94,
-  AccumPriceBatch = 95
+  AccumPriceBatch = 95,
+  LimitChaserAlert = 96
 }

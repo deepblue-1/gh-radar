@@ -28,7 +28,7 @@
  *     이것이고, 그래서 이 파일에는 화이트리스트가 없다.
  */
 import { z } from "zod";
-import { LC_AUTO_SELL_RANGES, MAX_VI_ORDER_AMOUNT_KRW, SELL_RISK_PCT_RANGE, USER_SETTINGS_RANGES } from "@gh-radar/shared";
+import { LC_AUTO_SELL_RANGES, MAX_VI_MIN_MCAP_EOK, MAX_VI_ORDER_AMOUNT_KRW, SELL_RISK_PCT_RANGE, USER_SETTINGS_RANGES } from "@gh-radar/shared";
 import type {
   RelayExchange,
   RelayLimitChaserInput,
@@ -372,6 +372,13 @@ export const RelayViSetSchema = z.object({
    *   접지 않고 **거부한다** — 조회(21)와 달리 이 요청은 실제로 주문을 낸다.
    */
   exchange: ExchangeSchema.optional(),
+  /**
+   * 시총 하한 — **억 원**(0 = 끔 · fbs `uint`). 상한은 shared `MAX_VI_MIN_MCAP_EOK` 하나가 정본이다.
+   *
+   * `optional` 인 이유는 구 탭 관용이다 — exchange 와 같은 이유로 **기본값을 여기 두지 않는다.**
+   * 「생략 = 슬롯 현재값(hub 캐시) → 없으면 200」 은 `fanout.ts` 의 `vi.set` 분기 한 곳에서만 채운다.
+   */
+  minMcapEok: z.number().int().min(0).max(MAX_VI_MIN_MCAP_EOK).optional(),
 });
 
 /**

@@ -211,7 +211,7 @@ describe("StrategySweeper — 옛 서버 계좌 전략 끄기 (29-43)", () => {
     expect(disabledKeys().sort()).toEqual([keyOf(ISIN1, A), keyOf(ISIN2, A)].sort());
     // 11 은 같은 값 · 그 거래소 · run:false.
     expect(viSets()).toEqual([
-      { accountNo: A, orderAmountKrw: 3_000_000, checkRate: 20, priceType: "U", run: false, exchange: "KRX" },
+      { accountNo: A, orderAmountKrw: 3_000_000, checkRate: 20, priceType: "U", run: false, exchange: "KRX", minMcapEok: 200 },
     ]);
     // 미체결은 건드리지 않는다 — 2 DirectOrderReq 0건.
     expect(received.filter((r) => r.msgType === MSG.DirectOrderReq)).toHaveLength(0);
@@ -225,13 +225,14 @@ describe("StrategySweeper — 옛 서버 계좌 전략 끄기 (29-43)", () => {
   it("② NXT 에만 켜진 VI → 11 × 1(NXT · run:false) · viDisabled 1 · 두 거래소 재조회 뒤 ok", async () => {
     await readySessionOf(U1);
     gw.respondLimitChaserList([]);
-    gw.respondViTriggerFor("NXT", { accountNo: A, run: true, orderAmountKrw: 2_000_000n, checkRate: 15 });
+    // 시총 하한 0(끔) — run:false 도 에코 값 그대로 실어야 서버가 200 으로 되돌리지 않는다(quick-261202-r2d).
+    gw.respondViTriggerFor("NXT", { accountNo: A, run: true, orderAmountKrw: 2_000_000n, checkRate: 15, minMcapEok: 0 });
 
     const result = await sweeper().sweep({ userId: U1, serverKey: "KB120", broker: "KB", accountNos: [A] }, CREDS);
 
     expect(result).toEqual({ ok: true, disabledLimitChasers: 0, viDisabled: 1, sessionCreated: false, skippedAccounts: [] });
     expect(viSets()).toEqual([
-      { accountNo: A, orderAmountKrw: 2_000_000, checkRate: 15, priceType: "U", run: false, exchange: "NXT" },
+      { accountNo: A, orderAmountKrw: 2_000_000, checkRate: 15, priceType: "U", run: false, exchange: "NXT", minMcapEok: 0 },
     ]);
     expect(viGetExchanges()).toEqual(["KRX", "NXT", "KRX", "NXT"]);
     expect(gw.viTriggerSlot("NXT")).toMatchObject({ run: false, exchange: "NXT" });
@@ -241,15 +242,15 @@ describe("StrategySweeper — 옛 서버 계좌 전략 끄기 (29-43)", () => {
   it("③ 두 거래소 모두 켜진 VI → 11 × 2(각자 거래소) · viDisabled 2 · 재조회 둘 다 run false", async () => {
     await readySessionOf(U1);
     gw.respondLimitChaserList([]);
-    gw.respondViTriggerFor("KRX", { accountNo: A, run: true, orderAmountKrw: 1_000_000n, checkRate: 25 });
+    gw.respondViTriggerFor("KRX", { accountNo: A, run: true, orderAmountKrw: 1_000_000n, checkRate: 25, minMcapEok: 500 });
     gw.respondViTriggerFor("NXT", { accountNo: A, run: true, orderAmountKrw: 4_000_000n, checkRate: 10 });
 
     const result = await sweeper().sweep({ userId: U1, serverKey: "KB120", broker: "KB", accountNos: [A] }, CREDS);
 
     expect(result).toEqual({ ok: true, disabledLimitChasers: 0, viDisabled: 2, sessionCreated: false, skippedAccounts: [] });
     expect(viSets()).toEqual([
-      { accountNo: A, orderAmountKrw: 1_000_000, checkRate: 25, priceType: "U", run: false, exchange: "KRX" },
-      { accountNo: A, orderAmountKrw: 4_000_000, checkRate: 10, priceType: "U", run: false, exchange: "NXT" },
+      { accountNo: A, orderAmountKrw: 1_000_000, checkRate: 25, priceType: "U", run: false, exchange: "KRX", minMcapEok: 500 },
+      { accountNo: A, orderAmountKrw: 4_000_000, checkRate: 10, priceType: "U", run: false, exchange: "NXT", minMcapEok: 200 },
     ]);
     expect(gw.viTriggerSlot("KRX")).toMatchObject({ run: false });
     expect(gw.viTriggerSlot("NXT")).toMatchObject({ run: false });
@@ -791,7 +792,7 @@ describe("StrategySweeper — 옛 서버 계좌 전략 끄기 (29-43)", () => {
 
     expect(result).toEqual({ ok: true, disabledLimitChasers: 0, viDisabled: 1, sessionCreated: false, skippedAccounts: [] });
     expect(viSets()).toEqual([
-      { accountNo: B, orderAmountKrw: 3_000_000, checkRate: 20, priceType: "U", run: false, exchange: "KRX" },
+      { accountNo: B, orderAmountKrw: 3_000_000, checkRate: 20, priceType: "U", run: false, exchange: "KRX", minMcapEok: 200 },
     ]);
     expect(gw.viSlot(B, "KRX")).toMatchObject({ run: false });
     expect(gw.viSlot(A, "KRX")).toMatchObject({ run: true });
@@ -808,7 +809,7 @@ describe("StrategySweeper — 옛 서버 계좌 전략 끄기 (29-43)", () => {
 
     expect(result).toEqual({ ok: true, disabledLimitChasers: 0, viDisabled: 1, sessionCreated: false, skippedAccounts: [] });
     expect(viSets()).toEqual([
-      { accountNo: A, orderAmountKrw: 2_000_000, checkRate: 15, priceType: "U", run: false, exchange: "NXT" },
+      { accountNo: A, orderAmountKrw: 2_000_000, checkRate: 15, priceType: "U", run: false, exchange: "NXT", minMcapEok: 200 },
     ]);
     expect(gw.viSlot(A, "NXT")).toMatchObject({ run: false });
   });
@@ -848,7 +849,7 @@ describe("StrategySweeper — 옛 서버 계좌 전략 끄기 (29-43)", () => {
 
     expect(result).toEqual({ ok: true, disabledLimitChasers: 0, viDisabled: 1, sessionCreated: false, skippedAccounts: [] });
     expect(viSets()).toEqual([
-      { accountNo: A, orderAmountKrw: 3_000_000, checkRate: 20, priceType: "U", run: false, exchange: "KRX" },
+      { accountNo: A, orderAmountKrw: 3_000_000, checkRate: 20, priceType: "U", run: false, exchange: "KRX", minMcapEok: 200 },
     ]);
     expect(gw.viTriggerSlot("KRX")).toMatchObject({ run: false });
   });

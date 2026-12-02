@@ -135,7 +135,7 @@ export const MSG = {
   ObserverLoginReq: 5,
   /** 상따 설정 upsert/삭제 (`set_limit_chaser` 슬롯, 33필드). 응답은 60 에코. */
   SetLimitChaserReq: 10,
-  /** VI 발동 감시 설정 (`set_vi_trigger` 슬롯, 5필드). 응답은 61 에코. */
+  /** VI 발동 감시 설정 (`set_vi_trigger` 슬롯, 6필드 — 말미 min_mcap_eok). 응답은 61 에코. */
   SetVITriggerReq: 11,
   /** 전략 일괄/단건 비활성화 (`disable_strategies_req` 슬롯). 응답은 60/61 에코 뒤 65. */
   DisableStrategiesReq: 14,

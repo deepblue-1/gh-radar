@@ -13,7 +13,7 @@ import { readFileSync } from "node:fs";
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import * as flatbuffers from "flatbuffers";
 import type { OrderMarket, RelayExchange, RelayLimitChaserInput, RelayUserSettingsValues } from "@gh-radar/shared";
-import { USER_SETTINGS_RANGES, qtyFromAmount } from "@gh-radar/shared";
+import { MAX_VI_MIN_MCAP_EOK, USER_SETTINGS_RANGES, qtyFromAmount } from "@gh-radar/shared";
 
 import { logger } from "../../logger.js";
 import { Envelope } from "../../generated/stock-dma/envelope.js";
@@ -1783,6 +1783,7 @@ describe("전략 요청 조립 (16-04 / T-16-05·T-16-06)", () => {
         orderAmountKrw: 3_000_000,
         checkRate: 25,
         run: true,
+        minMcapEok: 200,
       }),
     );
 
@@ -1803,6 +1804,7 @@ describe("전략 요청 조립 (16-04 / T-16-05·T-16-06)", () => {
         orderAmountKrw: 0,
         checkRate: -10,
         run: false,
+        minMcapEok: 200,
       }),
     );
     expect(down.setViTrigger(new SetVITrigger())!.checkRate()).toBe(-10);
@@ -1819,6 +1821,7 @@ describe("전략 요청 조립 (16-04 / T-16-05·T-16-06)", () => {
         orderAmountKrw: 3_000_000,
         checkRate: 25,
         run: true,
+        minMcapEok: 200,
       }),
     );
     expect(nxt.setViTrigger(new SetVITrigger())!.exchange()).toBe("NXT");
@@ -1831,6 +1834,7 @@ describe("전략 요청 조립 (16-04 / T-16-05·T-16-06)", () => {
         orderAmountKrw: 3_000_000,
         checkRate: 25,
         run: true,
+        minMcapEok: 200,
       }),
     );
     expect(krx.setViTrigger(new SetVITrigger())!.exchange()).toBe("KRX");
@@ -1843,6 +1847,7 @@ describe("전략 요청 조립 (16-04 / T-16-05·T-16-06)", () => {
         orderAmountKrw: 3_000_000,
         checkRate: 25,
         run: true,
+        minMcapEok: 200,
       }),
     ).toThrow(/거래소/);
   });
@@ -1855,11 +1860,41 @@ describe("전략 요청 조립 (16-04 / T-16-05·T-16-06)", () => {
         orderAmountKrw: 1.5,
         checkRate: 25,
         run: true,
+        minMcapEok: 200,
       }),
     ).toThrow(OrderBuildError);
     expect(() =>
-      buildSetVITriggerReq({ accountNo: "", exchange: "KRX", orderAmountKrw: 100, checkRate: 25, run: true }),
+      buildSetVITriggerReq({ accountNo: "", exchange: "KRX", orderAmountKrw: 100, checkRate: 25, run: true, minMcapEok: 200 }),
     ).toThrow(/계좌번호/);
+  });
+
+  it("⑥-e 시총 하한(min_mcap_eok) — 0 · 500 · MAX 는 그대로 싣고 범위 밖은 BAD_MIN_MCAP (quick-261202-r2d)", () => {
+    const vi = (minMcapEok: number) =>
+      buildSetVITriggerReq({
+        accountNo: SAMPLE_ACCOUNT_NO,
+        exchange: "KRX",
+        orderAmountKrw: 3_000_000,
+        checkRate: 25,
+        run: true,
+        minMcapEok,
+      });
+    // 0 은 기본값(200)과 달라 슬롯이 실제로 실린다 — 빠졌다면 되읽기가 200 이다(서버가 200 으로 되돌리는 실패).
+    expect(readBack(vi(0)).setViTrigger(new SetVITrigger())!.minMcapEok()).toBe(0);
+    expect(readBack(vi(500)).setViTrigger(new SetVITrigger())!.minMcapEok()).toBe(500);
+    expect(readBack(vi(MAX_VI_MIN_MCAP_EOK)).setViTrigger(new SetVITrigger())!.minMcapEok()).toBe(MAX_VI_MIN_MCAP_EOK);
+    // 200 은 생성 코드가 기본값이라 생략하지만 서버 해석은 같다(200).
+    expect(readBack(vi(200)).setViTrigger(new SetVITrigger())!.minMcapEok()).toBe(200);
+
+    for (const bad of [-1, 1.5, MAX_VI_MIN_MCAP_EOK + 1, Number.NaN]) {
+      let err: unknown;
+      try {
+        vi(bad);
+      } catch (e) {
+        err = e;
+      }
+      expect(err).toBeInstanceOf(OrderBuildError);
+      expect((err as OrderBuildError).code).toBe("BAD_MIN_MCAP");
+    }
   });
 
   it("⑦ ConfirmVIOrderReq 왕복 + 빈 주문번호는 보내지 않는다", () => {
@@ -1923,6 +1958,7 @@ describe("전략 요청 조립 (16-04 / T-16-05·T-16-06)", () => {
         orderAmountKrw: 100,
         checkRate: 25,
         run: false,
+        minMcapEok: 200,
       }),
       buildDisableStrategiesReq(),
       buildConfirmVIOrderReq({ orderNo: "0001234567", confirmed: false }),
@@ -4436,6 +4472,22 @@ describe("P32 61 unregistered 슬롯 (D-17 · gh-trade Phase 33 vtable 16)", () 
     );
     expect(parsed!.cfg).toMatchObject({ accountNo: A, exchange: "KRX", run: true, orderAmountKrw: 3_000_000 });
     expect(parsed!.slot).toEqual({ accountNo: A, exchange: "KRX" });
+  });
+
+  it("등록 프레임의 시총 하한 — 0 · 500 은 그대로, 필드 없는 61(구 서버) 은 200 (quick-261202-r2d)", () => {
+    const read = (minMcapEok?: number) =>
+      parseViTrigger(inbound(buildSetVITriggerRespFrame({ accountNo: A, exchange: "KRX", minMcapEok })).env)!.cfg!
+        .minMcapEok;
+    expect(read(0)).toBe(0);
+    expect(read(500)).toBe(500);
+    expect(read(undefined)).toBe(200);
+    // 조립기 → 파서 왕복도 0 을 보존한다(에코 = 요청 바이트가 같은 슬롯).
+    const echo = parseViTrigger(
+      readBack(
+        buildSetVITriggerReq({ accountNo: A, exchange: "KRX", orderAmountKrw: 100, checkRate: 25, run: false, minMcapEok: 0 }),
+      ),
+    );
+    expect(echo!.cfg!.minMcapEok).toBe(0);
   });
 
   it("빈 Envelope(선언 계좌 0 · 구 서버 미등록) → slot 없음 — 종전 { ok, cfg: null } 그대로", () => {

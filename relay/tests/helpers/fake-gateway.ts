@@ -544,6 +544,10 @@ export type ViSetRequest = {
    * 조립기 기본값 금지(T-17-17)를 시험할 수 없다.
    */
   exchange: string;
+  /**
+   * 시총 하한(억 원 · quick-261202-r2d). 생성 접근자 값 — 와이어에 없으면(200 은 기본값이라 생략됨) 200 이다.
+   */
+  minMcapEok: number;
 };
 
 /**
@@ -570,6 +574,7 @@ export function readViSetRequest(msgType: number, payload: Buffer): ViSetRequest
     priceType: req.priceType() ?? "",
     run: req.run(),
     exchange: req.exchange() ?? "",
+    minMcapEok: req.minMcapEok(),
   };
 }
 
@@ -1377,6 +1382,7 @@ export async function startFakeGateway(opts: FakeGatewayOptions = {}): Promise<F
               priceType: req.priceType,
               run: req.run,
               exchange: ex,
+              minMcapEok: req.minMcapEok,
             };
             viSlots.set(fakeViSlotKey(req.accountNo, ex), saved);
             sock.write(frame(buildSetVITriggerRespFrame(saved)));
@@ -1393,6 +1399,7 @@ export async function startFakeGateway(opts: FakeGatewayOptions = {}): Promise<F
               priceType: req.priceType,
               run: req.run,
               exchange: slot,
+              minMcapEok: req.minMcapEok,
             };
             viByExchange.set(slot, saved);
             sock.write(frame(buildSetVITriggerRespFrame(saved)));

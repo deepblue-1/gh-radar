@@ -63,8 +63,13 @@ unregistered():boolean {
   return offset ? !!this.bb!.readInt8(this.bb_pos + offset) : false;
 }
 
+minMcapEok():number {
+  const offset = this.bb!.__offset(this.bb_pos, 18);
+  return offset ? this.bb!.readUint32(this.bb_pos + offset) : 200;
+}
+
 static startSetVITrigger(builder:flatbuffers.Builder) {
-  builder.startObject(7);
+  builder.startObject(8);
 }
 
 static addAccountNo(builder:flatbuffers.Builder, accountNoOffset:flatbuffers.Offset) {
@@ -95,12 +100,16 @@ static addUnregistered(builder:flatbuffers.Builder, unregistered:boolean) {
   builder.addFieldInt8(6, +unregistered, +false);
 }
 
+static addMinMcapEok(builder:flatbuffers.Builder, minMcapEok:number) {
+  builder.addFieldInt32(7, minMcapEok, 200);
+}
+
 static endSetVITrigger(builder:flatbuffers.Builder):flatbuffers.Offset {
   const offset = builder.endObject();
   return offset;
 }
 
-static createSetVITrigger(builder:flatbuffers.Builder, accountNoOffset:flatbuffers.Offset, orderAmountKrw:bigint, checkRate:number, priceTypeOffset:flatbuffers.Offset, run:boolean, exchangeOffset:flatbuffers.Offset, unregistered:boolean):flatbuffers.Offset {
+static createSetVITrigger(builder:flatbuffers.Builder, accountNoOffset:flatbuffers.Offset, orderAmountKrw:bigint, checkRate:number, priceTypeOffset:flatbuffers.Offset, run:boolean, exchangeOffset:flatbuffers.Offset, unregistered:boolean, minMcapEok:number):flatbuffers.Offset {
   SetVITrigger.startSetVITrigger(builder);
   SetVITrigger.addAccountNo(builder, accountNoOffset);
   SetVITrigger.addOrderAmountKrw(builder, orderAmountKrw);
@@ -109,6 +118,7 @@ static createSetVITrigger(builder:flatbuffers.Builder, accountNoOffset:flatbuffe
   SetVITrigger.addRun(builder, run);
   SetVITrigger.addExchange(builder, exchangeOffset);
   SetVITrigger.addUnregistered(builder, unregistered);
+  SetVITrigger.addMinMcapEok(builder, minMcapEok);
   return SetVITrigger.endSetVITrigger(builder);
 }
 }

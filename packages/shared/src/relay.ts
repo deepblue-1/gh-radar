@@ -626,7 +626,22 @@ export type RelayLimitChaserInput = Omit<
 export const MAX_VI_ORDER_AMOUNT_KRW = 10_000_000_000;
 
 /**
- * VI 발동 감시 전략 (`SetVITrigger`, 5필드). 계좌당 1건이다.
+ * VI 슬롯 시총 하한 기본값 — **억 원**(200 = 200억 원). gh-trade `SetVITrigger.min_mcap_eok` 의
+ * fbs 기본값과 같다(필드 부재 = 200). 미등록 화면의 초기값과 relay 의 `vi.set` 생략 채움(슬롯 캐시가
+ * 없을 때)이 같이 쓴다 — 두 곳에 숫자를 따로 적지 않는다.
+ */
+export const VI_DEFAULT_MIN_MCAP_EOK = 200;
+
+/**
+ * VI 슬롯 시총 하한 상한 — **억 원**(1,000,000억 = 100조 원). 0 = 필터 끔.
+ *
+ * `SetVITrigger.min_mcap_eok` 는 fbs 상 `uint` 다. `MAX_VI_ORDER_AMOUNT_KRW` ③ 과 같은 규율로
+ * 이 값이 **zod(relay 스키마) · envelope(조립기) · UI(입력·제출 가드) 세 층의 유일한 정본**이다.
+ */
+export const MAX_VI_MIN_MCAP_EOK = 1_000_000;
+
+/**
+ * VI 발동 감시 전략 (`SetVITrigger`, 6필드). (계좌, 거래소) 슬롯당 1건이다.
  *
  * 서버는 「거부」를 응답 코드로 주지 않는다 — `run` 인데 `orderAmountKrw === 0` 이면
  * **저장하되 `run` 을 내려서** 에코하고 `ServerMessage(level:"ERROR")` 를 따로 보낸다.
@@ -652,6 +667,14 @@ export type RelayViTrigger = {
   priceType: "U";
   /** 가동 여부. */
   run: boolean;
+  /**
+   * 시총 하한 — **억 원**(200 = 200억 원 · 0 = 필터 끔 · 61 에 필드가 없으면 200). 시총
+   * (상장주식수 × 기준가) 이 이 값보다 작은 종목은 그 슬롯이 매수하지 않는다 (gh-trade a1dd879a).
+   *
+   * **필수**인 이유: 송신부가 이 값을 빠뜨리면 와이어에 필드가 없고 서버는 200 으로 읽어 사용자 값
+   * (0 · 500 등)을 조용히 되돌린다. 필수로 두어 컴파일러가 송신 경로(vi.set · 계좌 끄기 · 스위퍼)를 강제한다.
+   */
+  minMcapEok: number;
 };
 
 /**
@@ -785,6 +808,11 @@ export type RelayViSetMsg = {
   /** 정수 %. */
   checkRate: number;
   run: boolean;
+  /**
+   * 시총 하한 — **억 원**(0 = 끔). 선택인 이유는 구 탭 관용이다 — 생략하면 relay 가 그 슬롯의
+   * 현재값(hub 캐시)을 싣고, 캐시가 없을 때만 `VI_DEFAULT_MIN_MCAP_EOK`(200) 를 싣는다.
+   */
+  minMcapEok?: number;
 };
 
 /**

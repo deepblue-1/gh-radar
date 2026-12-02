@@ -428,6 +428,8 @@ export class StrategySweeper {
             orderAmountKrw: cfg.orderAmountKrw,
             checkRate: cfg.checkRate,
             run: false,
+            // 에코의 시총 하한 그대로 — 빠지면 서버가 200 으로 읽어 사용자 값을 되돌린다(quick-261202-r2d).
+            minMcapEok: cfg.minMcapEok,
           }),
         );
         await echoed;

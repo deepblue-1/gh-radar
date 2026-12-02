@@ -24,6 +24,7 @@ import { GetStrategyReq } from '../stock-dma/get-strategy-req.js';
 import { GetTradeTapeReq } from '../stock-dma/get-trade-tape-req.js';
 import { JournalBatch } from '../stock-dma/journal-batch.js';
 import { LaunchPlanSnapshot } from '../stock-dma/launch-plan-snapshot.js';
+import { LimitChaserAlert } from '../stock-dma/limit-chaser-alert.js';
 import { LimitChaserList } from '../stock-dma/limit-chaser-list.js';
 import { LimitFeature } from '../stock-dma/limit-feature.js';
 import { LivePing } from '../stock-dma/live-ping.js';
@@ -348,8 +349,13 @@ accumPriceBatch(obj?:AccumPriceBatch):AccumPriceBatch|null {
   return offset ? (obj || new AccumPriceBatch()).__init(this.bb!.__indirect(this.bb_pos + offset), this.bb!) : null;
 }
 
+limitChaserAlert(obj?:LimitChaserAlert):LimitChaserAlert|null {
+  const offset = this.bb!.__offset(this.bb_pos, 116);
+  return offset ? (obj || new LimitChaserAlert()).__init(this.bb!.__indirect(this.bb_pos + offset), this.bb!) : null;
+}
+
 static startEnvelope(builder:flatbuffers.Builder) {
-  builder.startObject(56);
+  builder.startObject(57);
 }
 
 static addMsgType(builder:flatbuffers.Builder, msgType:MsgType) {
@@ -566,6 +572,10 @@ static addLaunchPlanSnapshot(builder:flatbuffers.Builder, launchPlanSnapshotOffs
 
 static addAccumPriceBatch(builder:flatbuffers.Builder, accumPriceBatchOffset:flatbuffers.Offset) {
   builder.addFieldOffset(55, accumPriceBatchOffset, 0);
+}
+
+static addLimitChaserAlert(builder:flatbuffers.Builder, limitChaserAlertOffset:flatbuffers.Offset) {
+  builder.addFieldOffset(56, limitChaserAlertOffset, 0);
 }
 
 static endEnvelope(builder:flatbuffers.Builder):flatbuffers.Offset {

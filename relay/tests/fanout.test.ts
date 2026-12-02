@@ -2911,6 +2911,43 @@ describe("WsFanout", () => {
     ).toHaveLength(2);
   });
 
+  it("⑰-m vi.set 시총 하한 — 명시 0 은 0 · 생략은 슬롯 캐시(500) · 캐시 없는 슬롯 생략은 200 (quick-261202-r2d)", async () => {
+    // KRX 슬롯 캐시에 사용자 값 500 을 심는다(21 → 61). NXT 는 「모름」(캐시 없음)으로 남는다.
+    gateway.respondViTrigger({ run: true, orderAmountKrw: 3_000_000n, checkRate: 25, minMcapEok: 500 });
+    const a = await authed("token-a");
+    await waitFor(
+      () => h.hub.getViSlot(USER_A, SAMPLE_ACCOUNT_NO, "KRX")?.minMcapEok === 500,
+      "VI 슬롯 캐시(KRX · 시총 500)",
+    );
+    const viSetBase = {
+      t: "vi.set" as const,
+      accountNo: SAMPLE_ACCOUNT_NO,
+      orderAmountKrw: 3_000_000,
+      checkRate: 25,
+      run: true,
+    };
+    const sentAt = async (n: number, label: string) => {
+      await waitFor(
+        () => gateway.strategyRequests().filter((r) => r.msgType === STRATEGY_MSG.SetVITriggerReq).length === n,
+        label,
+      );
+      const req = gateway.strategyRequests().filter((r) => r.msgType === STRATEGY_MSG.SetVITriggerReq)[n - 1];
+      return readViSetRequest(req!.msgType, req!.payload);
+    };
+
+    // (b) 생략 — 구 탭이 금액만 고쳐 저장해도 그 슬롯의 사용자 값(500)이 유지된다(200 으로 되돌리지 않는다).
+    a.ws.sendRaw({ ...viSetBase, exchange: "KRX" });
+    expect(await sentAt(1, "11 수신(KRX 생략)")).toMatchObject({ exchange: "KRX", minMcapEok: 500 });
+
+    // (c) 캐시 없는 슬롯 생략 — 200(기본값 · 생성 코드가 슬롯을 생략해도 서버 해석 200).
+    a.ws.sendRaw({ ...viSetBase, exchange: "NXT" });
+    expect(await sentAt(2, "11 수신(NXT 생략)")).toMatchObject({ exchange: "NXT", minMcapEok: 200 });
+
+    // (a) 명시 0(끔) — 와이어에 0 이 실제로 실린다(빠지면 되읽기가 200).
+    a.ws.sendRaw({ ...viSetBase, exchange: "NXT", minMcapEok: 0 });
+    expect(await sentAt(3, "11 수신(NXT 0)")).toMatchObject({ exchange: "NXT", minMcapEok: 0 });
+  });
+
   /*
     WR-03 / D-28 — 시장 구분의 소유자는 relay 다.
 
@@ -3832,7 +3869,8 @@ describe("WsFanout", () => {
         { accountNo: ACC_B, name: "위탁CMA" },
       ]);
       gateway.respondViSlots([
-        { accountNo: ACC_A, exchange: "KRX", run: true, orderAmountKrw: 3_000_000n, checkRate: 25 },
+        // A 는 시총 하한 0(끔) — 계좌 끄기 run:false 가 캐시 값 0 을 그대로 실어야 한다(quick-261202-r2d).
+        { accountNo: ACC_A, exchange: "KRX", run: true, orderAmountKrw: 3_000_000n, checkRate: 25, minMcapEok: 0 },
         { accountNo: ACC_B, exchange: "KRX", run: true, orderAmountKrw: 7_000_000n, checkRate: 22 },
       ]);
     });
@@ -3870,7 +3908,7 @@ describe("WsFanout", () => {
       await flushIo(20);
 
       expect(viSets()).toEqual([
-        { accountNo: ACC_A, exchange: "KRX", orderAmountKrw: 3_000_000, checkRate: 25, priceType: "U", run: false },
+        { accountNo: ACC_A, exchange: "KRX", orderAmountKrw: 3_000_000, checkRate: 25, priceType: "U", run: false, minMcapEok: 0 },
       ]);
       expect(framesOf(a.inbox, "strategies.disabled")[0]).toEqual({ t: "strategies.disabled", count: 0, viDisabled: true, accountNo: ACC_A });
       expect(h.hub.getViSlot(USER_A, ACC_A, "KRX")).toMatchObject({ run: false });

@@ -70,8 +70,13 @@ serverTime(optionalEncoding?:any):string|Uint8Array|null {
   return offset ? this.bb!.__string(this.bb_pos + offset, optionalEncoding) : null;
 }
 
+listShares():bigint {
+  const offset = this.bb!.__offset(this.bb_pos, 20);
+  return offset ? this.bb!.readUint64(this.bb_pos + offset) : BigInt('0');
+}
+
 static startRateCrossAlert(builder:flatbuffers.Builder) {
-  builder.startObject(8);
+  builder.startObject(9);
 }
 
 static addIsin(builder:flatbuffers.Builder, isinOffset:flatbuffers.Offset) {
@@ -106,12 +111,16 @@ static addServerTime(builder:flatbuffers.Builder, serverTimeOffset:flatbuffers.O
   builder.addFieldOffset(7, serverTimeOffset, 0);
 }
 
+static addListShares(builder:flatbuffers.Builder, listShares:bigint) {
+  builder.addFieldInt64(8, listShares, BigInt('0'));
+}
+
 static endRateCrossAlert(builder:flatbuffers.Builder):flatbuffers.Offset {
   const offset = builder.endObject();
   return offset;
 }
 
-static createRateCrossAlert(builder:flatbuffers.Builder, isinOffset:flatbuffers.Offset, exchangeOffset:flatbuffers.Offset, lastPrice:bigint, changeRate:number, thresholdPct:number, basePrice:bigint, exchangeTimeOffset:flatbuffers.Offset, serverTimeOffset:flatbuffers.Offset):flatbuffers.Offset {
+static createRateCrossAlert(builder:flatbuffers.Builder, isinOffset:flatbuffers.Offset, exchangeOffset:flatbuffers.Offset, lastPrice:bigint, changeRate:number, thresholdPct:number, basePrice:bigint, exchangeTimeOffset:flatbuffers.Offset, serverTimeOffset:flatbuffers.Offset, listShares:bigint):flatbuffers.Offset {
   RateCrossAlert.startRateCrossAlert(builder);
   RateCrossAlert.addIsin(builder, isinOffset);
   RateCrossAlert.addExchange(builder, exchangeOffset);
@@ -121,6 +130,7 @@ static createRateCrossAlert(builder:flatbuffers.Builder, isinOffset:flatbuffers.
   RateCrossAlert.addBasePrice(builder, basePrice);
   RateCrossAlert.addExchangeTime(builder, exchangeTimeOffset);
   RateCrossAlert.addServerTime(builder, serverTimeOffset);
+  RateCrossAlert.addListShares(builder, listShares);
   return RateCrossAlert.endRateCrossAlert(builder);
 }
 }

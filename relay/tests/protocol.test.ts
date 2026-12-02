@@ -15,7 +15,7 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { MAX_VI_ORDER_AMOUNT_KRW, USER_SETTINGS_RANGES } from "@gh-radar/shared";
+import { MAX_VI_MIN_MCAP_EOK, MAX_VI_ORDER_AMOUNT_KRW, USER_SETTINGS_RANGES } from "@gh-radar/shared";
 
 import {
   LC_LEGACY_SET_REJECT_TEXT,
@@ -617,6 +617,22 @@ describe("parseInbound — 경계값 거부 (T-16-05)", () => {
     expect(parseInbound(viSet({ orderAmountKrw: 1.5 }))).toBeNull();
   });
 
+  it("⑥-m `vi.set.minMcapEok` 는 선택 — 생략 · 0 · 상한은 통과, -1 · 1.5 · 상한+1 은 거부 (quick-261202-r2d)", () => {
+    // 생략은 구 탭이다 — 기본값은 스키마가 아니라 fanout 이 슬롯 캐시 → 200 순으로 채운다(undefined 그대로여야 구분된다).
+    const omitted = parseInbound(viSet());
+    if (omitted?.t !== "vi.set") throw new Error("vi.set 으로 좁혀지지 않았습니다");
+    expect(omitted.minMcapEok).toBeUndefined();
+    const off = parseInbound(viSet({ minMcapEok: 0 }));
+    if (off?.t !== "vi.set") throw new Error("0 이 거부됐습니다");
+    expect(off.minMcapEok).toBe(0);
+    const atLimit = parseInbound(viSet({ minMcapEok: MAX_VI_MIN_MCAP_EOK }));
+    if (atLimit?.t !== "vi.set") throw new Error("상한값이 거부됐습니다");
+    expect(atLimit.minMcapEok).toBe(MAX_VI_MIN_MCAP_EOK);
+    expect(parseInbound(viSet({ minMcapEok: -1 }))).toBeNull();
+    expect(parseInbound(viSet({ minMcapEok: 1.5 }))).toBeNull();
+    expect(parseInbound(viSet({ minMcapEok: MAX_VI_MIN_MCAP_EOK + 1 }))).toBeNull();
+  });
+
   it("④ `strategies.disable` 의 65자 key 는 거부된다 (서버 WR-09 상한 64B)", () => {
     expect(
       parseInbound(JSON.stringify({ t: "strategies.disable", key: "k".repeat(65) })),
@@ -660,6 +676,7 @@ describe("buildSetVITriggerReq — 금액 상한 (WR-07)", () => {
     orderAmountKrw,
     checkRate: 22,
     run: true,
+    minMcapEok: 200,
   });
 
   it("스키마를 우회해 조립기를 직접 불러도 상한 초과는 BAD_ORDER_AMOUNT 다", () => {

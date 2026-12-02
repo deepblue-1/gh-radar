@@ -35,7 +35,7 @@
  *     `order.modify` → `order_type` "M" + 원주문번호. 이 봉쇄 목록에 들지 않는다.)
  */
 import * as flatbuffers from "flatbuffers";
-import { MAX_VI_ORDER_AMOUNT_KRW, ORDER_CONDITION_NORMAL } from "@gh-radar/shared";
+import { MAX_VI_MIN_MCAP_EOK, MAX_VI_ORDER_AMOUNT_KRW, ORDER_CONDITION_NORMAL } from "@gh-radar/shared";
 import type {
   OrderMarket,
   OrderSide,
@@ -1993,7 +1993,13 @@ export const VI_PRICE_TYPE: "U" = "U";
  * 인 것과 **단위가 다르다** (Pitfall 5) — 한쪽 값을 다른 쪽에 그대로 넣으면 100배 어긋난다.
  * 하락 감시를 막지 않으려고 음수를 허용하되 int 표현 범위는 지킨다.
  *
- * @throws {OrderBuildError} 계좌번호 형식 위반, **금액 상한 초과**, 금액·상승률 표현 범위 초과
+ * `min_mcap_eok`(억 원 · 0 = 끔)는 **늘 싣는다**. 와이어에서 빠지면 서버가 200 으로 읽어 사용자 값을 조용히
+ * 되돌리기 때문이다 — 입력 타입에서 필수이고 값의 출처(명시 · 슬롯 캐시 · 에코)는 호출부가 정한다.
+ * 생성 `addMinMcapEok` 는 기본값 200 과 같으면 슬롯을 쓰지 않는다(와이어상 200 과 부재는 구별되지 않고
+ * 서버는 둘 다 200 으로 읽는다 — 정상).
+ *
+ * @throws {OrderBuildError} 계좌번호 형식 위반, **금액 상한 초과**, 금액·상승률 표현 범위 초과,
+ *   **시총 하한이 0 이상 정수가 아니거나 `MAX_VI_MIN_MCAP_EOK` 초과**(`BAD_MIN_MCAP`)
  */
 export function buildSetVITriggerReq(cfg: ViTriggerInput): Uint8Array {
   const accountNo = truncateToWire(cfg.accountNo, MAX_ACCOUNT_NO_LEN, "accountNo");
@@ -2019,6 +2025,17 @@ export function buildSetVITriggerReq(cfg: ViTriggerInput): Uint8Array {
   if (!Number.isInteger(cfg.checkRate) || Math.abs(cfg.checkRate) > MAX_INT32) {
     throw new OrderBuildError("BAD_CHECK_RATE", `발동 상승률이 int 표현 범위를 벗어났습니다: ${cfg.checkRate}`);
   }
+  // 시총 하한 (gh-trade a1dd879a · fbs `uint`). 금액 상한과 같은 최후 방어선 — 범위 밖 값이 uint 로 감기지 않게 한다.
+  if (
+    !Number.isInteger(cfg.minMcapEok) ||
+    cfg.minMcapEok < 0 ||
+    cfg.minMcapEok > MAX_VI_MIN_MCAP_EOK
+  ) {
+    throw new OrderBuildError(
+      "BAD_MIN_MCAP",
+      `시총 하한(억 원)은 0 이상 ${MAX_VI_MIN_MCAP_EOK} 이하 정수여야 합니다: ${cfg.minMcapEok}`,
+    );
+  }
 
   if (!isValidExchange(cfg.exchange)) {
     throw new OrderBuildError("BAD_EXCHANGE", `알 수 없는 거래소: ${String(cfg.exchange)}`);
@@ -2039,6 +2056,8 @@ export function buildSetVITriggerReq(cfg: ViTriggerInput): Uint8Array {
   // VI 전략은 세션당 **거래소별 1건**이다 (D-06). 받아 두고 싣지 않으면 「값이 왕복한다」는
   // 착각이 생기고, 호출부가 NXT 를 지정해도 조용히 KRX 슬롯을 덮어쓴다.
   SetVITrigger.addExchange(b, exchangeOff);
+  // 시총 하한 — 늘 싣는다(빠지면 서버가 200 으로 되돌림). 200 은 생성 코드가 기본값이라 생략한다(서버 해석 동일).
+  SetVITrigger.addMinMcapEok(b, cfg.minMcapEok);
   const table = SetVITrigger.endSetVITrigger(b);
 
   Envelope.startEnvelope(b);
@@ -3121,6 +3140,8 @@ export function parseViTrigger(env: Envelope): ParsedViTrigger | null {
       checkRate: t.checkRate(),
       priceType: VI_PRICE_TYPE,
       run: t.run(),
+      // 시총 하한(억 원 · 0 = 끔). 필드 부재(구 서버) = 200 — 생성 접근자가 기본값을 돌려준다.
+      minMcapEok: t.minMcapEok(),
     },
   };
 }

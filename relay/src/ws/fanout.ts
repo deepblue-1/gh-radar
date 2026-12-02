@@ -137,7 +137,7 @@ import type { Duplex } from "node:stream";
 import { WebSocket, WebSocketServer } from "ws";
 import type { RawData } from "ws";
 import type { SupabaseClient } from "@supabase/supabase-js";
-import { LC_AMOUNT_PAIRS, RELAY_WS_CLOSE, isMarketStrategyEvent } from "@gh-radar/shared";
+import { LC_AMOUNT_PAIRS, RELAY_WS_CLOSE, VI_DEFAULT_MIN_MCAP_EOK, isMarketStrategyEvent } from "@gh-radar/shared";
 import type {
   JournalOrderRow,
   LcAmountKey,
@@ -2225,9 +2225,14 @@ export class WsFanout {
       const session = this.#strategySession(conn, userId, msg.t, accountNo);
       if (session === null) return;
       if (!this.#accountAllowed(conn, session, userId, msg.t, accountNo)) return;
+      // 시총 하한(억 원 · quick-261202-r2d). **생략 = 그 슬롯의 현재값 유지**(hub 캐시 = 마지막 61 에코) — 구 탭이 금액만 고쳐
+      // 저장해도 사용자의 0 · 500 이 200 으로 되돌아가지 않게 한다. 캐시가 없는(미등록 · 아직 못 받은) 슬롯만 200 을 싣는다.
+      // 기본값은 zod 가 아니라 여기 한 곳에서만 정한다(exchange 와 같은 이유).
+      const minMcapEok =
+        msg.minMcapEok ?? this.#hub.getViSlot(userId, accountNo, exchange)?.minMcapEok ?? VI_DEFAULT_MIN_MCAP_EOK;
       // `priceType` 은 싣지 않는다 — 상한가("U") 고정이라 조립기가 채운다 (하한가 경로 봉쇄).
       const payload = this.#buildStrategyPayload(conn, userId, msg.t, () =>
-        buildSetVITriggerReq({ accountNo, exchange, orderAmountKrw, checkRate, run }),
+        buildSetVITriggerReq({ accountNo, exchange, orderAmountKrw, checkRate, run, minMcapEok }),
       );
       if (payload === null) return;
       // Phase 32 D-17 — 서버 간 거래소당 1건 가드(29-51 · 다른 서버 VI 먼저 끄기)는 없다. 서버가 VI 를 (계좌, 거래소) 슬롯으로 관리하고
@@ -2564,9 +2569,10 @@ export class WsFanout {
       }
     }
     for (const cfg of viCfgs) {
-      const { orderAmountKrw, checkRate, exchange } = cfg;
+      // 시총 하한도 캐시값 그대로 — 끄기가 사용자의 하한을 200 으로 되돌리지 않게 한다(quick-261202-r2d).
+      const { orderAmountKrw, checkRate, exchange, minMcapEok } = cfg;
       const payload = this.#buildStrategyPayload(conn, userId, t, () =>
-        buildSetVITriggerReq({ accountNo, exchange, orderAmountKrw, checkRate, run: false }),
+        buildSetVITriggerReq({ accountNo, exchange, orderAmountKrw, checkRate, run: false, minMcapEok }),
       );
       if (payload === null) {
         stop.viFailed(exchange);

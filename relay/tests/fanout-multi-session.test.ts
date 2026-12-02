@@ -1096,7 +1096,7 @@ describe("WsFanout — G-1 같은 증권사 두 서버 · 계좌 프레임은 �
       await flushIo(20);
 
       expect(viSetsOf(p121)).toEqual([
-        { accountNo: A, exchange: "KRX", orderAmountKrw: 5_000_000, checkRate: 25, priceType: "U", run: false },
+        { accountNo: A, exchange: "KRX", orderAmountKrw: 5_000_000, checkRate: 25, priceType: "U", run: false, minMcapEok: 200 },
       ]);
       expect(countOf(p120, MSG.SetVITriggerReq)).toBe(0);
       expect(countOf(p121, MSG.DisableStrategiesReq)).toBe(2);

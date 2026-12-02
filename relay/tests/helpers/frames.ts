@@ -935,6 +935,11 @@ export type FakeViTriggerInput = {
    * 프레임이다 — 금액 · 상승률 · run · price_type 은 stub 이다. 기본 false 는 와이어에 싣지 않는다(flatbuffers 기본값 생략 = 구 서버 바이트).
    */
   unregistered?: boolean;
+  /**
+   * 시총 하한(억 원 · quick-261202-r2d). **주어졌을 때만** 싣는다 — 생략은 구 서버(필드 부재 → 파서 200) 바이트다.
+   * 200 을 주면 생성 코드가 기본값이라 슬롯을 쓰지 않는다(와이어상 부재와 같다 — 서버 해석도 같다).
+   */
+  minMcapEok?: number;
 };
 
 /**
@@ -968,6 +973,7 @@ export function buildSetVITriggerRespFrame(input: FakeViTriggerInput | null = {}
   SetVITrigger.addRun(b, input.run ?? false);
   if (exchange !== null) SetVITrigger.addExchange(b, exchange);
   SetVITrigger.addUnregistered(b, input.unregistered ?? false);
+  if (input.minMcapEok !== undefined) SetVITrigger.addMinMcapEok(b, input.minMcapEok);
   const cfg = SetVITrigger.endSetVITrigger(b);
 
   Envelope.startEnvelope(b);
