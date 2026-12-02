@@ -47,6 +47,19 @@ describe('UnfilledProgress — row(데스크톱 보조행 한 줄)', () => {
     expect(root().className).toContain('whitespace-nowrap');
   });
 
+  it('amount → 수량 뒤 「 · {억/만}」 (quick-261202) · null 이면 조각 없음', () => {
+    const { unmount } = render(<UnfilledProgress view={VIEW_88} amount={1_176_000_000} variant="row" />);
+    expect(root().textContent).toBe('후매수·12,000주 · 11.76억88%');
+    unmount();
+    render(<UnfilledProgress view={VIEW_88} amount={45_000_000} variant="compact" />);
+    expect(root().querySelector('[data-slot="unfilled-progress-krw"]')!.textContent).toBe('4,500만');
+  });
+
+  it('amount null → 금액 조각 없음', () => {
+    render(<UnfilledProgress view={VIEW_88} amount={null} variant="row" />);
+    expect(root().querySelector('[data-slot="unfilled-progress-krw"]')).toBeNull();
+  });
+
   it('90% → data-near="true" · 채움 --up', () => {
     render(<UnfilledProgress view={VIEW_90} variant="row" />);
     expect(root()).toHaveAttribute('data-near', 'true');

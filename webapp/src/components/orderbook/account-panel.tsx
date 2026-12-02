@@ -131,7 +131,7 @@
  *   - D-11 항목이 없으면 보조행 · r3 가 **없다**(즉시체결 주문에는 값이 영영 오지 않는다).
  *   - D-13 스냅에서 항목이 빠지면(전량 체결 · 취소 · 거부 — 첫 체결 뒤에도 서버가 first_filled 로 남긴다) 보조행만 사라지고, 미체결 행이 사라지면 조인 대상이
  *     없어 함께 사라진다(빠진 스냅샷 드롭 대비 이중 안전). 오래된 값 표식은 없다.
- *   - 자리: 기본 표(colSpan 6) · 임베드 표(`stockScope ? 5 : 7` — 취소 결과 행과 같은 식)는 미체결 행 뒤
+ *   - 자리: 기본 표(colSpan 7 — quick-261202 금액 열) · 임베드 표(`stockScope ? 5 : 7` — 취소 결과 행과 같은 식)는 미체결 행 뒤
  *     `<UnfilledProgressRow>` 한 컴포넌트다(두 벌이 아니다). 임베드는 **취소 결과 행보다 위**. 모바일 카드는
  *     r2 와 `StatusNotes` 사이 r3(`variant="compact"`) — StatusNotes 는 r4 로 한 줄 내려갈 뿐 무변경.
  *   - 보조행 셀은 `.tbl-wrap tbody td`(높이 · 패딩) · `tr:hover td`(배경) **층 없는** 규칙을 `!` 수식어로
@@ -359,6 +359,13 @@ interface UnfilledView {
   selectBlock: string | null;
   /** 진행률 보기 값(⑫) — `unf.progress` 에 그 (계좌, 주문번호) 항목이 없으면 null(D-11 · 보조행 없음). */
   progress: ProgressView | null;
+  /**
+   * 진행률 줄의 앞 대기 금액(원) — 남은 앞 수량 × 주문가(quick-261202). 진행률 없음 · 첫 체결 뒤 · 0주 ·
+   * 시장가(주문가 0)면 null(금액 조각 없음). 진행률 자체는 계산하지 않는다(D-12) — 서버 수량에 가격만 곱한다.
+   */
+  progressAmount: number | null;
+  /** 미체결 금액(원) — 미체결 잔량 × 주문가. 시장가(주문가 0)면 null(「—」 · quick-261202). */
+  amount: number | null;
 }
 
 /** 잔고 한 행의 표시 파생값. 현재가를 모르면 `value`/`pnl`/`rate` 가 전부 null 이다(⑤). */
@@ -430,6 +437,7 @@ export function AccountPanel({
         // ⑫ (계좌, 주문번호) 문자열 동등 조인 — 계좌는 이 상태의 계좌번호(`a`) 원문이다(Pitfall 15).
         const progressItem =
           account === null ? null : findQueueProgress(queueProgress, account.a, row);
+        const progress = progressItem === null ? null : progressView(progressItem);
         return {
           row,
           label: row.name ?? (sameStock ? (name ?? null) : null),
@@ -440,7 +448,12 @@ export function AccountPanel({
             row.unfilledQty > 0 && !row.pendingCancelSent && !lockedOrderNos.has(row.orderNo),
           cancelBlock: row.orderNo === '' ? CANCEL_BLOCK_NO_ORDER_NO : null,
           selectBlock: unfilledSelectBlockReason(row),
-          progress: progressItem === null ? null : progressView(progressItem),
+          progress,
+          progressAmount:
+            progress !== null && !progress.firstFilled && progress.remaining > 0 && row.price > 0
+              ? progress.remaining * row.price
+              : null,
+          amount: row.price > 0 ? row.unfilledQty * row.price : null,
         };
       }),
     [account, isin, name, lockedOrderNos, queueProgress],
@@ -843,6 +856,7 @@ export function AccountPanel({
                       <TableHead scope="col" className="num">주문가</TableHead>
                       <TableHead scope="col" className="num">주문</TableHead>
                       <TableHead scope="col" className="num">미체결</TableHead>
+                      <TableHead scope="col" className="num">금액</TableHead>
                       <TableHead scope="col" />
                     </TableRow>
                   </TableHeader>
@@ -904,10 +918,13 @@ export function AccountPanel({
                           <TableCell className="num mono text-[length:var(--t-caption)]">
                             {KRW.format(view.row.unfilledQty)}
                           </TableCell>
+                          <TableCell className="num mono text-[length:var(--t-caption)]">
+                            {view.amount === null ? '—' : KRW.format(view.amount)}
+                          </TableCell>
                           <TableCell className="num">{cancelButton(view)}</TableCell>
                         </TableRow>
                         {/* ⑫ 진행률 보조행 — 항목이 있는 행만(D-11). */}
-                        <UnfilledProgressRow view={view} colSpan={6} selected={isSelected(view)} />
+                        <UnfilledProgressRow view={view} colSpan={7} selected={isSelected(view)} />
                       </Fragment>
                     ))}
                   </TableBody>
@@ -1005,6 +1022,12 @@ export function AccountPanel({
                           {KRW.format(view.row.orderQty)}
                         </b>
                         주
+                        {view.amount !== null && (
+                          <>
+                            {' · '}
+                            <b className={cn('mono font-semibold', fg)}>{KRW.format(view.amount)}</b>원
+                          </>
+                        )}
                       </span>
                       <span className="relative z-[1] ml-auto flex-none">{cancelButton(view)}</span>
                     </div>
@@ -1014,6 +1037,7 @@ export function AccountPanel({
                     {view.progress !== null && (
                       <UnfilledProgress
                         view={view.progress}
+                        amount={view.progressAmount}
                         variant="compact"
                         muted={view.row.pendingCancelSent}
                         selected={isSelected(view)}
@@ -1581,6 +1605,7 @@ function UnfilledProgressRow({
       <TableCell colSpan={colSpan} className="!h-auto !bg-transparent !pt-0 !pb-2">
         <UnfilledProgress
           view={view.progress}
+          amount={view.progressAmount}
           variant="row"
           muted={view.row.pendingCancelSent}
           selected={selected}

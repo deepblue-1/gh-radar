@@ -36,6 +36,7 @@
  * 합의된 공용 문구가 바뀌면 여기와 `progressView` 의 값 텍스트만 고친다.
  */
 
+import { fmtEokMan } from '@/lib/launch-format';
 import { PROGRESS_FIRST_FILLED_TEXT, type ProgressView } from '@/lib/queue-progress';
 import { cn } from '@/lib/utils';
 
@@ -49,6 +50,11 @@ const NUMBER_FORMAT = new Intl.NumberFormat('ko-KR');
 export interface UnfilledProgressProps {
   /** `progressView(item)` 결과 — 이 컴포넌트는 그대로 그린다. */
   view: ProgressView;
+  /**
+   * 앞 대기 금액(원 · quick-261202) — 「{N}주 · {금액}」 으로 수량 뒤에 붙는다. 표기는 발사 대기열 열과 같은
+   * `fmtEokMan`(1억 이상 「x.xx억」 · 미만 「n만」). null · 생략이면 금액 조각이 없다(첫 체결 뒤 · 0주 · 시장가).
+   */
+  amount?: number | null;
   /** `row` = 데스크톱 보조행 한 줄 · `compact` = 모바일 카드 r3. */
   variant: 'row' | 'compact';
   /** 취소 보관 행 — 숫자 `--muted-fg` · 채움 `--faint`. */
@@ -60,6 +66,7 @@ export interface UnfilledProgressProps {
 
 export function UnfilledProgress({
   view,
+  amount = null,
   variant,
   muted = false,
   selected = false,
@@ -128,6 +135,14 @@ export function UnfilledProgress({
           <>
             <b className={cn('mono font-semibold', strong)}>{remaining}</b>
             {QTY_TAIL}
+            {amount !== null && (
+              <>
+                {' · '}
+                <b data-slot="unfilled-progress-krw" className={cn('mono font-semibold', strong)}>
+                  {fmtEokMan(amount)}
+                </b>
+              </>
+            )}
           </>
         )}
       </span>
