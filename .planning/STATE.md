@@ -5,10 +5,10 @@ milestone_name: 운영 유지보수
 current_phase: 44
 status: completed
 stopped_at: Phase 44 complete — all phases complete
-last_updated: "2026-11-30T00:43:29.467Z"
+last_updated: "2026-12-02T02:08:04.799Z"
 last_activity: 2026-11-25
 last_activity_desc: Phase 44 complete
-state_head: 7f1fb5a7a8b0c4dea8f8cfab445a1f7a445f0f66
+state_head: 52472adb27e2928a997da5ff9e5bcc97b8c6291a
 progress:
   total_phases: 15
   completed_phases: 15
@@ -214,6 +214,7 @@ v1.0 quick 130건: `.planning/milestones/v1.0-quick/README.md`. 이전 이력: [
 | 109 | 러쉬 주문 경계 지도 — 「고치기」 하나로 발사 시각 · 탐침 한 칸에서 함께 고치기(목업 B · 전체 이동 하나가 켠 구역을 같이 옮김 · 저장 하나 = 바뀐 구역만 차례로) (fast) | 2026-12-01 | fbffdf1e | quick/261201-launch-unified-edit |
 | 110 | 러쉬 주문 경계 지도 — 발사 시각 칸 · 탐침 칩의 − 표시를 공용 입력 하나로 통일(− 가 숫자 바로 앞) (fast) | 2026-12-01 | e30f652a | — |
 | 111 | My page 미체결 금액 열(잔량 × 주문가) · 대기열 진행률 줄에 앞 대기 금액(「N주 · x.xx억」) (fast) | 2026-12-02 | 440eb393 | — |
+| 113 | My page 미체결 · 잔고 종목 → 트레이딩 카드를 /me 에서 고른 계좌로(?code=&account= · 작업대는 계좌 전환 뒤 카드 보장) (fast) | 2026-12-02 | 52472adb | — |
 
 ## Session Continuity
 
