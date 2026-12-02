@@ -1,0 +1,166 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>035 · VI 시총 하한 자리 — A / B / C</title>
+<style>
+:root{
+  --bg:#fff; --fg:#1d1d1f; --muted:#f4f4f5; --muted-fg:#71717a; --border:#e4e4e7;
+  --border-subtle:rgba(0,0,0,.06); --input:#e4e4e7; --primary:#3b82f6; --up:#e5484d;
+  --card:#fff; --r:6px; --r-lg:12px;
+  --font:'Pretendard Variable',Pretendard,-apple-system,system-ui,sans-serif;
+  --mono:'Geist Mono',ui-monospace,SFMono-Regular,Menlo,monospace;
+}
+*{box-sizing:border-box}
+body{margin:0;background:#fafafa;color:var(--fg);font:14px/1.5 var(--font);padding:24px}
+h1{font-size:20px;margin:0 0 4px}
+h2{font-size:17px;margin:40px 0 4px}
+.lead{color:var(--muted-fg);font-size:13px;margin:0 0 16px;max-width:900px}
+.rec{display:inline-block;font-size:11px;font-weight:700;color:#fff;background:var(--primary);border-radius:4px;padding:1px 6px;margin-left:6px;vertical-align:2px}
+.frames{display:flex;gap:24px;flex-wrap:wrap;align-items:flex-start}
+.frame{background:var(--card);border:1px solid var(--border);border-radius:var(--r-lg);padding:12px}
+.cap{font-size:11px;color:var(--muted-fg);margin:0 0 8px}
+.phone{width:360px}
+.wide{width:830px}
+.visets{display:flex;flex-direction:column;gap:10px}
+.wide .visets{flex-direction:row}
+.wide .blk{flex:1 1 0;min-width:0}
+.wide .blk+.blk{border-left:1px solid var(--border-subtle);padding-left:16px}
+.blk{display:flex;flex-direction:column;gap:4px;min-width:0}
+.row{display:flex;flex-wrap:wrap;align-items:center;gap:8px;min-width:0}
+.tag{font:600 11px var(--mono);border:1px solid var(--border);border-radius:4px;padding:1px 5px;color:var(--muted-fg)}
+.sw{width:32px;height:18px;border-radius:9px;background:var(--up);position:relative;flex:none}
+.sw::after{content:'';position:absolute;top:2px;right:2px;width:14px;height:14px;border-radius:50%;background:#fff}
+.sw.off{background:#d4d4d8}.sw.off::after{right:auto;left:2px}
+.fld{display:inline-flex;align-items:center;gap:6px;min-width:0}
+.fld label{font-size:11px;color:var(--muted-fg);white-space:nowrap}
+.box{display:flex;align-items:center;gap:4px;height:28px;border:1px solid var(--input);background:var(--muted);border-radius:var(--r);padding:0 6px;width:64px;flex:none}
+.box.w{width:92px}.box.s{width:56px}
+.box b{font:400 12px var(--mono);flex:1;text-align:right}
+.box i{font-style:normal;font-size:11px;color:var(--muted-fg)}
+.sub{display:flex;align-items:center;gap:6px;font-size:11px;color:var(--muted-fg);padding-left:4px;flex-wrap:wrap}
+.sub .box{height:24px}
+.chip{font:500 11px var(--font);border:1px dashed var(--border);border-radius:999px;padding:2px 8px;color:var(--fg);background:#fff;white-space:nowrap;cursor:pointer}
+.pop{margin-top:4px;border:1px solid var(--border);border-radius:8px;padding:8px;background:#fff;box-shadow:0 4px 16px rgba(0,0,0,.08);display:flex;gap:8px;align-items:center;font-size:11px;color:var(--muted-fg);width:max-content}
+.note{font-size:12px;color:var(--muted-fg);margin:8px 0 0;max-width:830px}
+.warn{color:#b45309}
+/* 확인 다이얼로그 · My page 요약 */
+.dlg{width:340px;border:1px solid var(--border);border-radius:var(--r-lg);background:#fff;padding:16px}
+.dlg h3{margin:0 0 10px;font-size:16px}
+.sr{display:flex;justify-content:space-between;font-size:13px;padding:3px 0}
+.sr span:first-child{color:var(--muted-fg)}
+.sr span:last-child{font-family:var(--mono)}
+.sr.new span{font-weight:600;color:var(--primary)}
+.status{width:360px;border:1px solid var(--border);border-radius:var(--r-lg);background:#fff;padding:10px 12px;display:flex;gap:8px;align-items:center}
+.status .t{font-size:13px;font-weight:600}
+.status .s{font:11px var(--mono);color:var(--muted-fg)}
+.status .s b{font-weight:600;color:var(--primary)}
+</style>
+</head>
+<body>
+<h1>035 · VI 자동주문 「시총 하한」 넣을 자리</h1>
+<p class="lead">gh-trade 가 VI 슬롯(계좌 × 거래소)마다 <b>시총 하한(억 원 · 기본 200 · 0 = 끔)</b> 을 받게 됐습니다. 시총이 그보다 작은 종목은 그 슬롯이 사지 않습니다. 서버는 시총을 알면 1건 금액도 시총의 0.95% 로 자릅니다. 작업대 VI 설정 줄 안에서 어디에 둘지 A / B / C 로 비교합니다. 왼쪽은 폰(360), 오른쪽은 본문 830 (KRX · NXT 가 나란히 서는 가장 좁은 폭) 입니다.</p>
+
+<!-- ───────────── A ───────────── -->
+<h2>A · 같은 줄 세 번째 칸</h2>
+<p class="lead">상승률 · 금액 옆에 「시총」 칸을 하나 더 둡니다. 한눈에 셋이 보이지만, 830 ~ 약 1,000 폭의 두 열 배치에서는 칸이 다음 줄로 밀립니다.</p>
+<div class="frames">
+  <div class="frame phone"><p class="cap">폰 360</p>
+    <div class="visets">
+      <div class="blk"><div class="row"><span class="tag">KRX</span><span class="sw"></span>
+        <span class="fld"><label>상승률</label><span class="box"><b>22</b><i>%</i></span></span>
+        <span class="fld"><label>금액</label><span class="box w"><b>1,000</b><i>만원</i></span></span>
+        <span class="fld"><label>시총</label><span class="box s"><b>200</b><i>억↑</i></span></span></div></div>
+      <div class="blk"><div class="row"><span class="tag">NXT</span><span class="sw off"></span>
+        <span class="fld"><label>상승률</label><span class="box"><b>22</b><i>%</i></span></span>
+        <span class="fld"><label>금액</label><span class="box w"><b>1,000</b><i>만원</i></span></span>
+        <span class="fld"><label>시총</label><span class="box s"><b>200</b><i>억↑</i></span></span></div></div>
+    </div>
+  </div>
+  <div class="frame wide"><p class="cap">본문 830 · 두 열</p>
+    <div class="visets">
+      <div class="blk"><div class="row"><span class="tag">KRX</span><span class="sw"></span>
+        <span class="fld"><label>상승률</label><span class="box"><b>22</b><i>%</i></span></span>
+        <span class="fld"><label>금액</label><span class="box w"><b>1,000</b><i>만원</i></span></span>
+        <span class="fld"><label>시총</label><span class="box s"><b>200</b><i>억↑</i></span></span></div></div>
+      <div class="blk"><div class="row"><span class="tag">NXT</span><span class="sw off"></span>
+        <span class="fld"><label>상승률</label><span class="box"><b>22</b><i>%</i></span></span>
+        <span class="fld"><label>금액</label><span class="box w"><b>1,000</b><i>만원</i></span></span>
+        <span class="fld"><label>시총</label><span class="box s"><b>200</b><i>억↑</i></span></span></div></div>
+    </div>
+  </div>
+</div>
+
+<!-- ───────────── B ───────────── -->
+<h2>B · 줄 바로 아래 보조 줄 <span class="rec">권장</span></h2>
+<p class="lead">원래 한 줄(스위치 · 상승률 · 금액)은 그대로 두고, 바로 아래에 작은 줄로 「시총 [200]억 이상만 · 0이면 끔」 을 둡니다. 어느 폭에서도 원래 줄이 밀리지 않습니다. 자주 바꾸지 않는 값이라 한 단계 낮은 자리에 둡니다. 저장은 지금처럼 줄 끝 「수정」 한 번으로 같이 나갑니다.</p>
+<div class="frames">
+  <div class="frame phone"><p class="cap">폰 360</p>
+    <div class="visets">
+      <div class="blk"><div class="row"><span class="tag">KRX</span><span class="sw"></span>
+        <span class="fld"><label>상승률</label><span class="box"><b>22</b><i>%</i></span></span>
+        <span class="fld"><label>금액</label><span class="box w"><b>1,000</b><i>만원</i></span></span></div>
+        <div class="sub">시총<span class="box s"><b>200</b><i>억</i></span>이상만 · 0이면 끔</div></div>
+      <div class="blk"><div class="row"><span class="tag">NXT</span><span class="sw off"></span>
+        <span class="fld"><label>상승률</label><span class="box"><b>22</b><i>%</i></span></span>
+        <span class="fld"><label>금액</label><span class="box w"><b>1,000</b><i>만원</i></span></span></div>
+        <div class="sub">시총<span class="box s"><b>0</b><i>억</i></span>이상만 · 0이면 끔 <span class="warn">· 꺼짐</span></div></div>
+    </div>
+  </div>
+  <div class="frame wide"><p class="cap">본문 830 · 두 열</p>
+    <div class="visets">
+      <div class="blk"><div class="row"><span class="tag">KRX</span><span class="sw"></span>
+        <span class="fld"><label>상승률</label><span class="box"><b>22</b><i>%</i></span></span>
+        <span class="fld"><label>금액</label><span class="box w"><b>1,000</b><i>만원</i></span></span></div>
+        <div class="sub">시총<span class="box s"><b>200</b><i>억</i></span>이상만 · 0이면 끔</div></div>
+      <div class="blk"><div class="row"><span class="tag">NXT</span><span class="sw off"></span>
+        <span class="fld"><label>상승률</label><span class="box"><b>22</b><i>%</i></span></span>
+        <span class="fld"><label>금액</label><span class="box w"><b>1,000</b><i>만원</i></span></span></div>
+        <div class="sub">시총<span class="box s"><b>200</b><i>억</i></span>이상만 · 0이면 끔</div></div>
+    </div>
+  </div>
+</div>
+
+<!-- ───────────── C ───────────── -->
+<h2>C · 줄 끝 작은 알약 → 눌러서 고치기</h2>
+<p class="lead">줄에는 「시총 200억↑」 알약만 보이고, 누르면 작은 입력 칸이 뜹니다. 가장 조용하지만, 값이 바뀌었는지(더티)와 「수정」 버튼의 관계가 한 번 더 숨습니다.</p>
+<div class="frames">
+  <div class="frame phone"><p class="cap">폰 360 · 알약 누른 상태</p>
+    <div class="visets">
+      <div class="blk"><div class="row"><span class="tag">KRX</span><span class="sw"></span>
+        <span class="fld"><label>상승률</label><span class="box"><b>22</b><i>%</i></span></span>
+        <span class="fld"><label>금액</label><span class="box w"><b>1,000</b><i>만원</i></span></span>
+        <span class="chip">시총 200억↑</span></div>
+        <div class="pop">시총 하한<span class="box s"><b>200</b><i>억</i></span>0이면 끔</div></div>
+    </div>
+  </div>
+  <div class="frame wide"><p class="cap">본문 830 · 두 열</p>
+    <div class="visets">
+      <div class="blk"><div class="row"><span class="tag">KRX</span><span class="sw"></span>
+        <span class="fld"><label>상승률</label><span class="box"><b>22</b><i>%</i></span></span>
+        <span class="fld"><label>금액</label><span class="box w"><b>1,000</b><i>만원</i></span></span>
+        <span class="chip">시총 200억↑</span></div></div>
+      <div class="blk"><div class="row"><span class="tag">NXT</span><span class="sw off"></span>
+        <span class="fld"><label>상승률</label><span class="box"><b>22</b><i>%</i></span></span>
+        <span class="fld"><label>금액</label><span class="box w"><b>1,000</b><i>만원</i></span></span>
+        <span class="chip">시총 끔</span></div></div>
+    </div>
+  </div>
+</div>
+
+<!-- ───────────── 공통 ───────────── -->
+<h2>공통 (A · B · C 모두) — 시작 확인 창 · My page 현황 요약</h2>
+<p class="lead">VI 시작 확인 창 요약에 「시총 하한」 한 줄을 더하고, My page 현황 탭의 VI 요약 끝에 「시총 200억↑」 을 붙입니다(0이면 「시총 무관」).</p>
+<div class="frames">
+  <div class="dlg"><h3>KRX VI 자동주문 시작</h3>
+    <div class="sr"><span>계좌</span><span>1234567801 · 위탁종합</span></div>
+    <div class="sr"><span>1건당 금액</span><span>1,000만원</span></div>
+    <div class="sr"><span>상승률 조건</span><span>22% 이상</span></div>
+    <div class="sr new"><span>시총 하한</span><span>200억 이상</span></div>
+  </div>
+  <div class="status"><span class="t">VI</span><span class="s">KRX 1,000만원 · 22.0% 이상 · <b>시총 200억↑</b></span></div>
+</div>
+<p class="note">※ gh-trade 서버는 아직 배포 전입니다. 그 전까지 서버 응답에 이 값이 없어 화면은 기본 200 으로 보이고, 실제 거르기는 서버 배포 뒤부터 적용됩니다.</p>
+</body>
+</html>

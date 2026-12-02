@@ -1,11 +1,11 @@
 ---
-status: open
+status: done
 from: gh-trade
 from_commit: 253f24a5
 from_branch: master
 date: 2026-12-02
 fbs_sync_marker: 63e7632a
-done_commit:
+done_commit: ee7d2663   # relay 계약 · 생성물(dcf612e0 동기화) — 웹 2b5c00ab · quick-261202-r2d
 ---
 <!-- radar-handoff.sh 가 이 파일을 복사해 이중 중괄호 토큰을 치환한다. 처리한 gh-radar 세션은 status 를 done 으로 바꾸고 done_commit 을 채워 커밋한다(경로 지정 add). -->
 
