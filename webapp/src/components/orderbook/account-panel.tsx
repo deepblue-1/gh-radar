@@ -186,6 +186,7 @@ import {
   type ProgressView,
 } from '@/lib/queue-progress';
 import { useRelayContext } from '@/lib/relay-provider';
+import { quoteBasePrice } from '@/lib/use-available-krw';
 import type { RelayStatus } from '@/lib/use-relay-socket';
 import { cn } from '@/lib/utils';
 
@@ -1794,9 +1795,12 @@ function BudgetSummaryLine({
   priceOf?: (isin: string) => number | undefined;
   className?: string;
 }) {
+  // D-12 기준가 폴백 — 시세 맵의 `base`(KRX → NXT). 작업대는 카드 구독, /me 는 잔고 탭 price 구독이 그 ISIN 을 채운다.
+  const { quotes } = useRelayContext();
+  const basePriceOf = useCallback((isin: string) => quoteBasePrice(quotes, isin), [quotes]);
   const available = useMemo(
-    () => (account == null ? null : availableKrwOf(account, priceOf)),
-    [account, priceOf],
+    () => (account == null ? null : availableKrwOf(account, priceOf, basePriceOf)),
+    [account, priceOf, basePriceOf],
   );
   if (account == null) return null;
   const over = available !== null && available < 0;

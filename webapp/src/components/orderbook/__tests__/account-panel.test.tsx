@@ -1860,4 +1860,30 @@ describe('Phase 36 계좌 패널 요약 줄 (D-08 · D-09 · D-11)', () => {
     renderAccountOnly({ account });
     expect(within(summary()!).getByText('100만')).toBeInTheDocument();
   });
+
+  it('장전 G2 price 0 매수 미체결 → 시세 맵 기준가로 계산(D-12)', () => {
+    const g2Buy: RelayUnfilled = {
+      orderNo: '0000200002',
+      orgOrderNo: '',
+      isin: OTHER_ISIN,
+      side: 'B',
+      price: 0,
+      orderQty: 10,
+      filledQty: 0,
+      unfilledQty: 10,
+      orderTime: '082500',
+      queuedStatus: '',
+      pendingStatus: '',
+      board: 'G2',
+      pendingCancelSent: false,
+      exchange: 'KRX',
+    };
+    mockRelayExtra = {
+      quotes: new Map([[relayQuoteKey(OTHER_ISIN, 'KRX'), { t: 'q', i: OTHER_ISIN, x: 'KRX', snap: true, p: 0, base: 40_000 }]]),
+    };
+    const account = accountState({ hold: [], unf: [g2Buy], budgetKrw: 1_000_000 });
+    // 현재가 50,000 이 있어도 G2 는 기준가 40,000 우선 — 1,000,000 − 400,000 = 600,000 → 「60만」
+    renderAccountOnly({ account, priceOf: () => 50_000 });
+    expect(within(summary()!).getByText('60만')).toBeInTheDocument();
+  });
 });

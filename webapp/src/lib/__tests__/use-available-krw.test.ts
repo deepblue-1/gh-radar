@@ -24,13 +24,13 @@ vi.mock('@/lib/relay-provider', async (importOriginal) => {
   };
 });
 
-import { holdingQuotePrice, useAvailableKrw } from '../use-available-krw';
+import { holdingQuotePrice, quoteBasePrice, useAvailableKrw } from '../use-available-krw';
 
 const X = 'KR7005930003';
 const ACC = '12345678-01';
 
-const q = (isin: string, x: 'KRX' | 'NXT', p: number) =>
-  [`${isin}|${x}`, { t: 'q', i: isin, x, snap: true, p, o: p, h: p, l: p }] as const;
+const q = (isin: string, x: 'KRX' | 'NXT', p: number, base = 0) =>
+  [`${isin}|${x}`, { t: 'q', i: isin, x, snap: true, p, o: p, h: p, l: p, base }] as const;
 const quotes = (...entries: ReturnType<typeof q>[]) =>
   new Map(entries) as unknown as ReadonlyMap<string, RelayQuote>;
 
@@ -77,6 +77,42 @@ describe('holdingQuotePrice — KRX → NXT 한 벌 (D-11 · GC-IN-04)', () => {
   });
 });
 
+describe('quoteBasePrice — 기준가 KRX → NXT (D-12)', () => {
+  it('KRX 기준가 우선 · 0 이면 NXT · 둘 다 없으면 undefined', () => {
+    expect(quoteBasePrice(quotes(q(X, 'KRX', 0, 60_000), q(X, 'NXT', 0, 61_000)), X)).toBe(60_000);
+    expect(quoteBasePrice(quotes(q(X, 'KRX', 0, 0), q(X, 'NXT', 0, 61_000)), X)).toBe(61_000);
+    expect(quoteBasePrice(quotes(), X)).toBeUndefined();
+  });
+});
+
+describe('useAvailableKrw — price 0 매수 미체결 기준가 폴백 (D-12 · gh-trade 261203)', () => {
+  it('장전(현재가 0) G2 매수는 기준가로 센다', () => {
+    relayMock.accountStates = new Map([
+      [ACC, acct({ budgetKrw: 20_000_000, unf: [unf({ price: 0, unfilledQty: 10, board: 'G2' })] })],
+    ]);
+    relayMock.quotes = new Map(quotes(q(X, 'KRX', 0, 60_000)));
+    expect(renderHook(() => useAvailableKrw(ACC)).result.current).toBe(20_000_000 - 10 * 60_000);
+  });
+
+  it('G2 는 NXT 프리마켓 현재가가 있어도 기준가 우선', () => {
+    relayMock.accountStates = new Map([
+      [ACC, acct({ budgetKrw: 20_000_000, unf: [unf({ price: 0, unfilledQty: 10, board: 'G2' })] })],
+    ]);
+    relayMock.quotes = new Map(quotes(q(X, 'KRX', 0, 60_000), q(X, 'NXT', 65_000, 60_000)));
+    expect(renderHook(() => useAvailableKrw(ACC)).result.current).toBe(20_000_000 - 10 * 60_000);
+  });
+
+  it('board 없음은 현재가 우선 · 현재가가 없으면 기준가', () => {
+    relayMock.accountStates = new Map([
+      [ACC, acct({ budgetKrw: 20_000_000, unf: [unf({ price: 0, unfilledQty: 10 })] })],
+    ]);
+    relayMock.quotes = new Map(quotes(q(X, 'KRX', 0, 60_000), q(X, 'NXT', 65_000, 60_000)));
+    expect(renderHook(() => useAvailableKrw(ACC)).result.current).toBe(20_000_000 - 10 * 65_000);
+    relayMock.quotes = new Map(quotes(q(X, 'KRX', 0, 60_000)));
+    expect(renderHook(() => useAvailableKrw(ACC)).result.current).toBe(20_000_000 - 10 * 60_000);
+  });
+});
+
 describe('useAvailableKrw — relay 계좌 상태 + 시세 → availableKrwOf (D-11)', () => {
   it('시장가(price 0) 매수 미체결은 현재가(KRX → NXT)로 센다', () => {
     relayMock.accountStates = new Map([
@@ -87,7 +123,7 @@ describe('useAvailableKrw — relay 계좌 상태 + 시세 → availableKrwOf (D
     expect(result.current).toBe(20_000_000 - 10 * 70_000);
   });
 
-  it('현재가가 없으면 시장가 매수 미체결은 0 으로 센다(상한가 금지)', () => {
+  it('현재가 · 기준가가 모두 없으면 시장가 매수 미체결은 0 으로 센다(상한가 금지)', () => {
     relayMock.accountStates = new Map([
       [ACC, acct({ budgetKrw: 20_000_000, unf: [unf({ price: 0, unfilledQty: 10 })] })],
     ]);

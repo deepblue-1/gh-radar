@@ -5,10 +5,10 @@ milestone_name: 운영 유지보수
 current_phase: 44
 status: completed
 stopped_at: Phase 44 complete — all phases complete
-last_updated: "2026-12-02T11:26:16.543Z"
+last_updated: "2026-12-03T00:07:43.397Z"
 last_activity: 2026-12-02
 last_activity_desc: Phase 44 complete
-state_head: 627117d7878888c711da8cb9f1b8b96d1471d3f0
+state_head: 12f3f21f49f061d387d6ef04ba210152bba85082
 progress:
   total_phases: 15
   completed_phases: 15
@@ -217,6 +217,7 @@ v1.0 quick 130건: `.planning/milestones/v1.0-quick/README.md`. 이전 이력: [
 | 113 | My page 미체결 · 잔고 종목 → 트레이딩 카드를 /me 에서 고른 계좌로(?code=&account= · 작업대는 계좌 전환 뒤 카드 보장) (fast) | 2026-12-02 | 52472adb | — |
 | 261202-r2d | VI 시총 하한(min_mcap_eok) 표시·설정 — 스케치 035 B · 인박스 261202-vi-min-mcap-eok | 2026-12-02 | 2b5c00ab | [261202-r2d-vi-min-mcap-eok](./quick/261202-r2d-vi-min-mcap-eok/) |
 | 261202-sa7 | 인박스 261202-limitchaser-alert-96 처리 — relay 96 범위 밖 debug 드롭 · 사이드바 e2e 「정산」 기대값 | 2026-12-02 | 627117d7 | [261202-sa7-limitchaser-alert-96](./quick/261202-sa7-limitchaser-alert-96/) |
+| 116 | 주문가능 D-12 기준가 폴백 — 가격 0 매수 미체결: G2 기준가 → 현재가, 그 밖 현재가 → 기준가 (gh-trade 261203 확정 · gsd-fast) | 2026-12-03 | 12f3f21f | — |
 
 ## Session Continuity
 

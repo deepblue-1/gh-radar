@@ -8,7 +8,8 @@
  *
  * - 잔고는 **매입가(평단 × 수량)** 기준이다(현재가 아님).
  * - 매도 미체결은 빼지 않는다. 매수 미체결은 KRX · NXT · 예약 요약 · 접수대기 전부 포함 — `pending_cancel_sent` 만 제외.
- * - 매수 미체결 price 0(시장가 등)이면 그 종목 현재가, 현재가가 없으면 0(상한가를 쓰지 않는다).
+ * - 매수 미체결 price 0(시장가 · 장전시간외 등)이면 D-12(gh-trade 261203 확정): board "G2"(장전시간외 · G2Q 예약 ·
+ *   접수대기 포함 — 체결가가 전일종가)는 기준가 → 현재가 → 0, 그 밖(G3 포함)은 현재가 → 기준가 → 0. 상한가는 쓰지 않는다.
  * - budget_krw 0 · 없음 = 미설정(`null` → 화면 「—」 · 경고 없음). 초과해도 막지 않는다(경고만).
  *
  * 소비자: webapp 계좌 패널 요약 줄(36-01) · 수동주문 · 상따 경고(36-06).
@@ -36,11 +37,14 @@ export const BUDGET_KRW_MAX = 9_999_999_999_999;
  *
  * 결과는 **음수를 허용**한다(초과 = 화면 「0만」 `--destructive`) — 내림 · 0 바닥은 표시 단계(`formatManwonFloor`)에서만 한다.
  *
- * @param priceOf 시장가(price 0) 매수 미체결의 현재가 조회. 없거나 `undefined` 를 돌려주면 0 으로 센다.
+ * @param priceOf price 0 매수 미체결의 현재가 조회. 없거나 유한 양수가 아니면 「모름」.
+ * @param basePriceOf price 0 매수 미체결의 기준가(`QuoteState.base_price`) 조회. 없거나 유한 양수가 아니면 「모름」.
+ *   둘 다 모르면 그 행은 0 으로 센다.
  */
 export function availableKrwOf(
   account: Pick<RelayAccountState, "hold" | "unf"> & { budgetKrw?: number },
   priceOf?: (isin: string) => number | undefined,
+  basePriceOf?: (isin: string) => number | undefined,
 ): number | null {
   const budget = account.budgetKrw ?? 0;
   if (!(budget > 0)) return null;
@@ -49,10 +53,20 @@ export function availableKrwOf(
   for (const h of account.hold) used += h.avgPrice * h.qty;
   for (const u of account.unf) {
     if (u.side !== "B" || u.pendingCancelSent) continue;
-    const px = u.price > 0 ? u.price : (priceOf?.(u.isin) ?? 0);
+    let px = u.price;
+    if (!(px > 0)) {
+      const last = positiveOrZero(priceOf?.(u.isin));
+      const base = positiveOrZero(basePriceOf?.(u.isin));
+      px = u.board === "G2" ? base || last : last || base;
+    }
     used += u.unfilledQty * px;
   }
   return budget - used;
+}
+
+/** 유한 양수면 그 값, 아니면 0(「모름」). */
+function positiveOrZero(v: number | undefined): number {
+  return v !== undefined && Number.isFinite(v) && v > 0 ? v : 0;
 }
 
 /**

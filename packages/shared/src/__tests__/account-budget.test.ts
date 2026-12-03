@@ -10,6 +10,8 @@
  * | 매도 미체결 | side S | 빼지 않음 |
  * | 취소 송신 | pendingCancelSent | 빼지 않음 |
  * | 시장가 | price 0 + priceOf 7,000 | 7,000 으로 계산 · priceOf 없으면 0 |
+ * | D-12 기준가 | price 0 · board "" · G3 | 현재가 → 기준가 → 0 |
+ * | D-12 G2 | price 0 · board "G2" | 기준가 → 현재가 → 0 |
  * | 평단 소수 | 10,000.5 | 그대로 곱함 |
  * | 초과 | used > budget | 음수 그대로 |
  */
@@ -90,6 +92,43 @@ describe("availableKrwOf", () => {
     expect(
       availableKrwOf({ hold: [], unf: [unf({ price: 0 })], budgetKrw: 1_000_000 }, () => undefined),
     ).toBe(1_000_000);
+  });
+
+  describe("D-12 price 0 매수 미체결 — 기준가 폴백(gh-trade 261203)", () => {
+    const acct = (over: Partial<RelayUnfilled>) => ({
+      hold: [],
+      unf: [unf({ isin: ISIN_B, price: 0, ...over })],
+      budgetKrw: 1_000_000,
+    });
+    const last = (v: number | undefined) => (isin: string) => (isin === ISIN_B ? v : undefined);
+    const base = last;
+
+    it("board 없음 · G3: 현재가가 있으면 현재가", () => {
+      expect(availableKrwOf(acct({}), last(7_000), base(6_000))).toBe(930_000);
+      expect(availableKrwOf(acct({ board: "G3" }), last(7_000), base(6_000))).toBe(930_000);
+    });
+
+    it("board 없음 · G3: 현재가가 없거나 0 이면 기준가", () => {
+      expect(availableKrwOf(acct({}), last(undefined), base(6_000))).toBe(940_000);
+      expect(availableKrwOf(acct({ board: "G3" }), last(0), base(6_000))).toBe(940_000);
+    });
+
+    it("G2: 기준가가 있으면 현재가(NXT 프리마켓 등)보다 기준가", () => {
+      expect(availableKrwOf(acct({ board: "G2" }), last(7_000), base(6_000))).toBe(940_000);
+    });
+
+    it("G2: 기준가가 없으면 현재가", () => {
+      expect(availableKrwOf(acct({ board: "G2" }), last(7_000), base(undefined))).toBe(930_000);
+    });
+
+    it("둘 다 없거나 유한 양수가 아니면 0 으로 센다", () => {
+      expect(availableKrwOf(acct({ board: "G2" }), last(undefined), base(0))).toBe(1_000_000);
+      expect(availableKrwOf(acct({}), last(Number.NaN), base(-1))).toBe(1_000_000);
+    });
+
+    it("price > 0 이면 board 와 무관하게 주문가", () => {
+      expect(availableKrwOf(acct({ board: "G2", price: 5_000 }), last(7_000), base(6_000))).toBe(950_000);
+    });
   });
 
   it("평단 소수(10,000.5)는 그대로 곱한다", () => {
