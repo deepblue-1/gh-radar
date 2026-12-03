@@ -22,9 +22,9 @@ affects: [45-12, 45-17, 45-18]
 actuals:
   tokens: 23000
   tasks: 2
-  commits: 4
+  commits: 6
 plan_head_before: 42442db9dda5bd9d480c85e14d1f60571047af66
-plan_head_after: 0fe59b1582965cf879ca1c3027e8dbc9017058b0
+plan_head_after: e29ce85abb54fae30302260587e0bcba5f1ece22
 
 tech-stack:
   added: []
@@ -72,6 +72,9 @@ coverage:
     verification:
       - kind: integration
         ref: "server/tests/routes/admin-settlement-ledger.test.ts#(45-09) 다시 반영 — 게이트 거절 항목 · 부분 반영 항목 · syncBusy · syncNotReady"
+        status: pass
+      - kind: integration
+        ref: "server/tests/routes/admin-settlement-ledger.test.ts#(45-09) 다시 반영 — partial 받은 서버 고르기 · 일부만 더 받음"
         status: pass
   - id: D3
     description: "고치기 · 지우기 · 정산 취소의 partial 판정에 이번 읽기 출처 서버(ok 면 들어감 · missed 면 안 들어감)"
@@ -151,8 +154,9 @@ status: complete
    - RED `031a2c9e` (test) · GREEN `b5033436` (feat)
 2. **Task 2: 거래 지우기 · 정산 취소 되돌림 게이트 사전 확인(D-08)**
    - RED `3a726da7` (test) · GREEN `0fe59b15` (feat)
+3. **보강 시험** `e29ce85a` (test) — `retryPartial` 의 두 분기를 잠근다. 출처가 missed 에 있으면 ok 서버 값을 보낸다. missed 두 대 중 하나만 받으면 partial 로 남기고 ok 를 늘린다. 둘 다 구현이 이미 하던 동작이라 처음부터 통과했다(RED 아님 · 회귀 잠금).
 
-REFACTOR 커밋은 없다(바꿀 것이 없었다).
+REFACTOR 커밋은 없다(바꿀 것이 없었다). Plan metadata: `cd0ff32e`(첫 요약) · 이 요약 갱신 커밋.
 
 ## TDD Gate Compliance
 
@@ -167,7 +171,7 @@ REFACTOR 커밋은 없다(바꿀 것이 없었다).
 
 ## 검증 결과
 
-- `SETTLE-REFLECT-SYNC-OK` · `SETTLE-REVERT-GATE-OK` — `pnpm --filter @gh-radar/shared build && … vitest run admin-settlement-ledger · admin-settlement-settle · admin-settlement --maxWorkers=2 && … typecheck` → 151 passed · tsc 0
+- `SETTLE-REFLECT-SYNC-OK` · `SETTLE-REVERT-GATE-OK` — `pnpm --filter @gh-radar/shared build && … vitest run admin-settlement-ledger · admin-settlement-settle · admin-settlement --maxWorkers=2 && … typecheck` → 151 passed · tsc 0(보강 시험 뒤 153 passed)
 - acceptance grep(전부 기준 이상):
   - settlement-budget.ts: `"sync_busy"` 2 · `"partial"` 2 · `retryPartial` 1 · 체결 중 문장 1 · 체결 기록 문장 1 · `"sync_not_ready"` 2 · `setAccountBudgetByAccount` 2 · `syncNotReady` 6
   - route `syncNotReady` 3 · ledger 시험 `syncNotReady` 10 · `nowSourcesOfReads` 합 7
@@ -199,6 +203,7 @@ REFACTOR 커밋은 없다(바꿀 것이 없었다).
 - **D-07 ③:** 「보냈는데 결과 기록만 실패」 한 항목(목표값 있는 failed · timeout)은 Phase 44 규칙 그대로다. 지금 값 = 목표값이면 정리하고, 그 사이 체결로 값이 달라졌으면 한 번 더 더해질 수 있음을 받아들인다.
 - **D-06:** 동기화가 켜지지 않은 계좌는 relay 가 게이트를 보지 않으므로 장중에도 반영된다. server 는 시각으로 막지 않는다(기존 D-13 시험 그대로 통과).
 - relay HTTP 경로(`PUT …/budget` · `POST …/budget-gate`)는 45-17 이 만든다. 여기 시험은 가짜 relay 응답으로만 확인했다.
+- **플랜 규칙의 결과 하나(검토 요청 · 코드는 플랜대로):** 출처 서버가 ok 에 있는 `partial` 줄을 메모만 고치면, 옛 증감을 「들어감」 으로 세어 차이 0 이 된다. 그래서 저장 pend 가 `{}` 가 되고(시험이 단언) KB117 에 아무것도 보내지 않는다. 결과적으로 「KB117 은 그 금액을 받지 못했다」 는 기록이 사라진다. 지우기 · 정산 취소도 같은 판정이라 되돌림이 KB120 기준으로만 계산된다. 서버 간 차이는 그 뒤 계좌 메뉴의 「서버마다 예수금이 다름」 · 기준점 맞추기로 드러난다. 고치기에서 partial 기록을 들고 갈지는 사람이 정할 일이라 바꾸지 않았다.
 
 ## 범위 밖 발견
 
@@ -210,5 +215,6 @@ REFACTOR 커밋은 없다(바꿀 것이 없었다).
 
 ## Self-Check: PASSED
 
-- 파일: settlement-budget.ts · admin-settlement.ts · 두 시험 파일 · red-evidence 4개 — 모두 있음
-- 커밋: 031a2c9e · b5033436 · 3a726da7 · 0fe59b15 — 모두 HEAD 의 조상
+- 파일(`[ -f ]`): settlement-budget.ts · admin-settlement.ts · 두 시험 파일 · red-evidence 4개 · 이 SUMMARY — 모두 FOUND
+- 커밋(`git merge-base --is-ancestor <hash> HEAD`): 031a2c9e · b5033436 · 3a726da7 · 0fe59b15 · cd0ff32e · e29ce85a — 모두 FOUND
+- 기준 42442db9 이후 삭제된 파일 0 · 이 갱신 커밋 전 미추적 파일 0(`git status --short` 에 이 SUMMARY 수정만)
