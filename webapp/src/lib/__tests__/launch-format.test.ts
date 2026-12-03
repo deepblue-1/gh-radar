@@ -240,19 +240,21 @@ describe('serverMarketLabelOf · resultToneOf · sideLabelOf · 쿼리', () => {
     expect([launchTabOf('orders'), launchTabOf('map'), launchTabOf('x'), launchTabOf(null)]).toEqual(['orders', 'map', null, null]);
     expect([launchFireParamOf('q16'), launchFireParamOf('n0930'), launchFireParamOf('N0930')]).toEqual(['q16', 'n0930', null]);
   });
-  it('gw 파라미터 — 발사 서버 정확 일치만(quick-261107-iep)', () => {
-    expect([launchGatewayParamOf('KB120'), launchGatewayParamOf('KYOBO119'), launchGatewayParamOf('KYOBO112')]).toEqual([
-      'KB120',
-      'KYOBO119',
-      'KYOBO112',
-    ]);
+  it('gw 파라미터 — 받은 레지스트리 목록 정확 일치만(quick-261203-che)', () => {
+    const servers = ['KB120', 'KB117', 'KYOBO119', 'KYOBO112'];
+    expect(
+      ['KB120', 'KB117', 'KYOBO119', 'KYOBO112'].map((g) => launchGatewayParamOf(g, servers)),
+    ).toEqual(['KB120', 'KB117', 'KYOBO119', 'KYOBO112']);
     expect([
-      launchGatewayParamOf('KB121'),
-      launchGatewayParamOf('kyobo119'),
-      launchGatewayParamOf(''),
-      launchGatewayParamOf(null),
-      launchGatewayParamOf(undefined),
-    ]).toEqual([null, null, null, null, null]);
+      launchGatewayParamOf('KB121', servers),
+      launchGatewayParamOf('kb117', servers),
+      launchGatewayParamOf('kyobo119', servers),
+      launchGatewayParamOf('', servers),
+      launchGatewayParamOf(null, servers),
+      launchGatewayParamOf(undefined, servers),
+    ]).toEqual([null, null, null, null, null, null]);
+    // 목록이 비면 어떤 값도 통과하지 않는다.
+    expect(launchGatewayParamOf('KB120', [])).toBeNull();
   });
 });
 

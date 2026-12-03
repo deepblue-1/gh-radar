@@ -20,7 +20,6 @@ import {
   type LaunchPanelStats,
   type LaunchPlanResponse,
   type LaunchRange,
-  type LaunchServer,
   type LaunchTailProbeFire,
 } from '@gh-radar/shared';
 
@@ -129,7 +128,7 @@ import { CombinedMark, LaunchTailProbeLine } from './launch-tail-probe-bar';
 
 export interface LaunchMapTabProps {
   /** 고른 발사 서버(`?gw`). */
-  gw: LaunchServer;
+  gw: string;
   fire: LaunchFire;
   range: LaunchRange;
   onFire: (f: LaunchFire) => void;
@@ -493,7 +492,7 @@ export interface LaunchPanelEditTarget {
 export interface LaunchMapViewProps {
   resp: LaunchMapResponse | null;
   /** 고른 발사 서버 — 요약 카드 · 패널이 이 서버의 2개. */
-  gw: LaunchServer;
+  gw: string;
   fire: LaunchFire;
   range: LaunchRange;
   onFire: (f: LaunchFire) => void;
@@ -549,7 +548,7 @@ interface MapPanel {
  * 응답 → 고른 서버의 2패널(LAUNCH_ORDER 순 — 코스닥 → 코스피). 조각은 (서버, 시장)과 발사 거래소로 거른다(응답이 이미 발사
  * 기준으로 걸러져 온다). 패널 계획(점선 · 줄 · 이력)은 `panelPlanOf` 한 벌.
  */
-function panelsOf(resp: LaunchMapResponse, gw: LaunchServer, fire: LaunchFire, plan: LaunchPlanState): MapPanel[] {
+function panelsOf(resp: LaunchMapResponse, gw: string, fire: LaunchFire, plan: LaunchPlanState): MapPanel[] {
   const exchange = LAUNCH_FIRES[fire].fire_exchange;
   return LAUNCH_ORDER.filter(([gateway]) => gateway === gw).map(([gateway, market]) => {
     const days = launchDaysOf(

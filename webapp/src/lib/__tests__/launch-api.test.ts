@@ -14,7 +14,7 @@ const authFetchMock = vi.fn();
 vi.mock('../auth-fetch', () => ({ authFetch: (...args: unknown[]) => authFetchMock(...args) }));
 
 import { ApiClientError } from '../api';
-import { fetchLaunchPlan, saveLaunchTailProbe } from '../launch-api';
+import { fetchLaunchPlan, fetchLaunchServers, saveLaunchTailProbe } from '../launch-api';
 
 const PATH = '/api/admin/launch/plan';
 const respOf = (rev: number): LaunchPlanResponse => ({
@@ -135,5 +135,26 @@ describe('saveLaunchTailProbe (quick-261125-lju)', () => {
     expect(init.method).toBe('PUT');
     expect(JSON.parse(init.body)).toEqual({ market: 'Q', offsets_us: [-30, -20] });
     expect(init.timeoutMs).toBeGreaterThan(15_000);
+  });
+});
+
+describe('fetchLaunchServers — 발사 서버 목록(quick-261203-che)', () => {
+  it('경로 /api/admin/launch/servers · 진행 중 요청 합치기(authFetch 1회)', async () => {
+    let resolve!: (v: { servers: string[] }) => void;
+    authFetchMock.mockReturnValueOnce(new Promise((res) => (resolve = res)));
+    const a = fetchLaunchServers();
+    const b = fetchLaunchServers();
+    expect(authFetchMock).toHaveBeenCalledTimes(1);
+    expect(authFetchMock).toHaveBeenCalledWith('/api/admin/launch/servers');
+    resolve({ servers: ['KB120', 'KB117'] });
+    await expect(a).resolves.toEqual({ servers: ['KB120', 'KB117'] });
+    await expect(b).resolves.toEqual({ servers: ['KB120', 'KB117'] });
+  });
+
+  it('실패한 요청은 합치기 자리에서 빠진다 — 「다시 시도」 는 새 요청(authFetch 2회)', async () => {
+    authFetchMock.mockRejectedValueOnce(new Error('boom')).mockResolvedValueOnce({ servers: ['KB120'] });
+    await expect(fetchLaunchServers()).rejects.toThrow('boom');
+    await expect(fetchLaunchServers()).resolves.toEqual({ servers: ['KB120'] });
+    expect(authFetchMock).toHaveBeenCalledTimes(2);
   });
 });

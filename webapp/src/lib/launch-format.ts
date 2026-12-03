@@ -15,7 +15,6 @@
 import {
   LAUNCH_FIRE_KEYS,
   LAUNCH_ORDER,
-  LAUNCH_SERVERS,
   brokerOfServerKey,
   isLaunchAccept,
   isLaunchFireBaseOf,
@@ -31,7 +30,6 @@ import {
   type LaunchOpenArbFill,
   type LaunchOpenArbPnlRow,
   type LaunchPieceRow,
-  type LaunchServer,
 } from '@gh-radar/shared';
 import { kstHm } from './teamflow-report';
 
@@ -351,11 +349,11 @@ export function launchFireParamOf(raw: string | null | undefined): LaunchFire | 
 }
 
 /**
- * `?gw=` 원문 → 발사 서버 키(shared `LAUNCH_SERVERS` 정확 일치 · 대소문자 구분). 그 밖(KB121 · 소문자 · 빈 값) null
- * (quick-261107-iep).
+ * `?gw=` 원문 → 발사 서버 키 — 받은 레지스트리 목록(GET /api/admin/launch/servers) 정확 일치(대소문자 구분).
+ * 그 밖(목록 밖 KB121 · 소문자 · 빈 값) null (quick-261107-iep · quick-261203-che).
  */
-export function launchGatewayParamOf(raw: string | null | undefined): LaunchServer | null {
-  return (LAUNCH_SERVERS as readonly string[]).includes(raw ?? '') ? (raw as LaunchServer) : null;
+export function launchGatewayParamOf(raw: string | null | undefined, servers: readonly string[]): string | null {
+  return raw != null && servers.includes(raw) ? raw : null;
 }
 
 // ─────────────────────────────────────────────────────────────────────────────

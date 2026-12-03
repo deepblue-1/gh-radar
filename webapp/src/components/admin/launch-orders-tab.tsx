@@ -9,7 +9,6 @@ import {
   type LaunchOpenArbPnlRow,
   type LaunchOrdersResponse,
   type LaunchPieceRow,
-  type LaunchServer,
   type LimitupDate,
 } from '@gh-radar/shared';
 
@@ -62,7 +61,7 @@ import { LimitupDateNav } from '../analytics/limitup-date-nav';
 
 export interface LaunchOrdersTabProps {
   /** 고른 발사 서버(`?gw`). */
-  gw: LaunchServer;
+  gw: string;
   d: LimitupDate | null;
   fire: LaunchFire;
   onGoDate: (d: LimitupDate) => void;
@@ -118,7 +117,7 @@ export function LaunchOrdersTab({ gw, d, fire, onGoDate, onFire, onLatest }: Lau
 export interface LaunchOrdersViewProps {
   resp: LaunchOrdersResponse | null;
   /** 고른 발사 서버 — 카드 2장 · 조각 묶음이 이 서버만. */
-  gw: LaunchServer;
+  gw: string;
   fire: LaunchFire;
   d: LimitupDate | null;
   onGoDate: (d: LimitupDate) => void;

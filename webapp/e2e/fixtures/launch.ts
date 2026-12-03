@@ -608,6 +608,11 @@ export function launchTailProbeSaveOk(
 }
 
 export interface MockLaunchApiOptions {
+  /**
+   * GET /servers — 발사 서버 목록(quick-261203-che · 서버 레지스트리 켜진 서버). 없으면 `{ servers: ['KB120', 'KYOBO119', 'KYOBO112'] }`
+   * (기존 시나리오 그대로) · status/body 꼴이면 그대로 돌려준다.
+   */
+  servers?: string[] | { status: number; body: unknown };
   /** true = 적재 이력 0(`LAUNCH_ORDERS_EMPTY`). */
   ordersEmpty?: boolean;
   orders?: (d: string | undefined) => LaunchOrdersResponse | { status: number; body: unknown };
@@ -663,7 +668,15 @@ export async function mockLaunchApi(page: Page, opts: MockLaunchApiOptions = {})
 
     let status = 200;
     let body: unknown;
-    if (rec.path === '/orders') {
+    if (rec.path === '/servers' && rec.method === 'GET') {
+      const out = opts.servers ?? ['KB120', 'KYOBO119', 'KYOBO112'];
+      if (isStatusBody(out)) {
+        status = out.status;
+        body = out.body;
+      } else {
+        body = { servers: out };
+      }
+    } else if (rec.path === '/orders') {
       const out = opts.ordersEmpty
         ? LAUNCH_ORDERS_EMPTY
         : (opts.orders?.(rec.query.d) ?? launchOrdersFixture(rec.query.d));

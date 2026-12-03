@@ -21,6 +21,7 @@ import type {
   LaunchPlanSaveBody,
   LaunchPlanSaveResponse,
   LaunchRange,
+  LaunchServersResponse,
   LaunchTailProbeFire,
   LaunchTailProbeSaveBody,
   LaunchTailProbeSaveResponse,
@@ -40,6 +41,11 @@ function joined<T>(path: string): Promise<T> {
   });
   inflight.set(path, p);
   return p;
+}
+
+/** 발사 서버 목록 — 서버 레지스트리 켜진 서버(서버 관리 화면 순 · quick-261203-che). 실패는 합치기에서 빠져 다시 시도 = 새 요청. */
+export function fetchLaunchServers(): Promise<LaunchServersResponse> {
+  return joined<LaunchServersResponse>('/api/admin/launch/servers');
 }
 
 /** 주문 내역 하루치. `d` 생략 = 최신 발사 날짜(server · RPC 정본). */

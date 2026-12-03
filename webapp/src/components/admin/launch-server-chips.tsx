@@ -3,8 +3,8 @@
 /**
  * LaunchServerChips — `/admin/launch` 탭 줄 아래 · 컨트롤 줄 위(quick-261107-jhk H1) 발사 서버 칩 한 줄 (quick-261107-iep · 목업 D).
  *
- * ① 왜 여기서 고르나 — 주문 내역 · 경계 지도 두 탭이 같은 서버를 따른다. 칩 = KB120 · 교보119 · 교보112
- *   (shared `LAUNCH_SERVERS` 순 = 서버 레지스트리 순 · 글자 = `launchServerLabelOf`).
+ * ① 왜 여기서 고르나 — 주문 내역 · 경계 지도 두 탭이 같은 서버를 따른다. 칩 = 서버 레지스트리 켜진 서버
+ *   (받은 목록 순 = 서버 관리 화면 순 · quick-261203-che) · 글자 = `launchServerLabelOf`.
  *
  * ② 왜 `tablist` 가 아니라 radiogroup 인가 — 바로 위가 탭 줄이다(「탭 안 탭」 회피). 키보드 문법은 My page
  *   계좌 칩(`MeAccountChips` ②)과 같은 WAI-ARIA radio group 한 벌(`radioKeyTargetOf`): roving tabindex ·
@@ -17,20 +17,22 @@
 
 import { useRef, type KeyboardEvent } from 'react';
 
-import { LAUNCH_SERVERS, launchServerLabelOf, type LaunchServer } from '@gh-radar/shared';
+import { launchServerLabelOf } from '@gh-radar/shared';
 
 import { radioKeyTargetOf } from '@/lib/radio-keys';
 import { cn } from '@/lib/utils';
 
 export interface LaunchServerChipsProps {
-  gw: LaunchServer;
-  onGw: (gw: LaunchServer) => void;
+  /** 받은 발사 서버 목록(GET /api/admin/launch/servers) — 칩 순서 그대로. */
+  servers: readonly string[];
+  gw: string;
+  onGw: (gw: string) => void;
 }
 
-export function LaunchServerChips({ gw, onGw }: LaunchServerChipsProps) {
+export function LaunchServerChips({ servers, gw, onGw }: LaunchServerChipsProps) {
   const rowRef = useRef<HTMLDivElement>(null);
 
-  const pick = (next: LaunchServer): void => {
+  const pick = (next: string): void => {
     if (next === gw) return;
     onGw(next);
   };
@@ -45,7 +47,7 @@ export function LaunchServerChips({ gw, onGw }: LaunchServerChipsProps) {
     const target = buttons[to];
     target?.focus();
     // 포커스 이동 = 선택(②). 같은 서버는 pick 가드가 무시한다.
-    const next = LAUNCH_SERVERS.find((s) => s === target?.dataset.gw);
+    const next = servers.find((s) => s === target?.dataset.gw);
     if (next !== undefined) pick(next);
   };
 
@@ -58,7 +60,7 @@ export function LaunchServerChips({ gw, onGw }: LaunchServerChipsProps) {
       onKeyDown={onKeyDown}
       className="flex min-w-0 flex-nowrap gap-2 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
     >
-      {LAUNCH_SERVERS.map((key) => {
+      {servers.map((key) => {
         const on = key === gw;
         return (
           <button
