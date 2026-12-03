@@ -22,7 +22,7 @@ provides:
 affects: [45-08, 45-09, 45-10, 45-14, 45-15]
 
 actuals:
-  tokens: 15160
+  tokens: 12918  # chars/4 — `git diff <before>..996ea076 -- relay infra | wc -m` = 51671(코드 · 시험 · README 8파일 · RED 증거 · SUMMARY 제외)
   tasks: 2
   commits: 4
 plan_head_before: 0305c6195c26fe3ec3a3de4d78784f92b052ee26
@@ -183,7 +183,13 @@ key-decisions 그대로. 플랜 금지 세 가지는 지켰다:
 
 ---
 
-**Total deviations:** 3 (막힘 1 · 버그 1 · 문서 정정 1)
+**4. [판단 보강] README 의 `epochInvalidSources` 결과 문장**
+- **Found during:** 요약 뒤 자체 점검
+- **Issue:** 「그 서버의 체결은 전달되지 않는다」 는 코드로 확인하지 않은 문장이었다. `budget-sync.ts` 는 형식 밖 출처 epoch 를 만나면 그 계좌를 `relay_error` 로 멈추고(전달 ⑤), 게이트는 `journal`(NOT_READY)로 거절한다.
+- **Fix:** 문장을 그 두 동작으로 바꿨다.
+- **Committed in:** 요약 정정 커밋
+
+**Total deviations:** 4 (막힘 1 · 버그 1 · 문서 정정 2)
 **Impact on plan:** 모두 이 플랜 변경이 직접 만든 파급. 범위 확대 없음 · 새 외부 패키지 0.
 
 ## Issues Encountered
@@ -199,11 +205,13 @@ None — 배포(`scripts/deploy-relay.sh`) · server 와의 결선 확인은 45-
 
 - server(45-08 · 45-09)가 부르는 경로 · 바디 · 응답 모양(`{ results }` · `{ ok: true }` · `{ ok: true, results }`) · code(`BUDGET_SYNC_BUSY` · `BUDGET_SYNC_NOT_READY` · `BUDGET_SYNC_NOT_ON`)가 relay 에 모두 있다. server `sanitizeAccountCosts` 가 읽는 `budgetSync` · `offline` 최상위 키도 실린다.
 - 45-15 전체 회귀에서 relay 시험 전부를 한 번 돌린다(이 플랜은 파일 단위 + import 하는 기존 시험 + `journal-boot`).
+- `registered` 상한 16 — server 는 `registeredOf`(admin-accounts) · `activeServersOf`(settlement-budget) 로 연결 링크 active 서버의 **합집합(중복 없음)** 을 보내므로 레지스트리 서버 수(지금 6대) 이하다. 레지스트리가 16대를 넘으면 이 zod 상한도 함께 올린다.
 
 ## Self-Check: PASSED
 
 - FOUND: relay/src/admin/admin-api.ts · relay/src/index.ts · relay/src/order/order-api.ts · relay/tests/admin-api.test.ts · relay/tests/order-api.test.ts · relay/tests/quote-switch.test.ts · relay/tests/journal-boot.test.ts · infra/relay/README.md · red-evidence/45-17-t1.json · 45-17-t1.tap · 45-17-t2.json · 45-17-t2.tap
-- FOUND commits: 7691be4b · e2d3c70e · af2c7a89 · 996ea076(모두 HEAD 의 조상)
+- FOUND commits: 7691be4b · e2d3c70e · af2c7a89 · 996ea076 — `git merge-base --is-ancestor <해시> HEAD` 넷 모두 통과(`ALL-ANCESTORS`)
+- 파일 13개(코드 · 시험 · README · RED 증거 4 · 이 요약) `ls` 로 존재 확인 · `.planning/codebase/` 없음(코드베이스 맵 단계 해당 없음)
 - `requirements: []` 라 요구사항 표시 단계 없음 · STATE.md · ROADMAP.md 는 건드리지 않음(오케스트레이터 몫)
 
 ---
