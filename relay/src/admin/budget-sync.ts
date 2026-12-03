@@ -90,6 +90,18 @@ export type BudgetSyncDeps = {
   now?: () => number;
 };
 
+/** 진단 계수 — 45-16 `health()` · 45-17 `/healthz` 가 싣는다(계좌번호 없음). */
+export type BudgetSyncCounters = {
+  /** 86 을 기다리는 op 11 수. */
+  inFlight: number;
+  /** 마지막 op 11 송신 시각(ms) · 보낸 적 없으면 null. */
+  lastSentAtMs: number | null;
+  /** 86 code(문자열 키) → 횟수. */
+  codeCounts: Record<string, number>;
+  /** 켜진 서버 중 기록기 seq 역행 계수가 0 보다 큰 서버 수(계약 요지 5 · D-16). */
+  seqRegressionSources: number;
+};
+
 /** 대상 서버 87 의 계좌 하나(같은 account_no 의 첫 행 — 노트 「같은 account_no 전 행 같은 값」). */
 type TargetAccount = {
   /** 87 원문 계좌번호. */
@@ -303,6 +315,11 @@ export class BudgetSync {
    */
   stopAccount(broker: DmaBroker, accountNo: string, reason: AdminBudgetSyncStopReason): Promise<void> {
     return this.#stop(broker, accountNo, this.#effectiveRow(broker, accountNo) ?? null, reason);
+  }
+
+  /** 진단 계수(45-16 `health()` 가 쓴다). */
+  counters(): BudgetSyncCounters {
+    return { inFlight: 0, lastSentAtMs: null, codeCounts: {}, seqRegressionSources: 0 };
   }
 
   close(): void {
