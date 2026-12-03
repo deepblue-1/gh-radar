@@ -224,6 +224,9 @@ describe("QuoteSwitch 트레이서 — KB120 → KYOBO119 break-then-make · 재
         changePassword: () => Promise.resolve([]),
         deleteUser: () => Promise.resolve({ results: [], deleted: false }),
         setAccountCost: () => Promise.resolve([]),
+        // Phase 45(45-17) — 계좌 단위 예수금 경로(이 시험은 부르지 않는다).
+        setAccountBudgetByAccount: () => Promise.resolve([]),
+        checkBudgetGate: () => Promise.resolve(),
       },
       registry: {
         all: () => rows.map((r) => ({ ...r })),
