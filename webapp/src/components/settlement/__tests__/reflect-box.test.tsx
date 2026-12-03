@@ -247,13 +247,10 @@ describe('(45-18 · D-19 · ⑦) 장중 줄 자리별 고르기', () => {
       { kbG: -100_000_000, kbH: 10_000_000, kyG: 10_000_000, kyH: 10_000_000 },
       withSync(accountsWith({}), { kbG: 'on', kbH: 'off', kyG: 'unknown' }),
     );
-    expect(lines.map((l) => [l.accKey, l.sync])).toEqual([
-      ['kbG', true],
-      ['kbH', undefined],
-      ['kyG', undefined],
-      ['kyH', undefined],
-    ]);
-    expect('sync' in lines[1]!).toBe(false);
+    const byKey = Object.fromEntries(lines.map((l) => [l.accKey, l]));
+    expect(byKey.kbG!.sync).toBe(true);
+    // off(kbH) · unknown(kyG) · 칸 없음(kyH) — sync 칸 자체가 없다(기존 toEqual 픽스처와 같은 모양).
+    for (const k of ['kbH', 'kyG', 'kyH'] as const) expect('sync' in byKey[k]!).toBe(false);
   });
 
   it('(값이 다름 포함) mismatch 인 켜진 계좌도 sync true', () => {

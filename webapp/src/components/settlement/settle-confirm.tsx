@@ -29,6 +29,12 @@ import { ledgerFlowParts, ledgerKindLabel } from '@/components/settlement/settle
  * user-sheet `ConfirmDialog` 와 같은 꼴(alertdialog · × 없음 · 비행 중 닫힘 막기)이지만 ⑩ 상자를 품어야 해서 정산 쪽에 따로 둔다.
  * 상태(켜짐 · 비행 중 · 오류)는 호출부(44-10 지우기 · 44-11 정산 취소)가 쥔다. 토스트 · alert 창은 쓰지 않는다 —
  * 성공은 호출부가 창을 닫고 목록을 다시 불러오는 것으로, 실패는 이 창 안 오류 줄로 말한다.
+ *
+ * Phase 45:
+ * - ⑦(D-19 · 재량 22) — 상자는 `place="confirm"`: 되돌릴 계좌가 모두 동기화 켜짐이면 장중 줄이 없다(체결 중이면 ⑧ 거절 줄이 말한다) ·
+ *   그 밖은 기존 「체결과 겹치면 어긋날 수 있어요」.
+ * - ⑧(D-08 · 보충 N5 · N6) — 되돌림이 게이트에 거절되면(server 409 `BUDGET_SYNC_BUSY` · `BUDGET_SYNC_NOT_READY`) server 가 code 에 맞게
+ *   고른 문장을 `error` 로 받아 아래 `role="alert"` 줄에 글자 그대로 싣는다 — 이 창은 문장을 다시 쓰지 않는다 · 창 유지 · 두 단추 다시 누를 수 있음.
  */
 
 export const CONFIRM_TEXT = {
@@ -151,7 +157,7 @@ export function SettleConfirm({
           </DialogDescription>
           {reflect && (
             <div className="mt-4">
-              <ReflectBox {...reflect} disabled={busy} />
+              <ReflectBox {...reflect} disabled={busy} place="confirm" />
             </div>
           )}
           {error && (
