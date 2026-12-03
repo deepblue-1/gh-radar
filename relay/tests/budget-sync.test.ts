@@ -2371,3 +2371,221 @@ describe("BudgetSync — P45 게이트 · 기준점 · 멈춤(45-16)", () => {
     expect(h.sync.modeOf("KB", ACCT)).toBe("paused");
   });
 });
+
+// ============================================================
+// BudgetSync — P45 복사 · 진단(45-16 T2)
+// ============================================================
+
+describe("BudgetSync — P45 복사 · 진단(45-16)", () => {
+  const syncs: BudgetSync[] = [];
+  const make = (opts: Parameters<typeof harness>[0] = {}) => {
+    const h = harness(opts);
+    syncs.push(h.sync);
+    return h;
+  };
+  const board = (opts: Parameters<typeof boardWith>[1] = {}) => boardWith(make, opts);
+
+  afterEach(() => {
+    for (const s of syncs) s.close();
+    syncs.length = 0;
+    vi.restoreAllMocks();
+  });
+
+  const E121 = SERVER_EPOCH.KB121 as string;
+
+  /** 새 서버 KB121 에 그 계좌가 방금 생겼다(예수금 0 · 위치 없음 · 새 빌드 · 확정 위치 { E121, 70 }). */
+  function added(h: H, opts: { legacy?: boolean } = {}): void {
+    h.deliver("KB121", snap("KB121", [{ accountNo: ACCT, budgetKrw: 0 }], opts.legacy === true ? { journalEpoch: null } : {}));
+    h.pipe("KB121").writer.pos = { epoch: E121, seq: 70 };
+    serve(h, "KB121");
+  }
+
+  const anyOps = (h: H): number => REG3.reduce((n, k) => n + h.pipe(k).admin.command.mock.calls.length, 0);
+
+  // ---------------- copyOnAdd ----------------
+
+  it("copyOnAdd — 행 없음 → not_on · 아무 op 0건", async () => {
+    const h = await board({ rows: [] });
+    added(h);
+    expect(await h.sync.copyOnAdd("KB121", ACCT, BASE_KRW)).toBe("not_on");
+    expect(anyOps(h)).toBe(0);
+  });
+
+  it("검토 Warning 3 — 저장소 미적재 · 위치 없음 → not_on / 미적재 · 위치 있음 → skipped · op 0건 · warn 1줄(마스킹)", async () => {
+    const cold = await board({ rows: [], ready: false, kb120: { accountNo: ACCT }, kb117: { accountNo: ACCT } });
+    added(cold);
+    expect(await cold.sync.copyOnAdd("KB121", ACCT, BASE_KRW)).toBe("not_on");
+
+    const held = await board({ rows: [], ready: false });
+    added(held);
+    const warnSpy = vi.spyOn(logger, "warn").mockImplementation((() => undefined) as never);
+    expect(await held.sync.copyOnAdd("KB121", ACCT, BASE_KRW)).toBe("skipped");
+    expect(anyOps(held)).toBe(0);
+    expect(warnSpy).toHaveBeenCalledTimes(1);
+    expect(JSON.stringify(warnSpy.mock.calls)).not.toContain(ACCT);
+  });
+
+  it("검토 pass-2 Warning 3 — 구 서버 규칙 ② (다): on · 새 서버 KB121 87 칸 없음 → stopped legacy [KB121] · not_on · op 11 0건", async () => {
+    const h = await board();
+    added(h, { legacy: true });
+    await flush();
+    expect(await h.sync.copyOnAdd("KB121", ACCT, BASE_KRW)).toBe("not_on");
+    expect(h.sync.modeOf("KB", ACCT)).toBe("stopped");
+    expect(h.store.upsert.mock.calls.at(-1)?.[0]?.stopReasons).toEqual([legacy("KB121")]);
+    for (const k of REG3) expect(op11Of(h, k)).toHaveLength(0);
+  });
+
+  it("on · 마지막 체결 3초 전 → skipped · op 0건 · members 불변 · warn 1줄", async () => {
+    const h = await board();
+    added(h);
+    h.sync.onCommitted("KB117", { epoch: E117, lastSeq: 50, fills: [{ accountNo: ACCT, maxSeq: 49 }] });
+    await flush();
+    h.clock.t += 3_000;
+    const before = anyOps(h);
+    const warnSpy = vi.spyOn(logger, "warn").mockImplementation((() => undefined) as never);
+    expect(await h.sync.copyOnAdd("KB121", ACCT, BASE_KRW)).toBe("skipped");
+    expect(anyOps(h)).toBe(before);
+    expect(h.store.upsert).not.toHaveBeenCalled();
+    expect(h.store.get("KB", ACCT)?.members).toEqual(["KB120", "KB117"]);
+    expect(warnSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it("on · 새 서버 확정 위치 쌍 null → skipped · op 0건", async () => {
+    const h = await board();
+    added(h);
+    h.pipe("KB121").writer.pos = null;
+    vi.spyOn(logger, "warn").mockImplementation((() => undefined) as never);
+    expect(await h.sync.copyOnAdd("KB121", ACCT, BASE_KRW)).toBe("skipped");
+    expect(anyOps(h)).toBe(0);
+  });
+
+  it("on · 게이트 통과 → 새 서버 op 6(출처 값) → 새 서버 ← 출처별 위치 설정 · 기존 서버 ← 새 서버 위치 설정 · members 에 KB121 → copied", async () => {
+    const h = await board();
+    added(h);
+    expect(await h.sync.copyOnAdd("KB121", ACCT, BASE_KRW)).toBe("copied");
+    expect(op6Of(h, "KB121")).toEqual([
+      { op: ADMIN_OP.SetAccountBudget, userId: "", account: { accountNo: ACCT, name: "", branchNo: "", traderId: "", priority: 0 }, budgetKrw: BigInt(BASE_KRW) },
+    ]);
+    expect(op11Of(h, "KB121").map(adj)).toEqual([
+      { account: ACCT, epoch: E120, seq: 120n, prev: 0n, set: true, delta: 0n },
+      { account: ACCT, epoch: E117, seq: 50n, prev: 0n, set: true, delta: 0n },
+    ]);
+    expect(op11Of(h, "KB120").map(adj)).toEqual([{ account: ACCT, epoch: E121, seq: 70n, prev: 0n, set: true, delta: 0n }]);
+    expect(op11Of(h, "KB117").map(adj)).toEqual([{ account: ACCT, epoch: E121, seq: 70n, prev: 0n, set: true, delta: 0n }]);
+    expect(op6Of(h, "KB120")).toHaveLength(0);
+    expect(h.store.upsert).toHaveBeenCalledTimes(1);
+    expect(h.store.upsert.mock.calls[0]?.[0]).toMatchObject({ mode: "on", members: ["KB120", "KB117", "KB121"] });
+    // 이어서 KB121 체결 → KB120 · KB117 로 평소 전달(멈춤 0)
+    h.sum.mockResolvedValue(FILL);
+    h.pipe("KB121").writer.pos = { epoch: E121, seq: 80 };
+    h.sync.onCommitted("KB121", { epoch: E121, lastSeq: 80, fills: [{ accountNo: ACCT, maxSeq: 79 }] });
+    await flush();
+    expect(op11Of(h, "KB117").map(adj).at(-1)).toEqual({ account: ACCT, epoch: E121, seq: 80n, prev: 70n, set: false, delta: -5000n });
+    expect(h.sync.modeOf("KB", ACCT)).toBe("on");
+  });
+
+  it("위치 설정 하나 실패(KB117 ← KB121 code 16) → failed · members 불변 · upsert 0", async () => {
+    const h = await board();
+    added(h);
+    serve(h, "KB117", { op11: 16 });
+    vi.spyOn(logger, "warn").mockImplementation((() => undefined) as never);
+    expect(await h.sync.copyOnAdd("KB121", ACCT, BASE_KRW)).toBe("failed");
+    expect(h.store.upsert).not.toHaveBeenCalled();
+    expect(h.store.get("KB", ACCT)?.members).toEqual(["KB120", "KB117"]);
+    expect(h.sync.modeOf("KB", ACCT)).toBe("on");
+  });
+
+  it("새 서버 op 6 실패 → failed · 위치 설정 0건", async () => {
+    const h = await board();
+    added(h);
+    serve(h, "KB121", { op6: 1 });
+    vi.spyOn(logger, "warn").mockImplementation((() => undefined) as never);
+    expect(await h.sync.copyOnAdd("KB121", ACCT, BASE_KRW)).toBe("failed");
+    for (const k of REG3) expect(op11Of(h, k)).toHaveLength(0);
+  });
+
+  // ---------------- health ----------------
+
+  it("health — 키 전부 · 계좌 · 사용자 식별자 없음", async () => {
+    const h = await board();
+    const health = h.sync.health();
+    expect(Object.keys(health).sort()).toEqual(
+      [
+        "accountsOn",
+        "accountsPaused",
+        "accountsStopped",
+        "codeCounts",
+        "epochInvalidSources",
+        "inFlight",
+        "lastSentAgeSec",
+        "laggingPairs",
+        "legacyServerKeys",
+        "legacyServers",
+        "seqRegressionSources",
+        "storeReady",
+      ].sort(),
+    );
+    expect(health).toMatchObject({ accountsOn: 1, accountsPaused: 0, accountsStopped: 0, inFlight: 0, lastSentAgeSec: null, storeReady: true });
+    expect(JSON.stringify(health)).not.toMatch(/accountNo|userId|account_no|user_id/);
+    expect(JSON.stringify(health)).not.toContain(ACCT);
+  });
+
+  it("health — 모드별 계좌 수(덮개 멈춤은 stopped) · lastSentAgeSec · codeCounts", async () => {
+    const h = await board({ rows: [onRow(), onRow({ accountNo: ACCT2, mode: "paused" })] });
+    vi.spyOn(logger, "error").mockImplementation((() => undefined) as never);
+    await h.sync.baseline("KB", ACCT, { budgetKrw: BASE_KRW, registered: REG, by: BY });
+    h.clock.t += 5_000;
+    expect(h.sync.health()).toMatchObject({ accountsOn: 1, accountsPaused: 1, accountsStopped: 0, lastSentAgeSec: 5, codeCounts: { "0": 2 } });
+    h.store.state.failUpsert = true;
+    await h.sync.stopAccount("KB", ACCT, { kind: "relay_error", servers: ["KB120"] });
+    expect(h.sync.health()).toMatchObject({ accountsOn: 0, accountsPaused: 1, accountsStopped: 1 });
+  });
+
+  it("검토 Warning 7 — KB120 기록기 seqRegressions 1 → seqRegressionSources 1", async () => {
+    const h = await board();
+    expect(h.sync.health().seqRegressionSources).toBe(0);
+    h.pipe("KB120").writer.seqRegressions = 1;
+    expect(h.sync.health().seqRegressionSources).toBe(1);
+  });
+
+  it("저장소 미적재 → storeReady false · 61초 지나면 error 로그 1줄(한 번만) · 적재되면 다시 무장", async () => {
+    const h = await board({ rows: [], ready: false });
+    const errorSpy = vi.spyOn(logger, "error").mockImplementation((() => undefined) as never);
+    let notReady = 30_000;
+    h.store.notReadyForMs = () => (h.store.state.ready ? null : notReady);
+    expect(h.sync.health().storeReady).toBe(false);
+    expect(errorSpy).not.toHaveBeenCalled();
+    notReady = 61_000;
+    h.sync.health();
+    h.sync.health();
+    expect(errorSpy).toHaveBeenCalledTimes(1);
+    h.store.markReady([]);
+    expect(h.sync.health().storeReady).toBe(true);
+    h.store.state.ready = false;
+    h.sync.health();
+    expect(errorSpy).toHaveBeenCalledTimes(2);
+  });
+
+  it("검토 pass-2 Warning 3 · 참고 2 — 붙은 켜진 서버 중 87 칸 없는 서버만 legacy(끊긴 KYOBO119 는 분모 밖) · 키는 레지스트리 순", async () => {
+    const h = await board();
+    h.deliver("KB121", snap("KB121", [], { journalEpoch: null }));
+    expect(h.sync.health()).toMatchObject({ legacyServers: 1, legacyServerKeys: ["KB121"] });
+  });
+
+  it("epochInvalidSources — KB120 확정 위치 epoch 대문자(형식 밖) · 멈춘 계좌 0 → 1 / relay_error 멈춤 1 · 모든 epoch 형식 안 → 0 · accountsStopped 1", async () => {
+    const h = await board();
+    h.pipe("KB120").writer.pos = { epoch: `20261203-${"A".repeat(32)}`, seq: 1 };
+    expect(h.sync.health()).toMatchObject({ epochInvalidSources: 1, accountsStopped: 0 });
+    const h2 = await board({ rows: [onRow({ mode: "stopped", stopReasons: [{ kind: "relay_error", servers: ["KB120"] }] })] });
+    expect(h2.sync.health()).toMatchObject({ epochInvalidSources: 0, accountsStopped: 1 });
+  });
+
+  it("laggingPairs — 알려진 마지막 체결 seq 118 > 대상 위치 100 → 1 / 마지막 체결 모름 → 0", async () => {
+    const h = await board({ kb117: { accountNo: ACCT, budgetKrw: BASE_KRW, budgetSync: [{ epoch: E120, seq: 100n }] } });
+    expect(h.sync.health().laggingPairs).toBe(0);
+    h.pipe("KB120").writer.pos = null; // 전달 작업은 쉰다(확정 위치 모름) — 쌍만 본다
+    h.sync.onCommitted("KB120", { epoch: E120, lastSeq: 120, fills: [{ accountNo: ACCT, maxSeq: 118 }] });
+    await flush();
+    expect(h.sync.health().laggingPairs).toBe(1);
+  });
+});

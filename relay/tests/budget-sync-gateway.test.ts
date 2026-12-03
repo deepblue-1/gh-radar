@@ -477,3 +477,212 @@ describe("P45 2대 — 체결 증감 전달(실 AdminConn ↔ 가짜 게이트�
     expect(r.store.upsert).not.toHaveBeenCalled();
   });
 });
+
+// ============================================================
+// P45 2대 — 기준점 맞추기 · 멈춤 영속 · 끊긴 서버 복귀(45-16 T2)
+// ============================================================
+
+describe("P45 2대 — 기준점 맞추기 · 멈춤 영속(실 AdminConn ↔ 가짜 게이트웨이 2대)", () => {
+  const E120 = `20261203-${"1".repeat(32)}`;
+  const E117 = `20261203-${"7".repeat(32)}`;
+  const BASE = 387_401_657n;
+  const OTHER = 383_602_554n;
+  const BY = "admin@example.com";
+  const REG = ["KB120", "KB117"];
+  const KEYS = ["KB120", "KB117"] as const;
+
+  let logs: LogCall[];
+  const gateways: FakeGateway[] = [];
+  const conns: AdminConn[] = [];
+  const syncs: BudgetSync[] = [];
+
+  beforeEach(async () => {
+    resetDroppedEnvelopeCount();
+    logs = await spyLogs();
+  });
+
+  afterEach(async () => {
+    for (const s of syncs) s.close();
+    for (const c of conns) c.stop();
+    for (const g of gateways) await g.close();
+    syncs.length = 0;
+    conns.length = 0;
+    gateways.length = 0;
+    vi.restoreAllMocks();
+    const all = JSON.stringify(logs.map((c) => c.args), (_k, v: unknown) => (typeof v === "bigint" ? v.toString() : v));
+    expect(all).not.toContain(SECRET);
+    expect(all).not.toContain(ACCOUNT_NO); // 계좌번호 원문 0 — 마스킹만(T-19-14)
+  });
+
+  /**
+   * 시작 전 계좌(상태 표 행 없음 · 위치 없음) · 두 서버 값 다름(KB120 387,401,657 / KB117 383,602,554) · 기록기 확정 위치
+   * KB120 { E120, 120 } · KB117 { E117, 50 } · relay 시계는 부팅 뒤 20초로 민다(시작 직후 「확인 전」 을 지난다).
+   */
+  async function rig() {
+    const states: Record<string, FakeAdminState> = { KB120: oneAccountServer(E120), KB117: oneAccountServer(E117) };
+    states.KB120!.costs = new Map([[ACCOUNT_NO, { budgetKrw: BASE, feePpm: 0, sellTaxPpm: 0 }]]);
+    states.KB117!.costs = new Map([[ACCOUNT_NO, { budgetKrw: OTHER, feePpm: 0, sellTaxPpm: 0 }]]);
+    const gw: Record<string, FakeGateway> = {};
+    const hold: Record<string, boolean> = { KB120: false, KB117: false };
+    const writers = { KB120: new RigWriter(), KB117: new RigWriter() };
+    writers.KB120.pos = { epoch: E120, seq: 120 };
+    writers.KB117.pos = { epoch: E117, seq: 50 };
+    const pipes = new Map<string, { admin: AdminConn; writer: RigWriter; observer: { state: string } }>();
+    const store = memStore([]);
+    const sum = vi.fn(async (_a: Parameters<BudgetSyncSum>[0]): ReturnType<BudgetSyncSum> => ({ deltaKrw: 0n, fills: 0, lastFillSeq: null }));
+    const clock = { skew: 0 };
+    const deps = {
+      pipelines: { get: (k: string) => pipes.get(k) },
+      registry: { all: () => KEYS.map((key) => ({ key: key as string, broker: "KB" as DmaBroker, enabled: true })) },
+      store,
+      sum,
+      now: () => Date.now() + clock.skew,
+    };
+    const sync = new BudgetSync(deps);
+    syncs.push(sync);
+    clock.skew = 20_000;
+    for (const key of KEYS) {
+      const g = await startFakeGateway({ autoLogin: false, autoAccount: false });
+      gateways.push(g);
+      gw[key] = g;
+      g.respondAdminLogin({});
+      const handler = defaultAdminHandler(states[key] as FakeAdminState);
+      g.onAdminCommand((req) => (hold[key] === true && req.op === ADMIN_OP.ListUsers ? null : handler(req)));
+      const c = new AdminConn({ serverKey: key, broker: "KB", secret: SECRET, host: "127.0.0.1", port: g.port });
+      c.on("snapshot", (e) => sync.onSnapshot(key, { generation: e.generation, snapshot: e.snapshot }));
+      conns.push(c);
+      pipes.set(key, { admin: c, writer: writers[key], observer: { state: "live" } });
+      c.start();
+    }
+    for (const key of KEYS) await waitFor(() => pipes.get(key)?.admin.currentSnapshot() != null, `${key} 접속 87`);
+    const op11 = (key: string) => (gw[key] as FakeGateway).adminCommandRequests().filter((r) => r.op === ADMIN_OP.AdjustAccountBudget);
+    const budget = (key: string): bigint | undefined => states[key]?.costs?.get(ACCOUNT_NO)?.budgetKrw;
+    const pos = (key: string, epoch: string): bigint | undefined => states[key]?.budgetSyncPos?.get(ACCOUNT_NO)?.get(epoch);
+    const commit120 = (lastSeq: number, maxSeq: number): void =>
+      sync.onCommitted("KB120", { epoch: E120, lastSeq, fills: [{ accountNo: ACCOUNT_NO, maxSeq }] });
+    return { states, gw, hold, writers, pipes, deps, sync, sum, store, clock, op11, budget, pos, commit120 };
+  }
+
+  const settle = (ms = 200): Promise<void> => new Promise<void>((resolve) => setTimeout(resolve, ms));
+  const outcomes = (results: { server: string; outcome: string }[]) => results.map((x) => [x.server, x.outcome]);
+
+  it("시작 전 → 기준점(387,401,657) → 두 서버 값 같음 · 서로의 epoch 위치 → 체결 따라옴 → 멈춤 0건 → 새 BudgetSync 도 0건 → 다시 기준점 · 따라옴", async () => {
+    const r = await rig();
+    expect(r.budget("KB117")).toBe(OTHER);
+    const out = await r.sync.baseline("KB", ACCOUNT_NO, { budgetKrw: Number(BASE), registered: REG, by: BY });
+    expect(outcomes(out.results)).toEqual([
+      ["KB120", "ok"],
+      ["KB117", "ok"],
+    ]);
+    expect(r.budget("KB120")).toBe(BASE);
+    expect(r.budget("KB117")).toBe(BASE);
+    expect(r.pos("KB117", E120)).toBe(120n);
+    expect(r.pos("KB120", E117)).toBe(50n);
+    expect(r.store.upsert.mock.calls.at(-1)?.[0]).toMatchObject({ mode: "on", members: REG, stopReasons: [] });
+
+    // KB120 체결 → KB117 따라옴
+    r.sum.mockResolvedValue({ deltaKrw: -3_799_103n, fills: 1, lastFillSeq: 128n });
+    r.writers.KB120.pos = { epoch: E120, seq: 130 };
+    r.commit120(130, 128);
+    await waitFor(() => r.pos("KB117", E120) === 130n, "KB117 따라옴");
+    expect(r.budget("KB117")).toBe(BASE - 3_799_103n);
+
+    // 멈춤 → 체결에 op 11 0건
+    await r.sync.pause("KB", ACCOUNT_NO, BY);
+    expect(r.store.upsert.mock.calls.at(-1)?.[0]).toMatchObject({ mode: "paused" });
+    const sentBefore = r.op11("KB117").length;
+    r.writers.KB120.pos = { epoch: E120, seq: 140 };
+    r.commit120(140, 138);
+    await settle();
+    expect(r.op11("KB117")).toHaveLength(sentBefore);
+
+    // relay 를 다시 띄운 것처럼 — 같은 상태 표 대역으로 새 BudgetSync · 그 서버들의 지금 87 · 체결
+    const fresh = new BudgetSync(r.deps);
+    syncs.push(fresh);
+    for (const key of KEYS) {
+      const c = r.pipes.get(key)?.admin as AdminConn;
+      fresh.onSnapshot(key, { generation: c.generation, snapshot: c.currentSnapshot() as NonNullable<ReturnType<AdminConn["currentSnapshot"]>> });
+    }
+    fresh.onCommitted("KB120", { epoch: E120, lastSeq: 140, fills: [{ accountNo: ACCOUNT_NO, maxSeq: 138 }] });
+    await settle();
+    expect(fresh.modeOf("KB", ACCOUNT_NO)).toBe("paused");
+    expect(r.op11("KB117")).toHaveLength(sentBefore);
+    fresh.close();
+
+    // 다시 기준점 — 위치를 덮어쓰고 다시 따라온다(멈춘 동안 밀린 증감은 버려진다 · D-21)
+    r.clock.skew += 20_000;
+    const again = await r.sync.baseline("KB", ACCOUNT_NO, { budgetKrw: Number(BASE), registered: REG, by: BY });
+    expect(outcomes(again.results)).toEqual([
+      ["KB120", "ok"],
+      ["KB117", "ok"],
+    ]);
+    expect(r.budget("KB117")).toBe(BASE);
+    expect(r.pos("KB117", E120)).toBe(140n);
+    expect(r.sync.modeOf("KB", ACCOUNT_NO)).toBe("on");
+    r.sum.mockResolvedValue({ deltaKrw: -1_000n, fills: 1, lastFillSeq: 148n });
+    r.writers.KB120.pos = { epoch: E120, seq: 150 };
+    r.commit120(150, 148);
+    await waitFor(() => r.pos("KB117", E120) === 150n, "다시 따라옴");
+    expect(r.budget("KB117")).toBe(BASE - 1_000n);
+  });
+
+  it("검토 Warning 4 — KB117 끊긴 채 기준점 → offline · members [KB120] → KB117 다시 붙음(값 다름) → 멈춤 0 · op 11 0 · caughtUp → 다시 기준점 · 따라옴", async () => {
+    const r = await rig();
+    // KB117 을 끊고 다시 붙게 하되 op 5 에 답하지 않는다(새 87 전 — 붙지 않은 서버)
+    r.hold.KB117 = true;
+    const g = r.gw.KB117 as FakeGateway;
+    const before = g.adminCommandRequests().filter((q) => q.op === ADMIN_OP.ListUsers).length;
+    g.hardClose(await g.waitForAdminConnection());
+    await waitFor(() => g.adminCommandRequests().filter((q) => q.op === ADMIN_OP.ListUsers).length > before, "KB117 재접속 op 5", 5000);
+    expect(r.pipes.get("KB117")?.admin.currentSnapshot()).toBeNull();
+
+    const out = await r.sync.baseline("KB", ACCOUNT_NO, { budgetKrw: Number(BASE), registered: REG, by: BY });
+    expect(outcomes(out.results)).toEqual([
+      ["KB120", "ok"],
+      ["KB117", "offline"],
+    ]);
+    expect(r.store.upsert).toHaveBeenCalledTimes(1);
+    expect(r.store.upsert.mock.calls[0]?.[0]).toMatchObject({ mode: "on", members: ["KB120"] });
+    expect(r.budget("KB117")).toBe(OTHER);
+
+    // KB117 다시 붙음 — 새 87(예수금 다름 · 위치 없음 · 새 빌드)
+    r.hold.KB117 = false;
+    g.pushAdminSnapshot(await g.waitForAdminConnection(), {
+      usersRev: r.states.KB117!.usersRev,
+      users: [
+        {
+          userId: "dma-user-1",
+          accounts: [
+            { accountNo: ACCOUNT_NO, name: "위탁", branchNo: "00001", traderId: "000001", priority: 1, budgetKrw: OTHER, feePpm: 0, sellTaxPpm: 0, budgetSync: [] },
+          ],
+        },
+      ],
+      journalEpoch: E117,
+    });
+    await waitFor(() => r.pipes.get("KB117")?.admin.currentSnapshot() != null, "KB117 새 87");
+    r.sum.mockResolvedValue({ deltaKrw: -5_000n, fills: 1, lastFillSeq: 128n });
+    r.writers.KB120.pos = { epoch: E120, seq: 130 };
+    r.commit120(130, 128);
+    await settle();
+    expect(r.op11("KB117")).toHaveLength(0);
+    expect(r.store.upsert).toHaveBeenCalledTimes(1);
+    expect(r.sync.states()?.[budgetSyncKey("KB", ACCOUNT_NO)]).toEqual({ mode: "on", pausedAt: null, stopReasons: [], caughtUp: true });
+
+    // 다시 기준점 — 둘 다 참여 · 이어서 따라옴
+    r.clock.skew += 20_000;
+    const again = await r.sync.baseline("KB", ACCOUNT_NO, { budgetKrw: Number(BASE), registered: REG, by: BY });
+    expect(outcomes(again.results)).toEqual([
+      ["KB120", "ok"],
+      ["KB117", "ok"],
+    ]);
+    expect(r.store.upsert.mock.calls.at(-1)?.[0]).toMatchObject({ mode: "on", members: REG });
+    expect(r.budget("KB117")).toBe(BASE);
+    expect(r.pos("KB117", E120)).toBe(130n);
+    r.sum.mockResolvedValue({ deltaKrw: -2_000n, fills: 1, lastFillSeq: 138n });
+    r.writers.KB120.pos = { epoch: E120, seq: 140 };
+    r.commit120(140, 138);
+    await waitFor(() => r.pos("KB117", E120) === 140n, "다시 따라옴");
+    expect(r.budget("KB117")).toBe(BASE - 2_000n);
+    expect(r.sync.modeOf("KB", ACCOUNT_NO)).toBe("on");
+  });
+});
