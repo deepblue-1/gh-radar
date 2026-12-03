@@ -1008,7 +1008,12 @@ export function AccountPanel({
                         {KRW.format(view.row.price)}
                       </span>
                     </div>
-                    {/* r2 — 미체결 {잔량}/{주문량}주(muted 보조) … (우) 취소 */}
+                    {/*
+                      r2 — 미체결 {잔량}/{주문량}주(muted 보조 · 유일한 신축) · {금액}원 … (우) 취소.
+                      ★ 금액은 수량 줄의 truncate 칸 **밖** flex-none 형제다(quick-261203). 한 칸에 두면
+                        좁은 폰 · 큰 수량(백만 주대) · 글자 확대에서 줄 끝의 금액이 「…」 로 먼저 잘려
+                        「모바일엔 금액이 없다」로 읽혔다. 잘려야 한다면 수량 쪽이 잘린다.
+                    */}
                     <div
                       data-slot="account-unfilled-r2"
                       className="mt-1 flex min-w-0 items-center gap-[var(--s-2)]"
@@ -1023,13 +1028,15 @@ export function AccountPanel({
                           {KRW.format(view.row.orderQty)}
                         </b>
                         주
-                        {view.amount !== null && (
-                          <>
-                            {' · '}
-                            <b className={cn('mono font-semibold', fg)}>{KRW.format(view.amount)}</b>원
-                          </>
-                        )}
                       </span>
+                      {view.amount !== null && (
+                        <span
+                          data-slot="account-unfilled-amount"
+                          className="flex-none text-[11px] whitespace-nowrap text-[var(--muted-fg)]"
+                        >
+                          <b className={cn('mono font-semibold', fg)}>{KRW.format(view.amount)}</b>원
+                        </span>
+                      )}
                       <span className="relative z-[1] ml-auto flex-none">{cancelButton(view)}</span>
                     </div>
                     {/*

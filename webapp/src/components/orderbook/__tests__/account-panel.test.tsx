@@ -1535,15 +1535,19 @@ describe('AccountPanel — 진행률 B안 (Phase 25 · D-11~D-13)', () => {
       expect(cells[5]).toHaveTextContent('2,940,000');
     });
 
-    it('금액 — 시장가(주문가 0)는 「—」 · 카드 r2 는 「· {금액}원」 (quick-261202)', () => {
+    it('금액 — 시장가(주문가 0)는 「—」 · 카드 r2 는 「{금액}원」 (quick-261202)', () => {
       renderPanel({ account: withUnfilled([unf(), unf({ orderNo: '0000135999', price: 0 })]) });
       const rows = unfilledRows();
       expect(within(rows[1]!).getAllByRole('cell')[5]).toHaveTextContent('—');
-      const r2 = unfilledCards().map(
-        (c) => c.querySelector('[data-slot="account-unfilled-r2"]')!.textContent ?? '',
-      );
-      expect(r2[0]).toContain('· 2,940,000원');
-      expect(r2[1]).not.toContain('원');
+      const cards = unfilledCards();
+      const amount = cards[0]!.querySelector('[data-slot="account-unfilled-amount"]') as HTMLElement;
+      expect(amount).toHaveTextContent('2,940,000원');
+      // 금액은 수량 줄의 truncate 칸 밖 flex-none 형제 — 좁은 폭에서 먼저 잘리지 않는다(quick-261203).
+      expect(amount.parentElement).toHaveAttribute('data-slot', 'account-unfilled-r2');
+      expect(amount).toHaveClass('flex-none');
+      expect(amount.closest('.truncate')).toBeNull();
+      expect(cards[1]!.querySelector('[data-slot="account-unfilled-amount"]')).toBeNull();
+      expect(cards[1]!.querySelector('[data-slot="account-unfilled-r2"]')!.textContent).not.toContain('원');
     });
 
     it('진행률 있는 행 바로 뒤 보조행 td[colspan=7] · 없는 행은 보조행 없음(D-11)', () => {
