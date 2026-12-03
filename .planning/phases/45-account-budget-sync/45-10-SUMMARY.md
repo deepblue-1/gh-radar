@@ -21,9 +21,9 @@ affects: [45-11, 45-15]
 actuals:
   tokens: 18200
   tasks: 2
-  commits: 4
+  commits: 6
 plan_head_before: 42442db9dda5bd9d480c85e14d1f60571047af66
-plan_head_after: e8a16658da2cc2b4eb74ae3d7536b3ffca108b0e
+plan_head_after: ef3199b377ba4e6f13d897a09ff3ac3d6cf7d07e
 
 tech-stack:
   added: []
@@ -121,6 +121,10 @@ status: complete
 2. **Task 1 GREEN: 블록 · API 메서드 · account-editor export** — `2addbc2e` (feat)
 3. **Task 2 RED: 패널 시험** — `17c44863` (test)
 4. **Task 2 GREEN: 패널** — `e8a16658` (feat)
+5. **첫 요약** — `703648bb` (docs)
+6. **수정: 직접 입력 칸 Tab 순서** — `ef3199b3` (fix)
+
+`commits: 6` = `git rev-list --count 42442db9..ef3199b3`(첫 요약 커밋 포함 · 이 갱신 커밋은 제외).
 
 ## TDD 기록
 
@@ -128,6 +132,7 @@ status: complete
 - **Task 1 GREEN:** 22/22 · 세 파일(블록 · 편집기 · 시트) 127/127 · webapp typecheck 통과 → `SYNC-BLOCK-OK`.
 - **Task 2 RED:** 새 시험 18건이 패널 부재로 실패(`expected null not to be null` · 패널 `null` 이라 `within(null)` TypeError — 대상 동작(패널) 자체가 없음이 원인 · 기존 22건 통과).
 - **Task 2 GREEN:** 40/40 · `src/components/admin` 22파일 540/540 · webapp typecheck 통과 → `SYNC-PANEL-OK`.
+- **수정 뒤(ef3199b3):** 41/41 · `src/components/admin` 22파일 541/541 · webapp typecheck 통과.
 - REFACTOR 없음. `gsd_run check tdd-red-evidence` 분류기는 돌리지 않았다 — RED 판정은 vitest 출력(대상 시험 이름 · 실패 원인 · 기존 시험 통과)을 보고 했다.
 
 ## Verification
@@ -139,7 +144,7 @@ status: complete
 ## Files Created/Modified
 
 - `webapp/src/components/admin/account-budget-sync.tsx`(새) — `AccountBudgetSync` · `BaselinePanel` · `accountBudgetSyncView` · `ACCOUNT_BUDGET_SYNC_TEXT` · `josaIGa` · `josaGwaWa`
-- `webapp/src/components/admin/__tests__/account-budget-sync.test.tsx`(새) — 40건
+- `webapp/src/components/admin/__tests__/account-budget-sync.test.tsx`(새) — 41건
 - `webapp/src/lib/admin-api.ts` — 기준점 · 멈춤 메서드 + 머리 주석 두 줄
 - `webapp/src/components/admin/account-editor.tsx` — `export` 만 6곳(본문 불변)
 
@@ -164,18 +169,28 @@ frontmatter `key-decisions` 참고.
 - **Fix:** 두 함수에 `export` 만 붙였다(본문 불변). 결과 칩은 `costChipOf` 결과의 `title` 을 `null` 로 덮어 서버 원문(code 1 의 「서버 미지원 · <message>」)을 싣지 않는다.
 - **Committed in:** `2addbc2e`(export) · `e8a16658`(사용)
 
-**3. [재량 · 새 문구 없음] 읽을 수 없는 입력은 재량 5 문구 재사용**
+**3. [Rule 1 - Bug] 직접 입력 칸이 Tab 순서에서 서버 선택을 뺏음(키보드 함정)**
+- **Found during:** 마무리 검토
+- **Issue:** 직접 입력 칸이 라디오 줄과 단추 사이의 자연 탭 정지였고 `onFocus` 가 「직접 입력」 을 고른다 → 서버 값을 고른 채 Tab 으로 실행 단추에 가면 칸을 지나며 선택이 빈 직접 입력으로 바뀌어 실행이 잠긴다(키보드로는 서버 값으로 실행 불가).
+- **Fix:** 칸 `tabIndex` = 「직접 입력」 을 골랐을 때만 0 · 그 밖 -1. 누르기 · 탭하기는 그대로 칸을 잡고 고른다. 키보드는 방향키로 「직접 입력」 을 고른 뒤 Tab.
+- **Verification:** 시험 「직접 입력 칸은 「직접 입력」 을 골랐을 때만 탭 순서에 든다」
+- **Committed in:** `ef3199b3`
+
+**4. [재량 · 새 문구 없음] 읽을 수 없는 입력은 재량 5 문구 재사용**
 - relay_error(플랜 A-10 대로) 외에, 서버 키가 모자란 이유(`same_epoch` 키 1개 · `no_position` / `legacy_server` 키 0개) · 이유 없는 `stopped` · 시각을 읽을 수 없는 `paused` 도 「동기화 상태를 읽지 못했어요 — 닫았다가 다시 열어 주세요」 를 쓴다. 지금 relay 는 `same_epoch` 에 늘 키 둘을 싣는다(`relay/src/admin/budget-sync.ts` 367행) — 방어용.
 
 ---
 
-**Total deviations:** 2 auto-fixed(Rule 1 1건 · Rule 2 1건) + 재량 1건
+**Total deviations:** 3 auto-fixed(Rule 1 2건 · Rule 2 1건) + 재량 1건
 **Impact on plan:** 범위 확대 없음. 1번은 45-11 이 `accountBudgetSyncView` 를 그대로 쓰면 시트 · 목록이 같은 주문 서버를 본다.
 
 ## Issues Encountered
 
 - **45-08 열린 항목(전달받은 사실):** relay 가 계좌 동기화 항목 하나를 깨진 모양으로 보내면 server 가 그 항목을 버리고, 그 계좌는 맵에 행이 없어 shared `budgetSyncViewOf` 가 「시작 전」(꺼짐 + 「기준점 맞추기」)으로 판정한다. UI-SPEC 의 「상태 못 읽음 = 확인 전」 취지(모르는 상태에서 누르게 두지 않음)와는 어긋날 수 있다. 이 플랜은 shared 를 고치지 않고 판정 결과를 그대로 그렸다 — 고치려면 server 가 버린 항목의 계좌를 따로 알려 주거나(예: 맵에서 그 계좌만 빼지 말고 표시) shared 판정을 바꿔야 한다.
-- 플랜 커밋 대장 파일(`gsd-plan-head-before-45-10`)은 만들지 않았다 — base `42442db9` 로 직접 측정(`git rev-list --count 42442db9..HEAD` = 4).
+- **멈춤이 낡은 상태에서 눌린 경우(코드 변경 없음 · 기록만):** 블록을 연 뒤 다른 곳에서 동기화가 이미 꺼졌으면 「멈춤」 은 relay 409 `BUDGET_SYNC_NOT_ON`(45-08)으로 돌아오고, 블록은 「멈추지 못했어요 — 다시 눌러 주세요」 만 보이고 다시 읽지 않는다 — 다시 눌러도 같은 거절이라 시트를 닫았다 열어야 풀린다. 갱신 규칙(재량 19 · 상시 폴링 없음) 안의 드문 경우라 그대로 두었다 — 필요하면 실패 때도 `onChanged` 를 부르면 된다.
+- **중첩 상호작용(UI 리뷰 몫):** 직접 입력 칸이 `role="radio"` 줄 안에 있다 — UI-SPEC 옵션 줄 구조 그대로지만 대화형 요소가 겹친다. 이 플랜에서는 바꾸지 않았다.
+- **하위 플랜 대조:** 45-11 이 기대하는 이름(`AccountBudgetSync` · `accountBudgetSyncView` · data-slot `account-budget-sync`)은 모두 있다. 플랜 색인의 비공개 `serverLinesOf` 는 만들지 않았다(서버 줄은 블록 안에서 바로 그린다 · 45-11 · 45-VALIDATION 이 참조하지 않음). `BaselinePanel` props 는 `{ view, account, onClose, onChanged }`(플랜의 `onDone` 대신 — 일부 실패 때도 다시 읽기만 하고 패널은 남겨야 해서 둘로 나눴다).
+- 플랜 커밋 대장 파일(`gsd-plan-head-before-45-10`)은 만들지 않았다 — base `42442db9` 로 직접 측정(위 「Task Commits」).
 - 셸 하나에 여러 git 명령 · heredoc 을 엮은 호출은 worktree 격리 검사가 거절해 Edit 도구로 나눠 했다(결과 영향 없음).
 
 ## Known Stubs
@@ -196,3 +211,6 @@ None - no external service configuration required.
 *Completed: 2026-12-03*
 
 ## Self-Check: PASSED
+
+- 파일: `account-budget-sync.tsx` · 시험 · 이 SUMMARY 모두 있음(`ls`).
+- 커밋: `526f0c37` · `2addbc2e` · `17c44863` · `e8a16658` · `703648bb` · `ef3199b3` 모두 현재 브랜치에 있음(`git branch --contains`).
