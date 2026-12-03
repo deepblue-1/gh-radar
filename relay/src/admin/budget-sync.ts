@@ -94,6 +94,9 @@ export type BudgetSyncDeps = {
 /** 전달 작업 하나 — (대상, 계좌, 출처). `accountNo` 는 상태 표 행 원문 · `key` 는 `budgetSyncKey`. */
 type JobCtx = { target: string; source: string; broker: DmaBroker; accountNo: string; key: string };
 
+/** 작업 키 하나의 비행 표시. */
+type Job = { dirty: boolean; advance: boolean; waiters: Array<() => void> };
+
 /** op 11 칸(44 조립은 `#sendAdjust` 한 자리). */
 type AdjustFields = Required<
   Pick<AdminCommandInput, "budgetDeltaKrw" | "budgetSyncEpoch" | "budgetSyncSeq" | "budgetSyncPrevSeq" | "budgetSyncSet">
@@ -160,8 +163,13 @@ export class BudgetSync {
   readonly #lastBudget = new Map<string, Map<string, { krw: number; atMs: number; generation: number; order: number }>>();
   /** 87 · 86 받은 차례(단조 증가). */
   #order = 0;
-  /** 전달 작업 — `대상|계좌 키|출처` → 비행 중 표시(1건 비행 · 다시 표시 하나로 접는다). */
-  readonly #jobs = new Map<string, { dirty: boolean }>();
+  /**
+   * 전달 작업 — `대상|계좌 키|출처` → 비행 중 표시(1건 비행 · 다시 표시 하나로 접는다). `advance` = 다음 실행은 「증감 0 + 전진」 표시
+   * (45-06) · `waiters` = 다음 실행이 끝나면 풀 기다림(`prepareWrite`).
+   */
+  readonly #jobs = new Map<string, Job>();
+  /** `대상|계좌 키|출처` → 마지막 뒤처짐 전진 예약 시각(ms · `BUDGET_SYNC_ADVANCE_MIN_MS` 간격). */
+  readonly #lastAdvanceAt = new Map<string, number>();
   #sendsInFlight = 0;
   #lastSentAtMs: number | null = null;
   readonly #codeCounts: Record<string, number> = {};
@@ -373,10 +381,27 @@ export class BudgetSync {
     };
   }
 
-  /** 예수금 쓰기 직전 밀기(45-06 T2) — 골격. */
+  /**
+   * 예수금 쓰기 직전 밀기(45-06 · 게이트를 통과한 쓰기 직전에 45-07 이 부른다). 따로 판정하지 않는다 — 붙은 참여 대상 중 87 에 그
+   * 계좌가 있고 예수금 0 인 대상 × 다른 참여 출처마다 「전진」 표시 작업을 걸고 끝날 때까지 기다린다. 작업은 평소 `#runJob` 이라
+   * 출처 확정 위치 null 이면 그 출처는 쉬고(0건), ⑧ 이 (필요하면 epoch 변경 위치 설정 seq 0 을 먼저 보내고) 위치 p 를 정하면 ⑨ 가
+   * 증감 0 전진(seq = 출처 지금 epoch 확정 위치)을 보낸다 — 나중에 그 서버에 값을 넣어도 얼어 있던 구간이 그 값 위에 또 더해지지
+   * 않는다. 두 epoch 위치가 다 없는 대상은 쉼(멈춤 아님). reject 하지 않는다.
+   */
   async prepareWrite(broker: DmaBroker, accountNo: string): Promise<void> {
-    void broker;
-    void accountNo;
+    if (this.#closed || !this.#deps.store.ready) return;
+    const row = this.#deps.store.get(broker, accountNo);
+    if (row === undefined || !this.#isOnRow(row)) return;
+    const key = budgetSyncKey(row.broker, row.accountNo);
+    const waits: Promise<void>[] = [];
+    for (const target of row.members) {
+      const t = this.#live(target);
+      const acct = t?.accounts.get(key);
+      if (t === undefined || acct === undefined || t.dropped.has(key)) continue;
+      if (this.#budgetOf(target, t, key, acct) !== 0) continue;
+      for (const source of row.members) if (source !== target) waits.push(this.#schedule(target, row, source, true));
+    }
+    await Promise.all(waits);
   }
 
   close(): void {
@@ -590,14 +615,39 @@ export class BudgetSync {
   #afterCommitted(serverKey: string, e: JournalCommitted): void {
     const broker = this.#brokerOf(serverKey);
     if (broker === undefined || !this.#deps.store.ready) return;
-    const seen = new Set<string>();
-    for (const f of e.fills) {
-      const key = budgetSyncKey(broker, f.accountNo);
-      if (seen.has(key)) continue;
-      seen.add(key);
-      const row = this.#deps.store.get(broker, f.accountNo);
-      if (row !== undefined) this.#wakeAsSource(row, serverKey);
+    const fillKeys = new Set(e.fills.map((f) => budgetSyncKey(broker, f.accountNo)));
+    // 뒤처짐 전진(45-06) — 그 배치에 체결이 없던 켜진 계좌도 훑는다(계좌 · 서버 수가 작다). 출처 확정 위치 쌍은 이 깨움에서 한 번만
+    // 읽고, null 이면 전진을 보내지 않는다(옛 epoch seq 와 새 epoch 위치를 빼서 뒤처짐을 재지 않는다 · 검토 Blocker 2).
+    const pos = this.#deps.pipelines.get(serverKey)?.writer.committedPosition() ?? null;
+    for (const row of this.#deps.store.all()) {
+      if (row.broker !== broker || !this.#isOnRow(row) || !row.members.includes(serverKey)) continue;
+      const key = budgetSyncKey(row.broker, row.accountNo);
+      const hasFill = fillKeys.has(key);
+      for (const target of row.members) {
+        if (target === serverKey) continue;
+        const advance = this.#lagDue(target, key, serverKey, pos);
+        if (hasFill || advance) void this.#schedule(target, row, serverKey, advance);
+      }
     }
+  }
+
+  /**
+   * 뒤처짐 전진 판정(D-02 · gh-trade 에 알린 양) — 출처 확정 위치 쌍이 있고 · 대상 T 가 그 쌍 epoch 위치를 가졌고 · (쌍 seq − 위치) 가
+   * `BUDGET_SYNC_LAG_SEQ` 를 넘고 · (T, 계좌, S) 의 마지막 전진 예약 뒤 `BUDGET_SYNC_ADVANCE_MIN_MS` 가 지났을 때만 true(그 시각을
+   * 기록한다). 쌍 epoch 위치가 없는 대상(이전 epoch 위치만)은 재지 않는다 — 그 대상의 새 epoch 위치 설정은 평소 깨움 ⑧ 몫이다.
+   */
+  #lagDue(target: string, key: string, source: string, pos: { epoch: string; seq: number } | null): boolean {
+    if (pos === null || pos.epoch === "") return false;
+    const t = this.#live(target);
+    if (t === undefined || t.dropped.has(key)) return false;
+    const p = t.accounts.get(key)?.positions.get(pos.epoch);
+    if (p === undefined || BigInt(pos.seq) - p <= BigInt(BUDGET_SYNC_LAG_SEQ)) return false;
+    const k = `${target}|${key}|${source}`;
+    const now = this.#now();
+    const last = this.#lastAdvanceAt.get(k);
+    if (last !== undefined && now - last < BUDGET_SYNC_ADVANCE_MIN_MS) return false;
+    this.#lastAdvanceAt.set(k, now);
+    return true;
   }
 
   /** 출처 쌍이 생긴 뒤 — 그 출처가 참여한 켜진 계좌마다 1회(「아직 모름」 으로 쉬던 접속 직후 몫을 체결 없이 깨운다). */
@@ -619,13 +669,13 @@ export class BudgetSync {
     if (broker === undefined || !this.#deps.store.ready) return;
     for (const row of this.#deps.store.all()) {
       if (row.broker !== broker || !this.#isOnRow(row) || !row.members.includes(serverKey)) continue;
-      for (const source of row.members) this.#schedule(serverKey, row, source);
+      for (const source of row.members) void this.#schedule(serverKey, row, source);
     }
   }
 
   #wakeAsSource(row: BudgetSyncRow, source: string): void {
     if (!this.#isOnRow(row) || !row.members.includes(source)) return;
-    for (const target of row.members) this.#schedule(target, row, source);
+    for (const target of row.members) void this.#schedule(target, row, source);
   }
 
   #isOnRow(row: BudgetSyncRow): boolean {
@@ -634,38 +684,54 @@ export class BudgetSync {
 
   /**
    * 작업 키 `T|계좌 키|S` — 비행 중이면 「다시」 표시 하나로 접고(쌓지 않는다 · FIFO 굶김 방지), 아니면 바로 돌린다. 끝났을 때 표시가
-   * 있으면 한 번 더. 대상 = 출처 · 레지스트리 밖 · 꺼진 서버는 작업을 만들지 않는다.
+   * 있으면 한 번 더. 대상 = 출처 · 레지스트리 밖 · 꺼진 서버는 작업을 만들지 않는다(바로 풀린 Promise). `advance` 는 다음 실행에
+   * 「증감 0 + 전진」 표시를 얹는다(45-06). 돌려주는 Promise 는 이 요청을 반영한 실행(비행 중이면 그다음 실행)이 끝나면 풀린다 —
+   * reject 하지 않는다.
    */
-  #schedule(target: string, row: BudgetSyncRow, source: string): void {
-    if (this.#closed || target === source || !this.#isEnabled(target) || !this.#isEnabled(source)) return;
+  #schedule(target: string, row: BudgetSyncRow, source: string, advance = false): Promise<void> {
+    if (this.#closed || target === source || !this.#isEnabled(target) || !this.#isEnabled(source)) return Promise.resolve();
     const key = budgetSyncKey(row.broker, row.accountNo);
     const jobKey = `${target}|${key}|${source}`;
-    const running = this.#jobs.get(jobKey);
-    if (running !== undefined) {
-      running.dirty = true;
-      return;
-    }
-    const job = { dirty: false };
-    this.#jobs.set(jobKey, job);
-    void this.#drive(jobKey, job, { target, source, broker: row.broker, accountNo: row.accountNo, key });
+    return new Promise<void>((resolve) => {
+      const running = this.#jobs.get(jobKey);
+      if (running !== undefined) {
+        running.dirty = true;
+        if (advance) running.advance = true;
+        running.waiters.push(resolve);
+        return;
+      }
+      const job: Job = { dirty: false, advance, waiters: [resolve] };
+      this.#jobs.set(jobKey, job);
+      void this.#drive(jobKey, job, { target, source, broker: row.broker, accountNo: row.accountNo, key });
+    });
   }
 
-  /** 한 작업 키의 실행 — 예외는 여기서 끝난다(reject 하지 않는다) · 끝나면 비행 표시를 걷는다. */
-  async #drive(jobKey: string, job: { dirty: boolean }, ctx: JobCtx): Promise<void> {
+  /**
+   * 한 작업 키의 실행 — 예외는 여기서 끝난다(reject 하지 않는다) · 끝나면 비행 표시를 걷는다. 실행마다 그 시작 때까지 쌓인 표시
+   * (전진 · 기다림)를 가져가고, 끝나면 그 기다림을 푼다(실행 중 들어온 요청은 다음 실행 몫 — 이미 읽은 위치 · 예수금으로 끝나지 않게).
+   */
+  async #drive(jobKey: string, job: Job, ctx: JobCtx): Promise<void> {
     try {
       do {
         job.dirty = false;
+        const advance = job.advance;
+        job.advance = false;
+        const waiters = job.waiters;
+        job.waiters = [];
         try {
-          await this.#runJob(ctx);
+          await this.#runJob(ctx, advance);
         } catch (err) {
           logger.error(
             { target: ctx.target, source: ctx.source, account: maskAccountNo(ctx.accountNo), err: this.#scrub(err, ctx) },
             "[budget-sync] 전달 작업 예외 — 다음 깨움까지 쉰다",
           );
+        } finally {
+          for (const w of waiters) w();
         }
       } while (job.dirty && !this.#closed);
     } finally {
       this.#jobs.delete(jobKey);
+      for (const w of job.waiters) w(); // 닫힘으로 끝났으면 남은 기다림도 푼다
     }
   }
 
@@ -675,9 +741,10 @@ export class BudgetSync {
 
   /**
    * (T, 계좌, S) 작업 1회. 전제는 이 순서다 — 「아직 모름」(쉼)은 늘 「형식 오류」(멈춤)보다 먼저 거른다(검토 Blocker 1).
-   * 한 작업 안에서 출처 확정 위치 `pos` 는 한 번만 읽는다(같은 쌍으로 합산 · 송신 — 검토 Blocker 2).
+   * 한 작업 안에서 출처 확정 위치 `pos` 는 한 번만 읽는다(같은 쌍으로 합산 · 송신 — 검토 Blocker 2). `advance` = 「증감 0 + 전진」
+   * 표시(뒤처짐 · `prepareWrite` — 45-06): 합산이 0 이어도 위치를 `pos.seq` 까지 민다.
    */
-  async #runJob(ctx: JobCtx): Promise<void> {
+  async #runJob(ctx: JobCtx, advance = false): Promise<void> {
     const { target, source, broker, accountNo, key } = ctx;
     const account = maskAccountNo(accountNo);
     // ① 모드 on · T, S ∈ members
@@ -723,8 +790,21 @@ export class BudgetSync {
     // ⑧ 위치 판정 · 출처 epoch 변경 절차(45-06 — 예수금 0 대상도 여기 닿는다: ⑨ 는 늘 ⑧ 뒤)
     let after = await this.#positionOrEpochSwitch(ctx, row, acct, pos, budget === 0, prev, generation);
     if (after === null || this.#closed) return;
-    // ⑨ 예수금 0(미설정) 대상에는 보내지 않는다 — 늘 ⑧ 뒤(노트 relay 규칙 5 · 45-06 T2 가 증감 0 전진을 여기 더한다)
-    if (budget === 0) return;
+    // ⑨ 예수금 0(미설정) 대상에는 0 이 아닌 증감을 보내지 않는다 — 늘 ⑧ 뒤(노트 relay 규칙 5). 전진 표시가 없으면 쉼, 있으면 ⑧ 의
+    //    위치 p 에서 증감 0 전진만(합산을 부르지 않는다 · seq = 이 작업의 pos.seq · 45-06 T2).
+    if (budget === 0) {
+      const upto0 = BigInt(pos.seq);
+      if (!advance || upto0 <= after || this.#jobRow(ctx) === null) return;
+      const sent0 = await this.#sendAdjust(target, broker, accountNo, generation, {
+        budgetDeltaKrw: 0n,
+        budgetSyncEpoch: pos.epoch,
+        budgetSyncSeq: upto0,
+        budgetSyncPrevSeq: after,
+        budgetSyncSet: false,
+      });
+      if (sent0.kind === "sent" && !this.#closed) this.#applyResult(ctx, sent0, pos.epoch);
+      return;
+    }
     // ⑩ ~ ⑬ — code 17 이면 같은 pos 로 즉시 1회 더(작업당 1회)
     const upto = BigInt(pos.seq);
     for (let round = 0; round < 2; round += 1) {
@@ -747,7 +827,7 @@ export class BudgetSync {
       }
       if (this.#closed) return;
       this.#learnFills(source, key, pos.epoch, after, s.fills > 0 ? (s.lastFillSeq ?? upto) : null);
-      if (s.fills === 0 && s.deltaKrw === 0n) return;
+      if (s.fills === 0 && s.deltaKrw === 0n && !advance) return; // 전진 표시면 증감 0 op 11 로 위치를 민다(45-06)
       if (this.#jobRow(ctx) === null) return; // 합산 동안 멈춤 · 사람 멈춤
       const sent = await this.#sendAdjust(target, broker, accountNo, generation, {
         budgetDeltaKrw: s.deltaKrw,
