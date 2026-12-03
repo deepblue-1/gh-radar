@@ -289,6 +289,20 @@ describe('orderTabPiecesOf — 세그먼트 거름 · 정렬', () => {
     ]);
   });
 
+  it('LAUNCH_ORDER 밖 서버(KB117 · quick-261203-che)도 코스닥 묶음 → 코스피 묶음 — fire_base 가 섞여도 끊기지 않는다', () => {
+    const kb117 = [
+      piece({ ...A_KBQ[1]!, gateway: 'KB117', market: 'K' }),
+      piece({ ...N_KBQ[0]!, gateway: 'KB117', market: 'Q' }),
+      piece({ ...N_KBQ[1]!, gateway: 'KB117', market: 'K' }),
+      piece({ ...A_KBQ[1]!, gateway: 'KB117', market: 'Q' }),
+      piece({ ...A_KBQ[0]!, gateway: 'KB117', market: 'K' }),
+    ];
+    const out = orderTabPiecesOf(kb117, 'n0930');
+    expect(out.map((p) => p.market)).toEqual(['Q', 'Q', 'K', 'K', 'K']);
+    // 묶음 안은 기존 규칙(fire_base → fire_exchange → profile → wire).
+    expect(out.map((p) => p.fire_base)).toEqual(['09:00:27', '09:00:30', '09:00:27', '09:00:30', '09:00:30']);
+  });
+
   it('n0930 — A KRX 재확인 회차(09:00:29)도 싣는다 · 09:00:27 뒤 · 09:00:30 NXT 앞 (quick-261030-d7b)', () => {
     const out = orderTabPiecesOf([A_RECHECK_KBQ, ...all], 'n0930');
     expect(out.map((p) => fireLegLabelOf(p))).toEqual(['A 09:00:27 KRX→', 'A 09:00:29 KRX→', 'A NXT', 'N NXT', 'N NXT', 'N NXT']);

@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 
 import {
-  LAUNCH_ORDER,
+  LAUNCH_PANEL_MARKETS,
   launchServerLabelOf,
   type LaunchFire,
   type LaunchOpenArbPnlRow,
@@ -172,11 +172,14 @@ export function LaunchOrdersView({
   );
   const cards = useMemo(
     () =>
-      LAUNCH_ORDER.filter(([gateway]) => gateway === gw).map(([gateway, market]) => ({
-        gateway,
+      // 고른 서버 × (코스닥 → 코스피) — 레지스트리 서버(KB117 등 LAUNCH_ORDER 밖)도 카드 2장(quick-261203-che).
+      LAUNCH_PANEL_MARKETS.map((market) => ({
+        gateway: gw,
         market,
         model:
-          resp === null ? null : launchHeadCardOf({ gateway, market, fire, pieces: resp.pieces, heads: resp.heads }),
+          resp === null
+            ? null
+            : launchHeadCardOf({ gateway: gw, market, fire, pieces: resp.pieces, heads: resp.heads }),
       })),
     [resp, fire, gw],
   );
@@ -443,7 +446,7 @@ interface PieceGroup {
   pieces: LaunchPieceRow[];
 }
 
-/** 정렬된 탭 조각 → (서버, 시장) 묶음 — 순서는 입력 그대로(LAUNCH_ORDER 먼저 · 모르는 조합은 뒤). */
+/** 정렬된 탭 조각 → (서버, 시장) 묶음 — 순서는 입력 그대로(`orderTabPiecesOf` — 고른 서버 × (코스닥 → 코스피)). */
 function groupsOf(pieces: readonly LaunchPieceRow[]): PieceGroup[] {
   const out: PieceGroup[] = [];
   for (const p of pieces) {

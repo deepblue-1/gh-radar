@@ -4,7 +4,7 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 
 import {
   LAUNCH_FIRES,
-  LAUNCH_ORDER,
+  LAUNCH_PANEL_MARKETS,
   isLaunchTailProbe,
   isLaunchTailProbeFire,
   launchDaysOf,
@@ -76,7 +76,7 @@ import { CombinedMark, LaunchTailProbeLine } from './launch-tail-probe-bar';
  * - `LaunchMapTab` = 받기 · 상태(주문 내역 탭과 같은 alive effect 꼴). `fire` 또는 `range` 가 바뀔 때만 요청 1건 —
  *   칩 하나 · 세그먼트 하나 = 요청 1건(server 가 발사 기준 × 범위를 RPC 1회로 거른다).
  * - `LaunchMapView` = 순수 렌더. 컨트롤 줄(프리셋 칩 → 바로 오른쪽 발사 기준 세그먼트) → 범례 → 요약 카드 2장 →
- *   고른 서버(`gw`)의 시장 2패널(코스닥 → 코스피 · LAUNCH_ORDER 순 `LaunchGateChart`) → 푸터 한 줄.
+ *   고른 서버(`gw`)의 시장 2패널(고른 서버 × (코스닥 → 코스피) `LaunchGateChart`) → 푸터 한 줄.
  * - 서버(`gw` · quick-261107-iep)는 탭 줄 아래 서버 칩이 고르고 **클라이언트 필터**다 — 지도 · 계획 effect deps 에 넣지 않는다
  *   (서버 전환에 지도 · 계획 재요청 없음). 「적재 이력 없음」 은 응답 전체 기준 그대로(기존 기록 보존 — 범위를 서버별로
  *   좁히지 않는다). 범례 표식(방향 없음 · 탐침)은 고른 서버 조각만 보고 정한다(안 그린 표식을 범례가 말하지 않게).
@@ -545,12 +545,13 @@ interface MapPanel {
 }
 
 /**
- * 응답 → 고른 서버의 2패널(LAUNCH_ORDER 순 — 코스닥 → 코스피). 조각은 (서버, 시장)과 발사 거래소로 거른다(응답이 이미 발사
+ * 응답 → 고른 서버의 2패널(고른 서버 × (코스닥 → 코스피) · shared `LAUNCH_PANEL_MARKETS` · quick-261203-che). 조각은 (서버, 시장)과 발사 거래소로 거른다(응답이 이미 발사
  * 기준으로 걸러져 온다). 패널 계획(점선 · 줄 · 이력)은 `panelPlanOf` 한 벌.
  */
 function panelsOf(resp: LaunchMapResponse, gw: string, fire: LaunchFire, plan: LaunchPlanState): MapPanel[] {
   const exchange = LAUNCH_FIRES[fire].fire_exchange;
-  return LAUNCH_ORDER.filter(([gateway]) => gateway === gw).map(([gateway, market]) => {
+  const gateway = gw;
+  return LAUNCH_PANEL_MARKETS.map((market) => {
     const days = launchDaysOf(
       resp.pieces.filter((p) => p.gateway === gateway && p.market === market && p.fire_exchange === exchange),
     );

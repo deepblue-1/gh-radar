@@ -11,7 +11,6 @@ import type {
   LaunchPlanChangeRow,
   LaunchPlanResponse,
   LaunchPlanServer,
-  LaunchServer,
   LaunchTailProbe,
   LaunchTailProbeChangeRow,
 } from '@gh-radar/shared';
@@ -280,6 +279,26 @@ describe('LaunchMapView — 서버별(quick-261107-iep · 기존 기록 보존)'
     expect(kpi.textContent).toContain('교보119 코스닥 · 11일');
     expect(kpiNextOf(container, 'KYOBO119', 'Q')).toBe(`${M}526µs`);
     expect(within(panelOf(container, 'KYOBO119', 'K')).getByRole('heading', { name: '교보119 코스피' })).toBeInTheDocument();
+  });
+
+  it('KB117(레지스트리 서버 · LAUNCH_ORDER 밖 · quick-261203-che) → 패널 2개 코스닥 → 코스피 · 각 패널 KB117 조각만', () => {
+    // KB120 기록을 KB117 로 옮긴 응답 — KYOBO119 조각은 그대로 섞여 있다.
+    const toKb117 = <T extends { gateway: string }>(r: T): T => (r.gateway === 'KB120' ? { ...r, gateway: 'KB117' } : r);
+    const resp: LaunchMapResponse = { ...Q16_ALL, heads: Q16_ALL.heads.map(toKb117), pieces: Q16_ALL.pieces.map(toKb117) };
+    const kb = view();
+    const kbDots = Array.from(kb.container.querySelectorAll<HTMLElement>('[data-slot="launch-panel"]')).map(
+      (p) => p.querySelectorAll('[data-slot="launch-chart"] circle').length,
+    );
+    kb.unmount();
+    const { container } = view({ resp, gw: 'KB117' });
+    const ps = slots(container, 'launch-panel');
+    expect(ps.map((p) => `${p.dataset.gateway}|${p.dataset.market}`)).toEqual(['KB117|Q', 'KB117|K']);
+    // 패널마다 점 수 = 옮기기 전 KB120 패널 점 수(교보 조각은 섞이지 않는다).
+    expect(ps.map((p) => p.querySelectorAll('[data-slot="launch-chart"] circle').length)).toEqual(kbDots);
+    expect(kbDots.every((n) => n > 0)).toBe(true);
+    expect(within(ps[0]!).getByRole('heading', { name: 'KB117 코스닥' })).toBeInTheDocument();
+    expect(within(ps[1]!).getByRole('heading', { name: 'KB117 코스피' })).toBeInTheDocument();
+    expect(slots(container, 'launch-kpi').map((k) => k.dataset.gateway)).toEqual(['KB117', 'KB117']);
   });
 
   it('KYOBO112 → 패널 2개 「이 범위에 발사 없음」 · 요약 「교보112 코스닥 · 0일」', () => {
@@ -761,12 +780,12 @@ describe('LaunchMapTab — 저장 뒤 계획 다시 읽기(35 CR-01 결과 모�
   });
 
   /** 서버 칩 전환 대역 — `saveKbq` 가 띄운 탭을 그 gw 로 다시 그린다(LaunchClient 가 ?gw 를 바꾼 것과 같다). */
-  let switchGw: (gw: LaunchServer) => void = () => {};
+  let switchGw: (gw: string) => void = () => {};
 
   /** 지도 탭(gw KB120)을 띄우고 KB120 코스닥 편집 칸을 열어 2번을 −340 으로 바꾼 뒤 「저장」. */
   async function saveKbq(): Promise<HTMLElement> {
     vi.mocked(fetchLaunchMap).mockResolvedValue(Q16_ALL);
-    const tab = (gw: LaunchServer) => <LaunchMapTab gw={gw} fire="q16" range="all" onFire={vi.fn()} onRange={vi.fn()} />;
+    const tab = (gw: string) => <LaunchMapTab gw={gw} fire="q16" range="all" onFire={vi.fn()} onRange={vi.fn()} />;
     const { container, rerender } = render(tab('KB120'));
     switchGw = (gw) => rerender(tab(gw));
     await waitFor(() =>
@@ -1183,7 +1202,7 @@ describe('LaunchMapTab — 서버 전환(quick-261107-iep)', () => {
     vi.mocked(saveLaunchPlan).mockReset();
   });
 
-  const tab = (gw: LaunchServer) => <LaunchMapTab gw={gw} fire="q16" range="all" onFire={vi.fn()} onRange={vi.fn()} />;
+  const tab = (gw: string) => <LaunchMapTab gw={gw} fire="q16" range="all" onFire={vi.fn()} onRange={vi.fn()} />;
 
   async function mount() {
     vi.mocked(fetchLaunchMap).mockResolvedValue(Q16_ALL);
@@ -1268,7 +1287,7 @@ describe('LaunchMapTab — 탐침 저장(quick-261125-lju)', () => {
   const kPanel = (c: HTMLElement) => panelOf(c, 'KB120', 'K');
   const summaryK = (c: HTMLElement) => one(kPanel(c), '[data-slot="launch-tail-probe-summary"]').textContent;
   const chipInputs = (el: HTMLElement) => slots(el, 'launch-tail-probe-chip-input') as HTMLInputElement[];
-  const tab = (gw: LaunchServer, fire: 'q16' | 'n0930' = 'q16') => (
+  const tab = (gw: string, fire: 'q16' | 'n0930' = 'q16') => (
     <LaunchMapTab gw={gw} fire={fire} range="all" onFire={vi.fn()} onRange={vi.fn()} />
   );
 
@@ -1539,7 +1558,7 @@ describe('LaunchMapTab — 교보 09:00:30 N 공통 칸(인박스 261109-kyobo-n
     vi.mocked(saveLaunchPlan).mockReset();
   });
 
-  async function openN(gw: LaunchServer, market: 'K' | 'Q', plan: LaunchPlanResponse): Promise<HTMLElement> {
+  async function openN(gw: string, market: 'K' | 'Q', plan: LaunchPlanResponse): Promise<HTMLElement> {
     vi.mocked(fetchLaunchMap).mockResolvedValue(n0930());
     vi.mocked(fetchLaunchPlan).mockResolvedValue({ kind: 'ready', resp: plan });
     const { container } = render(

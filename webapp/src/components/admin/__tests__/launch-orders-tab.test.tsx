@@ -261,6 +261,31 @@ describe('LaunchOrdersView — 서버별(quick-261107-iep · 기존 기록 보�
   });
 });
 
+describe('LaunchOrdersView — 레지스트리 서버(quick-261203-che · KB117)', () => {
+  /** RESP 의 KB120 을 KB117 로 바꾸고 KB117 코스피 16:00 조각 하나를 더한 응답(LAUNCH_ORDER 밖 서버). */
+  const KB117_RESP: LaunchOrdersResponse = {
+    ...RESP,
+    heads: RESP.heads.map((h) => (h.gateway === 'KB120' ? { ...h, gateway: 'KB117' } : h)),
+    pieces: [
+      piece({ gateway: 'KB117', market: 'K', wire: 0, queued_id: 'K160000001', piece_idx: 0, sent_rel_us: -310, result: '접수' }),
+      ...RESP.pieces.map((p) => (p.gateway === 'KB120' ? { ...p, gateway: 'KB117' } : p)),
+    ],
+  };
+
+  it('gw=KB117 → 16:00 카드 2장 코스닥 → 코스피 · 서버 라벨 KB117 · 묶음도 코스닥 → 코스피', () => {
+    const { container } = view({ resp: KB117_RESP, gw: 'KB117' });
+    const cards = cardsOf(container);
+    expect(cards.map((c) => `${c.dataset.gateway}|${c.dataset.market}`)).toEqual(['KB117|Q', 'KB117|K']);
+    expect(cards[0]).toHaveTextContent('KB117 코스닥');
+    expect(cards[0]).toHaveTextContent('3조각 · Q16');
+    expect(cards[1]).toHaveTextContent('KB117 코스피');
+    expect(cards[1]).toHaveTextContent('1조각 · Q16');
+    const groups = Array.from(container.querySelectorAll<HTMLElement>('[data-slot="launch-group"]'));
+    expect(groups.map((g) => `${g.dataset.gateway}|${g.dataset.market}`)).toEqual(['KB117|Q', 'KB117|K']);
+    expect(container.querySelector('[data-gateway="KYOBO119"]')).toBeNull();
+  });
+});
+
 describe('LaunchOrdersView — 빈 상태 · 오류', () => {
   it('dates [] → 이력 0 문구', () => {
     view({ resp: { dates: [], date: null, heads: [], pieces: [] } });

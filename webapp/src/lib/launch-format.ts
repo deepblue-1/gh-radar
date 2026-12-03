@@ -4,7 +4,8 @@
  * 화면 정본 = `.planning/phases/35-launch-gate/reference/mockup-launch-orders.html`. 순수 함수만 둔다(React 없음).
  *
  * ① 숫자 표기 — 음수 부호는 U+2212(MINUS) · 천 단위 ko-KR · 양수는 「+」. null 은 전부 「—」.
- * ② 경계 폴백 · 패널 순서는 shared `launchDaysOf` · `LAUNCH_ORDER` 한 벌(경계 지도와 같은 규칙 — 두 번째 구현 금지).
+ * ② 경계 폴백 · 패널 순서는 shared `launchDaysOf` · `LAUNCH_ORDER` · `LAUNCH_PANEL_MARKETS` 한 벌(경계 지도와 같은 규칙 — 두 번째
+ *    구현 금지 · 화면 패널 = 고른 서버 × (코스닥 → 코스피) · quick-261203-che).
  *    라벨은 서버 라벨(「KB120 코스닥」 · 「교보119 코스피」 — shared `launchServerLabelOf` · quick-261107-iep).
  * ③ 카드 모델은 **머리 우선 · 조각 폴백**이다. 결과 수는 언제나 탭 조각에서 센다(표와 같은 수).
  * ④ 대기열 열(quick-261103-pei) = 목업 `.planning/sketches/027-launch-queue-position/index.html` 변형 A(`q16A` · `nA` 문구) —
@@ -15,6 +16,7 @@
 import {
   LAUNCH_FIRE_KEYS,
   LAUNCH_ORDER,
+  LAUNCH_PANEL_MARKETS,
   brokerOfServerKey,
   isLaunchAccept,
   isLaunchFireBaseOf,
@@ -141,7 +143,17 @@ function orderIndexOf(gateway: string, market: string): number {
 
 const cmp = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
 
-/** 세그먼트 조각 — 정렬 = LAUNCH_ORDER 묶음 → fire_base → fire_exchange → profile → wire. 입력은 바꾸지 않는다. */
+/** 화면 패널 시장 순위(코스닥 → 코스피 · shared `LAUNCH_PANEL_MARKETS`) — 목록 밖 시장은 맨 뒤. */
+function panelMarketIndexOf(market: string): number {
+  const i = (LAUNCH_PANEL_MARKETS as readonly string[]).indexOf(market);
+  return i === -1 ? LAUNCH_PANEL_MARKETS.length : i;
+}
+
+/**
+ * 세그먼트 조각 — 정렬 = LAUNCH_ORDER 묶음 → 서버 → 시장(코스닥 → 코스피) → fire_base → fire_exchange → profile → wire.
+ * LAUNCH_ORDER 밖 레지스트리 서버(KB117 · quick-261203-che)도 시장 순위로 코스닥 묶음 → 코스피 묶음(카드 순서와 같다).
+ * 입력은 바꾸지 않는다.
+ */
 export function orderTabPiecesOf<P extends LaunchPieceRow>(pieces: readonly P[], fire: LaunchFire): P[] {
   return pieces
     .filter((p) => isOrderTabRow(p, fire))
@@ -149,6 +161,7 @@ export function orderTabPiecesOf<P extends LaunchPieceRow>(pieces: readonly P[],
       (a, b) =>
         orderIndexOf(a.gateway, a.market) - orderIndexOf(b.gateway, b.market) ||
         cmp(a.gateway, b.gateway) ||
+        panelMarketIndexOf(a.market) - panelMarketIndexOf(b.market) ||
         cmp(a.market, b.market) ||
         cmp(a.fire_base, b.fire_base) ||
         cmp(a.fire_exchange, b.fire_exchange) ||
