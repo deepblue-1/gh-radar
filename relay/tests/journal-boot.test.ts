@@ -544,9 +544,11 @@ describe("다중 업스트림 (quick-260929-c8e)", () => {
         // `quote` — 시세 전용 공유 연결 상태(Phase 26 D-02 · 26-12). quote 연결은 비밀이 있으면 늘 결선된다.
         // `brokers` — 증권사별 주문 서버 저널(Phase 29 · uptime 고정 JSONPath). env 모드 KB 단독이면 KB 1키.
         // `adminConns` — 서버별 admin 연결(Phase 29-08 · 본문 전용). enabled 서버가 있으면 늘 결선된다.
+        // `budgetSync` — 예수금 동기화 진단 계수(Phase 45 · 45-17 · 본문 전용 · 503 밖). 늘 결선된다.
         [
           "adminConns",
           "brokers",
+          "budgetSync",
           "dma",
           "everReadyCount",
           "journal",

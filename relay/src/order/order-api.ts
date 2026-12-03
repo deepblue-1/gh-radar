@@ -58,6 +58,7 @@ import type { SessionStats } from "../dma/session-manager.js";
 import type { JournalHealth } from "../journal/types.js";
 import { journalAlerting } from "../journal/status.js";
 import { quoteAlerting, type QuoteHealth } from "../quote/status.js";
+import type { BudgetSyncHealth } from "../admin/budget-sync.js";
 
 // ============================================================
 // 계약
@@ -151,6 +152,13 @@ export type OrderApiDeps = {
    * 꺼진 서버로의 지정은 남지만 그 계좌는 기본 서버로 간다(G-1 규칙)라 거짓 경보다. 미주입 = 모두 켜짐(종전). 요청마다 부른다.
    */
   serverDisabled?: (serverKey: string) => boolean;
+  /**
+   * 서버 간 예수금 동기화 진단 계수 (Phase 45 · 45-17 · `BudgetSync.health()`). 주면 본문 `budgetSync` 로 그대로 싣는다 — 계수 ·
+   * `storeReady` · 옛 빌드 서버 키 목록(`legacyServerKeys` — `adminConns` 와 같은 운영 이름)뿐, 계좌번호 · 사용자 식별자 없음.
+   * **본문 전용 · 503 판정 밖 · D-16 — uptime 알림 정책과 연결하지 않는다**(동기화가 멈춰도 시세 · 주문 · 저널은 멀쩡하다 · 멈춤은
+   * 계좌 메뉴가 보인다). 요청마다 부른다. 주지 않으면 키가 없다.
+   */
+  budgetSync?: () => BudgetSyncHealth;
   /** 시각 주입구 — 테스트가 장중/장 밖을 흉내낸다. 기본 `new Date()`. */
   now?: () => Date;
   /**
@@ -227,6 +235,11 @@ export type HealthPayload = {
    * 레지스트리 꺼진 서버 항목은 `{ …, alerting: false, disabled: true }` — 경보 아님(29-55 GC-13).
    */
   accountOrderServers?: Record<string, AccountOrderServerHealth>;
+  /**
+   * 서버 간 예수금 동기화 진단 계수 (Phase 45 · D-16 · 사실 13) — `BudgetSyncHealth` 12키 그대로(계좌 · 사용자 식별자 없음 · 서버 키
+   * 목록 `legacyServerKeys` 하나). 503 판정 밖 · uptime 알림과 무관. 원천이 없으면 필드 자체가 없다. 읽는 법은 `infra/relay/README.md`.
+   */
+  budgetSync?: BudgetSyncHealth;
 };
 
 // ============================================================
@@ -491,6 +504,8 @@ export function createOrderApi(deps: OrderApiDeps): Express {
       ...(quote !== undefined ? { quote } : {}),
       ...(adminConns !== undefined ? { adminConns } : {}),
       ...(accountOrderServers !== undefined ? { accountOrderServers } : {}),
+      // Phase 45 — 예수금 동기화 계수(본문 전용 · 위 healthy 식 밖 · D-16).
+      ...(deps.budgetSync !== undefined ? { budgetSync: deps.budgetSync() } : {}),
     };
 
     res.status(healthy ? 200 : 503).json(payload);

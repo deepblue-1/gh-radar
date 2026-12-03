@@ -64,6 +64,19 @@
  *   M5  KB121 87 에 tr01 계좌 X · Y(둘 다 의도 없음) → X 만 remove → op 4 X 1건만 · op 2 없음 · Y 는 87 에 남는다(D-23 ⑤)
  *   M6  KB121 BUSY(X) → KB121 failed + 서버 문구 · X@KB121 removing 행이 남는다 · 그래도 200
  *   M7  remove 원천 0건 → 409 NOT_SERVER_ONLY · 44 0건 · 재적재 0회
+ *
+ * 잠그는 것 (Phase 45 45-17 — 계좌 단위 예수금 · 기준점 · 멈춤 경로 · 게이트 거절 두 code · account-costs 동기화 상태):
+ *   Y1  PUT /accounts/:broker/:accountNo/budget → 게이트 1회 → 대상 서버마다 op 6 → 200 { results } · 감사 1줄(dma 없음 · 마스킹)
+ *   Y2  게이트 거절 사유 → 409 code(`budgetSyncGateCodeOf` — recent_fill · lagging · basis_changed = BUDGET_SYNC_BUSY /
+ *       booting · journal = BUDGET_SYNC_NOT_READY) · 44 0건 · 감사 rejected 1줄(사유 포함)
+ *   Y3  바디 위반 → 400 · 게이트 0회 · 44 0건 / only · basis 는 dispatcher 로 그대로
+ *   Y4  POST …/budget-gate → 통과 200 { ok: true } · 거절 409 두 code · 44 0건
+ *   Y5  POST …/budget-sync/baseline → 200 { ok: true, results } · 빈 배열 그대로 · 0 은 400 · 거절 409 · 표 쓰기 실패 503
+ *   Y6  POST …/budget-sync/pause → 200 { ok: true } · NOT_ON 409 · STORE_FAILED 503 · booting NOT_READY 409
+ *   Y7  budgetSync 결선 없음 → 새 경로 넷 503 BUDGET_SYNC_UNAVAILABLE
+ *   Y8  옛 사용자 단위 예수금 경로의 게이트 거절도 409 두 code(감사 rejected)
+ *   Y9  GET /account-costs — budgetSync(states · null 이면 키 없음) · offline(켜진 서버 중 87 모름 · 늘 실림) ·
+ *       liveBudget 원천 = hub 67 과 86 중 더 최근(`newerLiveBudget`) → 87 보다 늦을 때만
  */
 import { randomBytes } from "node:crypto";
 import http from "node:http";
@@ -73,7 +86,14 @@ import { maskDmaUserId } from "@gh-radar/shared";
 
 import { AppAccess } from "../src/access/app-access.js";
 import { AdminConn } from "../src/admin/admin-conn.js";
-import { createAdminRouter, type AdminApiDeps } from "../src/admin/admin-api.js";
+import { createAdminRouter, newerLiveBudget, type AdminApiDeps } from "../src/admin/admin-api.js";
+import {
+  BudgetSyncBusyError,
+  BudgetSyncNotOnError,
+  BudgetSyncStoreError,
+  type BudgetSync,
+  type BudgetSyncBusyReason,
+} from "../src/admin/budget-sync.js";
 import { AdminDispatcher } from "../src/admin/dispatcher.js";
 import { AdminIntentStore } from "../src/admin/intent-store.js";
 import { LAUNCH_PLAN_READ_DEADLINE_MS, LaunchPlanService } from "../src/admin/launch-plan.js";
@@ -186,7 +206,12 @@ type HarnessOptions = {
   kyoboAdmin?: boolean;
   /** hub 67 live 예수금 대역(Phase 36 D-05). 기본 주입 없음. */
   liveBudget?: (serverKey: string, accountNo: string) => LiveBudget | null;
+  /** 예수금 동기화 대역(Phase 45 · 45-17) — dispatcher(게이트) · 라우터(기준점 · 멈춤 · 상태) 둘 다에 넣는다. 기본 주입 없음. */
+  budgetSync?: SyncDouble;
 };
+
+/** 예수금 동기화 대역 — dispatcher 가 쓰는 넷 + 라우터가 쓰는 셋. */
+type SyncDouble = Pick<BudgetSync, "gate" | "prepareWrite" | "copyOnAdd" | "modeOf" | "baseline" | "pause" | "states">;
 
 async function startHarness(opts: HarnessOptions = {}): Promise<Harness> {
   const credKey = randomBytes(32).toString("base64");
@@ -235,7 +260,14 @@ async function startHarness(opts: HarnessOptions = {}): Promise<Harness> {
     reload: () => Promise.resolve({ ok: true, revoked: [] as string[] }),
     entryOf: () => undefined,
   };
-  const dispatcher = new AdminDispatcher({ store, pipelines, registry, credKey, access });
+  const dispatcher = new AdminDispatcher({
+    store,
+    pipelines,
+    registry,
+    credKey,
+    access,
+    ...(opts.budgetSync !== undefined ? { budgetSync: opts.budgetSync } : {}),
+  });
   const orderServersReload = vi.fn<() => Promise<{ ok: boolean }>>(opts.orderServersReload ?? (() => Promise.resolve({ ok: true })));
   const router = createAdminRouter({
     store,
@@ -257,6 +289,7 @@ async function startHarness(opts: HarnessOptions = {}): Promise<Harness> {
     ...(opts.staleStrategies !== undefined ? { staleStrategies: opts.staleStrategies } : {}),
     orderServers: { reload: orderServersReload },
     ...(opts.liveBudget !== undefined ? { liveBudget: opts.liveBudget } : {}),
+    ...(opts.budgetSync !== undefined ? { budgetSync: opts.budgetSync } : {}),
   });
 
   const app = createOrderApi({
@@ -2616,5 +2649,373 @@ describe("quick-261107-moq 「서버에만 있음」 계좌 — 연결 · 서버
       expect(((await res.json()) as { error: { code: string } }).error.code).toBe("VALIDATION_FAILED");
     }
     expect(h.db.callsTo(RPC)).toHaveLength(0);
+  });
+});
+
+describe("P45 계좌 단위 예수금 · 기준점 · 멈춤 경로 (45-17)", () => {
+  const ACC = "1234567801";
+  const BASE = `/internal/admin/accounts/KB/${ACC}`;
+  let h: Harness | undefined;
+  let logs: LogCall[];
+
+  /** 게이트 · 기준점 · 멈춤 · 상태 대역 — 기본 게이트 통과(KB120 · KB121 붙음) · states 빈 표. */
+  function syncDouble(over: Partial<SyncDouble> = {}): SyncDouble & {
+    gate: Mock<SyncDouble["gate"]>;
+    prepareWrite: Mock<SyncDouble["prepareWrite"]>;
+    baseline: Mock<SyncDouble["baseline"]>;
+    pause: Mock<SyncDouble["pause"]>;
+    states: Mock<SyncDouble["states"]>;
+  } {
+    return {
+      gate: vi.fn<SyncDouble["gate"]>(over.gate ?? (() => Promise.resolve({ gated: true, targets: ["KB120", "KB121"], offline: [] }))),
+      prepareWrite: vi.fn<SyncDouble["prepareWrite"]>(over.prepareWrite ?? (() => Promise.resolve())),
+      copyOnAdd: vi.fn<SyncDouble["copyOnAdd"]>(over.copyOnAdd ?? (() => Promise.resolve("not_on" as const))),
+      modeOf: vi.fn<SyncDouble["modeOf"]>(over.modeOf ?? (() => "off" as const)),
+      baseline: vi.fn<SyncDouble["baseline"]>(over.baseline ?? (() => Promise.resolve({ results: [] }))),
+      pause: vi.fn<SyncDouble["pause"]>(over.pause ?? (() => Promise.resolve())),
+      states: vi.fn<SyncDouble["states"]>(over.states ?? (() => ({}))),
+    };
+  }
+
+  const rejectWith = (reason: BudgetSyncBusyReason) => () => Promise.reject(new BudgetSyncBusyError(reason));
+
+  /** tr01 을 KB120 · KB121 에 만든 하네스(그 계좌가 두 서버 87 에 있다). */
+  async function seeded(opts: HarnessOptions = {}): Promise<Harness> {
+    logs = await spyLogs();
+    const harness = await startHarness(opts);
+    expect((await call(harness, "POST", "/internal/admin/dma-users", createBody())).status).toBe(200);
+    logs.length = 0;
+    return harness;
+  }
+
+  const auditLines = () =>
+    logs.filter((c) => c.level === "info" && c.args[1] === "[admin-audit] Admin 변경 요청").map((c) => c.args[0] as Record<string, unknown>);
+  const sent = (harness: Harness) => [harness.commands("KB120").length, harness.commands("KB121").length];
+  const codeOf = async (res: Response) => ((await res.json()) as { error: { code: string } }).error.code;
+
+  afterEach(async () => {
+    await h?.close();
+    h = undefined;
+    vi.restoreAllMocks();
+  });
+
+  /** 사유 → 기대 code(검토 Warning 3 — 두 무리). */
+  const REASONS: ReadonlyArray<[BudgetSyncBusyReason, string]> = [
+    ["recent_fill", "BUDGET_SYNC_BUSY"],
+    ["lagging", "BUDGET_SYNC_BUSY"],
+    ["basis_changed", "BUDGET_SYNC_BUSY"],
+    ["journal", "BUDGET_SYNC_NOT_READY"],
+    ["booting", "BUDGET_SYNC_NOT_READY"],
+  ];
+
+  it("Y1 PUT …/budget → 게이트 1회 → 대상 서버마다 op 6 → 200 { results } · 감사 1줄(dma 없음 · 계좌 마스킹)", async () => {
+    const sync = syncDouble();
+    h = await seeded({ budgetSync: sync });
+    const res = await call(h, "PUT", `${BASE}/budget`, { budgetKrw: 1000, registered: ["KB120"] });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({
+      results: [
+        { server: "KB120", outcome: "ok", usersRev: "3" },
+        { server: "KB121", outcome: "ok", usersRev: "3" },
+      ],
+    });
+    expect(sync.gate).toHaveBeenCalledTimes(1);
+    expect(sync.gate).toHaveBeenCalledWith("KB", ACC, { registered: ["KB120"] });
+    expect(sync.prepareWrite).toHaveBeenCalledTimes(1);
+    for (const key of ["KB120", "KB121"]) {
+      expect(h.commands(key).at(-1)).toMatchObject({ op: 6, budgetKrw: 1000n, account: { accountNo: ACC } });
+    }
+    const lines = auditLines();
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toMatchObject({
+      admin: ADMIN,
+      route: "PUT /accounts/:broker/:accountNo/budget",
+      broker: "KB",
+      account: "123456****",
+      budgetKrw: 1000,
+      servers: [
+        { server: "KB120", outcome: "ok" },
+        { server: "KB121", outcome: "ok" },
+      ],
+    });
+    expect(lines[0]).not.toHaveProperty("dma");
+    expect(stringify(logs.map((c) => c.args))).not.toContain(ACC);
+  });
+
+  it("Y2 게이트 거절 → 사유대로 409 BUDGET_SYNC_BUSY · BUDGET_SYNC_NOT_READY · 44 0건 · 감사 rejected 1줄(사유)", async () => {
+    let reason: BudgetSyncBusyReason = "recent_fill";
+    const sync = syncDouble({ gate: () => Promise.reject(new BudgetSyncBusyError(reason)) });
+    h = await seeded({ budgetSync: sync });
+    const before = sent(h);
+    for (const [r, code] of REASONS) {
+      reason = r;
+      const res = await call(h, "PUT", `${BASE}/budget`, { budgetKrw: 1000, registered: ["KB120", "KB121"] });
+      expect(res.status, r).toBe(409);
+      expect(await codeOf(res), r).toBe(code);
+    }
+    expect(sent(h)).toEqual(before);
+    expect(sync.prepareWrite).not.toHaveBeenCalled();
+    const lines = auditLines();
+    expect(lines.map((l) => l.rejected)).toEqual(REASONS.map(([, code]) => code));
+    expect(lines.map((l) => l.reason)).toEqual(REASONS.map(([r]) => r));
+    expect(lines[0]).toMatchObject({ route: "PUT /accounts/:broker/:accountNo/budget", account: "123456****" });
+  });
+
+  it("Y3 바디 위반(문자열 금액 · 음수 · 추가 키 · registered 아님 · basis 위반) → 400 · 게이트 0회 · 44 0건 · 감사 없음", async () => {
+    const sync = syncDouble();
+    h = await seeded({ budgetSync: sync });
+    const before = sent(h);
+    for (const body of [
+      { budgetKrw: "1000", registered: ["KB120"] },
+      { budgetKrw: -1, registered: ["KB120"] },
+      { budgetKrw: 1.5, registered: ["KB120"] },
+      { budgetKrw: 1000, registered: ["KB120"], extra: true },
+      { budgetKrw: 1000, registered: "KB120" },
+      { budgetKrw: 1000 },
+      { budgetKrw: 1000, registered: [""] },
+      { budgetKrw: 1000, registered: ["KB120"], basis: { serverKey: "KB120", budgetKrw: -1 } },
+      { budgetKrw: 1000, registered: ["KB120"], basis: { serverKey: "KB120", budgetKrw: 1, extra: 1 } },
+    ]) {
+      const res = await call(h, "PUT", `${BASE}/budget`, body);
+      expect(res.status, JSON.stringify(body)).toBe(400);
+      expect(await codeOf(res)).toBe("VALIDATION_FAILED");
+    }
+    expect(sync.gate).not.toHaveBeenCalled();
+    expect(sent(h)).toEqual(before);
+    expect(auditLines()).toEqual([]);
+  });
+
+  it("Y3b only · basis 는 dispatcher 로 그대로 — 게이트에 basis · 전체 registered, op 6 은 only 서버만", async () => {
+    const sync = syncDouble();
+    h = await seeded({ budgetSync: sync });
+    const before = sent(h);
+    const res = await call(h, "PUT", `${BASE}/budget`, {
+      budgetKrw: 500,
+      registered: ["KB120", "KB121"],
+      only: ["KB121"],
+      basis: { serverKey: "KB120", budgetKrw: 0 },
+    });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ results: [{ server: "KB121", outcome: "ok", usersRev: "3" }] });
+    expect(sync.gate).toHaveBeenCalledWith("KB", ACC, { registered: ["KB120", "KB121"], basis: { serverKey: "KB120", budgetKrw: 0 } });
+    expect(sent(h)).toEqual([before[0], before[1]! + 1]);
+  });
+
+  it("Y4 POST …/budget-gate → 통과 200 { ok: true } · 거절 409 사유대로 두 code · 44 0건", async () => {
+    let gate: SyncDouble["gate"] = () => Promise.resolve({ gated: true, targets: ["KB120"], offline: [] });
+    const sync = syncDouble({ gate: (...a) => gate(...a) });
+    h = await seeded({ budgetSync: sync });
+    const before = sent(h);
+
+    const ok = await call(h, "POST", `${BASE}/budget-gate`, { registered: ["KB120"] });
+    expect(ok.status).toBe(200);
+    expect(await ok.json()).toEqual({ ok: true });
+    expect(sync.gate).toHaveBeenCalledWith("KB", ACC, { registered: ["KB120"] });
+
+    gate = rejectWith("recent_fill");
+    const busy = await call(h, "POST", `${BASE}/budget-gate`, { registered: ["KB120"] });
+    expect(busy.status).toBe(409);
+    expect(await codeOf(busy)).toBe("BUDGET_SYNC_BUSY");
+
+    gate = rejectWith("journal");
+    const notReady = await call(h, "POST", `${BASE}/budget-gate`, { registered: ["KB120"] });
+    expect(notReady.status).toBe(409);
+    expect(await codeOf(notReady)).toBe("BUDGET_SYNC_NOT_READY");
+
+    for (const body of [{}, { registered: ["KB120"], extra: 1 }, { registered: "KB120" }]) {
+      expect((await call(h, "POST", `${BASE}/budget-gate`, body)).status, JSON.stringify(body)).toBe(400);
+    }
+    expect(sent(h)).toEqual(before);
+    expect(sync.prepareWrite).not.toHaveBeenCalled();
+    expect(auditLines().map((l) => l.rejected ?? "ok")).toEqual(["ok", "BUDGET_SYNC_BUSY", "BUDGET_SYNC_NOT_READY"]);
+  });
+
+  it("Y5 POST …/budget-sync/baseline → 200 { ok: true, results } · 받은 값 · 등록 서버 · 요청자 그대로", async () => {
+    const results = [
+      { server: "KB120", outcome: "ok" as const },
+      { server: "KB121", outcome: "ok" as const },
+    ];
+    const sync = syncDouble({ baseline: () => Promise.resolve({ results }) });
+    h = await seeded({ budgetSync: sync });
+    const res = await call(h, "POST", `${BASE}/budget-sync/baseline`, { budgetKrw: 387_401_657, registered: ["KB120", "KB121"] });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ ok: true, results });
+    expect(sync.baseline).toHaveBeenCalledWith("KB", ACC, { budgetKrw: 387_401_657, registered: ["KB120", "KB121"], by: ADMIN });
+    const lines = auditLines();
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toMatchObject({
+      route: "POST /accounts/:broker/:accountNo/budget-sync/baseline",
+      account: "123456****",
+      budgetKrw: 387_401_657,
+      servers: [
+        { server: "KB120", outcome: "ok" },
+        { server: "KB121", outcome: "ok" },
+      ],
+    });
+  });
+
+  it("Y5b baseline — 옛 빌드 서버로 켜지지 않음 { results: [] } → 200 { ok: true, results: [] } (구 서버 규칙 ② (가))", async () => {
+    h = await seeded({ budgetSync: syncDouble({ baseline: () => Promise.resolve({ results: [] }) }) });
+    const res = await call(h, "POST", `${BASE}/budget-sync/baseline`, { budgetKrw: 1, registered: ["KB120"] });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ ok: true, results: [] });
+  });
+
+  it("Y5c baseline — 0 · 문자열 · 추가 키 → 400(대역 0회) · 거절 사유대로 409 · 켬 표 쓰기 실패 503 BUDGET_SYNC_STORE_FAILED", async () => {
+    let baseline: SyncDouble["baseline"] = () => Promise.resolve({ results: [] });
+    const sync = syncDouble({ baseline: (...a) => baseline(...a) });
+    h = await seeded({ budgetSync: sync });
+    for (const body of [
+      { budgetKrw: 0, registered: ["KB120"] },
+      { budgetKrw: "1", registered: ["KB120"] },
+      { budgetKrw: 1, registered: ["KB120"], extra: 1 },
+      { budgetKrw: 1 },
+    ]) {
+      const res = await call(h, "POST", `${BASE}/budget-sync/baseline`, body);
+      expect(res.status, JSON.stringify(body)).toBe(400);
+    }
+    expect(sync.baseline).not.toHaveBeenCalled();
+
+    for (const [r, code] of REASONS) {
+      baseline = rejectWith(r);
+      const res = await call(h, "POST", `${BASE}/budget-sync/baseline`, { budgetKrw: 1, registered: ["KB120"] });
+      expect(res.status, r).toBe(409);
+      expect(await codeOf(res), r).toBe(code);
+    }
+
+    baseline = () => Promise.reject(new BudgetSyncStoreError("dma_budget_sync_accounts upsert 실패 — 비밀 원문"));
+    const store = await call(h, "POST", `${BASE}/budget-sync/baseline`, { budgetKrw: 1, registered: ["KB120"] });
+    expect(store.status).toBe(503);
+    const body = (await store.json()) as { error: { code: string; message: string } };
+    expect(body.error.code).toBe("BUDGET_SYNC_STORE_FAILED");
+    expect(body.error.message).not.toContain("비밀 원문");
+    expect(auditLines().at(-1)).toMatchObject({ rejected: "BUDGET_SYNC_STORE_FAILED" });
+  });
+
+  it("Y6 POST …/budget-sync/pause {} → 200 { ok: true } · NOT_ON 409 · STORE_FAILED 503 · booting NOT_READY 409 · 추가 키 400", async () => {
+    let pause: SyncDouble["pause"] = () => Promise.resolve();
+    const sync = syncDouble({ pause: (...a) => pause(...a) });
+    h = await seeded({ budgetSync: sync });
+
+    const ok = await call(h, "POST", `${BASE}/budget-sync/pause`, {});
+    expect(ok.status).toBe(200);
+    expect(await ok.json()).toEqual({ ok: true });
+    expect(sync.pause).toHaveBeenCalledWith("KB", ACC, ADMIN);
+
+    pause = () => Promise.reject(new BudgetSyncNotOnError());
+    const notOn = await call(h, "POST", `${BASE}/budget-sync/pause`, {});
+    expect(notOn.status).toBe(409);
+    expect(await codeOf(notOn)).toBe("BUDGET_SYNC_NOT_ON");
+
+    pause = () => Promise.reject(new BudgetSyncStoreError("표 쓰기 실패"));
+    const store = await call(h, "POST", `${BASE}/budget-sync/pause`, {});
+    expect(store.status).toBe(503);
+    expect(await codeOf(store)).toBe("BUDGET_SYNC_STORE_FAILED");
+
+    pause = rejectWith("booting");
+    const booting = await call(h, "POST", `${BASE}/budget-sync/pause`, {});
+    expect(booting.status).toBe(409);
+    expect(await codeOf(booting)).toBe("BUDGET_SYNC_NOT_READY");
+
+    expect((await call(h, "POST", `${BASE}/budget-sync/pause`, { extra: 1 })).status).toBe(400);
+    expect(sync.pause).toHaveBeenCalledTimes(4);
+    expect(auditLines().map((l) => l.rejected ?? "ok")).toEqual([
+      "ok",
+      "BUDGET_SYNC_NOT_ON",
+      "BUDGET_SYNC_STORE_FAILED",
+      "BUDGET_SYNC_NOT_READY",
+    ]);
+    expect(auditLines()[0]).toMatchObject({ route: "POST /accounts/:broker/:accountNo/budget-sync/pause", account: "123456****" });
+  });
+
+  it("Y7 budgetSync 결선 없음 → 새 경로 넷 503 BUDGET_SYNC_UNAVAILABLE · 44 0건", async () => {
+    h = await seeded();
+    const before = sent(h);
+    for (const [method, path, body] of [
+      ["PUT", `${BASE}/budget`, { budgetKrw: 1, registered: ["KB120"] }],
+      ["POST", `${BASE}/budget-gate`, { registered: ["KB120"] }],
+      ["POST", `${BASE}/budget-sync/baseline`, { budgetKrw: 1, registered: ["KB120"] }],
+      ["POST", `${BASE}/budget-sync/pause`, {}],
+    ] as const) {
+      const res = await call(h, method, path, body);
+      expect(res.status, path).toBe(503);
+      expect(await codeOf(res), path).toBe("BUDGET_SYNC_UNAVAILABLE");
+    }
+    expect(sent(h)).toEqual(before);
+  });
+
+  it("Y8 옛 사용자 단위 PUT /dma-users/:dma/…/budget 의 게이트 거절 → 409 BUDGET_SYNC_BUSY · booting → BUDGET_SYNC_NOT_READY · 감사 rejected", async () => {
+    let reason: BudgetSyncBusyReason = "recent_fill";
+    h = await seeded({ budgetSync: syncDouble({ gate: () => Promise.reject(new BudgetSyncBusyError(reason)) }) });
+    const before = sent(h);
+    const OLD = `/internal/admin/dma-users/tr01/accounts/KB/${ACC}/budget`;
+    const busy = await call(h, "PUT", OLD, { budgetKrw: 1000 });
+    expect(busy.status).toBe(409);
+    expect(await codeOf(busy)).toBe("BUDGET_SYNC_BUSY");
+    reason = "booting";
+    const notReady = await call(h, "PUT", OLD, { budgetKrw: 1000 });
+    expect(notReady.status).toBe(409);
+    expect(await codeOf(notReady)).toBe("BUDGET_SYNC_NOT_READY");
+    expect(sent(h)).toEqual(before);
+    expect(auditLines().map((l) => [l.route, l.dma, l.rejected, l.reason])).toEqual([
+      ["PUT /dma-users/:dma/accounts/:broker/:accountNo/budget", "tr***(4)", "BUDGET_SYNC_BUSY", "recent_fill"],
+      ["PUT /dma-users/:dma/accounts/:broker/:accountNo/budget", "tr***(4)", "BUDGET_SYNC_NOT_READY", "booting"],
+    ]);
+  });
+
+  it("Y9 GET /account-costs — budgetSync = states 그대로 · states null 이면 키 없음 · 결선 없음도 키 없음", async () => {
+    let states: ReturnType<SyncDouble["states"]> = {
+      [`KB:${ACC}`]: { mode: "on", pausedAt: null, stopReasons: [], caughtUp: true },
+    };
+    h = await seeded({ budgetSync: syncDouble({ states: () => states }) });
+    const read = async () => (await (await call(h!, "GET", "/internal/admin/account-costs")).json()) as Record<string, unknown>;
+    expect((await read()).budgetSync).toEqual({ [`KB:${ACC}`]: { mode: "on", pausedAt: null, stopReasons: [], caughtUp: true } });
+    states = null;
+    expect(await read()).not.toHaveProperty("budgetSync");
+    await h.close();
+    h = await seeded();
+    expect(await read()).not.toHaveProperty("budgetSync");
+  });
+
+  it("Y9b GET /account-costs — offline = 켜진 서버 중 87 을 모르는 서버 키(레지스트리 순 · 늘 실림 · 꺼진 서버 제외)", async () => {
+    h = await seeded({ kyoboAdmin: true });
+    const read = async () => (await (await call(h!, "GET", "/internal/admin/account-costs")).json()) as { offline?: string[] };
+    expect((await read()).offline).toEqual([]);
+    h.gateways.KB121!.sockets.forEach((sock) => sock.destroy());
+    await waitFor(() => h!.conns.KB121!.currentSnapshot() === null, "KB121 87 캐시 무효");
+    expect((await read()).offline).toEqual(["KB121"]);
+    await h.close();
+    // KYOBO119 는 admin 연결(파이프라인)이 없다 — 87 을 모른다 · KB121 은 꺼짐(대상 밖).
+    h = await seeded({ disabled: ["KB121"] });
+    expect((await read()).offline).toEqual(["KYOBO119"]);
+  });
+
+  it("Y9c liveBudget 원천 = hub 67 과 86(op 11 응답) 중 더 최근(newerLiveBudget) — 87 보다 늦을 때만 liveBudgetKrw", async () => {
+    let hub67: LiveBudget | null = null;
+    let sync86: LiveBudget | undefined;
+    h = await seeded({ liveBudget: (k, a) => (k === "KB120" && a === ACC ? newerLiveBudget(hub67, sync86) : null) });
+    h.states.KB120!.costs = new Map([[ACC, { budgetKrw: 100_000_000n, feePpm: 0, sellTaxPpm: 0 }]]);
+    await h.conns.KB120!.command({ op: 5, userId: "" });
+    const at87 = h.conns.KB120!.snapshotReceivedAtMs()!;
+    const kb120 = async () => {
+      const body = (await (await call(h!, "GET", "/internal/admin/account-costs")).json()) as {
+        servers: Record<string, Array<{ accountNo: string; liveBudgetKrw: number | null }>>;
+      };
+      return body.servers.KB120!.find((r) => r.accountNo === ACC)!.liveBudgetKrw;
+    };
+    // 86 이 87 · 67 보다 최근 → 86 값.
+    hub67 = { krw: 99_000_000, atMs: at87 + 1e9 };
+    sync86 = { krw: 98_000_000, atMs: at87 + 2e9 };
+    expect(await kb120()).toBe(98_000_000);
+    // 67 이 86 보다 최근 → 67 값.
+    hub67 = { krw: 97_000_000, atMs: at87 + 3e9 };
+    expect(await kb120()).toBe(97_000_000);
+    // 67 없음 · 86 이 87 보다 먼저 → null(87 값으로 내려간다).
+    hub67 = null;
+    sync86 = { krw: 98_000_000, atMs: at87 - 1 };
+    expect(await kb120()).toBeNull();
+    // 둘 다 없음 → null.
+    sync86 = undefined;
+    expect(await kb120()).toBeNull();
   });
 });

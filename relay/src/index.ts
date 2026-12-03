@@ -123,7 +123,7 @@ import { AdminDispatcher } from "./admin/dispatcher.js";
 import { BudgetSync, type BudgetSyncSum } from "./admin/budget-sync.js";
 import { BudgetSyncStore } from "./admin/budget-sync-store.js";
 import { AdminSessionSync } from "./admin/session-sync.js";
-import { createAdminRouter } from "./admin/admin-api.js";
+import { createAdminRouter, newerLiveBudget } from "./admin/admin-api.js";
 import { LaunchPlanService, type LaunchTailProbeWire } from "./admin/launch-plan.js";
 
 /**
@@ -645,6 +645,12 @@ wsServer.on("upgrade", (req, socket, head) => fanout.handleUpgrade(req, socket, 
  * admin 연결(`pipelines.get(key).admin`) → 서버별 결과 배열. 비밀번호 암호화(AAD = dma_user_id · D-19)는 relay 안에서만.
  */
 const adminStore = new AdminIntentStore({ supabase });
+/**
+ * 서버 · 계좌의 live 예수금(Phase 36 D-05 · Phase 45 45-17) — hub 67(체결 조정)과 동기화 86(op 11 응답 · `budgetSync.lastBudget`) 중
+ * 받은 시각이 더 최근인 것. 87 과의 비교(`freshLiveBudget`)는 호출자 그대로 — 개요 · op 3 뒤 되싣기가 같은 한 원천을 본다.
+ */
+const liveBudgetOf = (serverKey: string, accountNo: string) =>
+  newerLiveBudget(hub.liveBudgetOf(serverKey, accountNo), budgetSync.lastBudget(serverKey, accountNo));
 const adminDispatcher = new AdminDispatcher({
   store: adminStore,
   pipelines,
@@ -655,7 +661,8 @@ const adminDispatcher = new AdminDispatcher({
   // 열린 세션 반영(29-21) — op 2 ok 서버 → 그 서버 세션 unauthorized 종료 · 비밀번호 변경 → 열린 세션 비밀 교체(D-08).
   sessions: sessionManager,
   // Phase 36 D-07 — op 3 뒤 되싣기의 출처 예수금은 그 서버 67 live(체결 조정 반영) · 단 87 보다 먼저 받은 live 면 87(WR-02).
-  liveBudget: (k, a) => hub.liveBudgetOf(k, a),
+  // Phase 45 — 67 과 동기화 86 중 더 최근 원천(liveBudgetOf).
+  liveBudget: liveBudgetOf,
   // Phase 45 — op 6 길의 게이트 · 쓰기 직전 밀기 · op 3 뒤 복사 · 87 0 복구 모드(같은 미적재 정책).
   budgetSync,
 });
@@ -681,8 +688,10 @@ const adminRouter = createAdminRouter({
   // 지우면 지정 적재기를 즉시 재적재한다(꼬리) → changed → 29-36 재수립(옛 서버 전략 끄기 → 세션 drop → wss 1012).
   orderServers: accountOrderServers,
   // Phase 36 D-05 — 어드민 카드 「현재 예수금」: 서버가 체결마다 바꾼 값(한도 전용 67)을 hub 캐시에서 · 없거나 87 보다 먼저 받은
-  // 값이면 87(WR-02 — 저장 직후 재조회에 옛 67 이 이기지 않게).
-  liveBudget: (k, a) => hub.liveBudgetOf(k, a),
+  // 값이면 87(WR-02 — 저장 직후 재조회에 옛 67 이 이기지 않게). Phase 45 — 67 과 동기화 86 중 더 최근 원천(liveBudgetOf).
+  liveBudget: liveBudgetOf,
+  // Phase 45(45-17) — 계좌 단위 예수금 · 게이트 사전 확인 · 기준점 맞추기 · 멈춤 경로 · account-costs 동기화 상태(dispatcher 와 같은 인스턴스).
+  budgetSync,
 });
 
 const orderApi = createOrderApi({
@@ -730,6 +739,8 @@ const orderApi = createOrderApi({
   staleStrategies: () => staleStrategies.byServer(),
   // Phase 29-55 GC-13 — 레지스트리 꺼진(또는 빠진) 서버 항목은 `alerting: false` · `disabled: true`(지정은 남지만 그 계좌는 기본 서버로 간다).
   serverDisabled: (key) => registry.get(key)?.enabled !== true,
+  // Phase 45(45-17 · D-16) — 예수금 동기화 진단 계수. 본문 `budgetSync` 전용 · 503 판정 · uptime 알림 밖. 요청마다 현재 값.
+  budgetSync: () => budgetSync.health(),
   // Phase 29-11 — Admin 내부 HTTP(관문 뒤 · 404 앞). Express 만 부른다(D-07).
   admin: { router: adminRouter },
 });

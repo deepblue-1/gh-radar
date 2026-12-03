@@ -1,0 +1,76 @@
+TAP version 13
+1..66
+ok 1 - tests/order-api.test.ts > createOrderApi — /healthz + 공유 비밀 관문 > ① /healthz 는 비밀 헤더 없이 200 이다 (uptime check 대상) # SKIP
+ok 2 - tests/order-api.test.ts > createOrderApi — /healthz + 공유 비밀 관문 > ② /healthz 응답에 식별자 계열 키가 없다 (T-15-22) # SKIP
+ok 3 - tests/order-api.test.ts > createOrderApi — /healthz + 공유 비밀 관문 > ③ 비밀 헤더가 없으면 401 이고 본문이 기대값을 흘리지 않는다 (T-15-06) # SKIP
+ok 4 - tests/order-api.test.ts > createOrderApi — /healthz + 공유 비밀 관문 > ④ 비밀이 틀리면 401 이다 (길이는 같고 내용만 다른 경우) # SKIP
+ok 5 - tests/order-api.test.ts > createOrderApi — /healthz + 공유 비밀 관문 > ⑤ 올바른 비밀은 관문을 통과한다 (401 이 아니라 404 다) # SKIP
+ok 6 - tests/order-api.test.ts > createOrderApi — /healthz + 공유 비밀 관문 > ⑤-b 없는 경로는 여전히 404 다 # SKIP
+ok 7 - tests/order-api.test.ts > createOrderApi — /healthz + 공유 비밀 관문 > ⑥ 길이가 다른 비밀도 throw 없이 401 이다 (timingSafeEqual 길이 함정) # SKIP
+ok 8 - tests/order-api.test.ts > createOrderApi — /healthz + 공유 비밀 관문 > ⑦ 세션이 0개면 degraded 가 아니다 (장 시작 전이 정상 상태) # SKIP
+ok 9 - tests/order-api.test.ts > createOrderApi — /healthz + 공유 비밀 관문 > ⑦-b 접속자 0명이어도 VPN 이 내려가면 degraded + 503 (2026-09-06 회귀 가드) # SKIP
+ok 10 - tests/order-api.test.ts > createOrderApi — /healthz + 공유 비밀 관문 > ⑦-c 로컬 mock(DMA_HOST=127.0.0.1) 은 VPN 없이도 ok 다 # SKIP
+ok 11 - tests/order-api.test.ts > createOrderApi — /healthz + 공유 비밀 관문 > ⑧ Ready 였다가 죽은 세션 2건이면 degraded + HTTP 503 (Assumption A7) # SKIP
+ok 12 - tests/order-api.test.ts > createOrderApi — /healthz + 공유 비밀 관문 > ⑧-b 한 번도 Ready 인 적 없는 세션 1건은 ok 200 이다 — 게이트웨이 부재는 장애가 아니다 (gap 4) # SKIP
+ok 13 - tests/order-api.test.ts > createOrderApi — /healthz + 공유 비밀 관문 > ⑧-c never-Ready 세션이 있어도 VPN 이 죽으면 degraded 503 이다 (세션 완화가 회선 신호를 가리지 않는다) # SKIP
+ok 14 - tests/order-api.test.ts > createOrderApi — /healthz + 공유 비밀 관문 > ⑧-d everReadyCount 0 이라도 stalledCount 가 1 이면 degraded 503 이다 (재시작 후 영원한 초록 차단, 16-30) # SKIP
+ok 15 - tests/order-api.test.ts > createOrderApi — /healthz + 공유 비밀 관문 > ⑧-e stalled 세션이 있어도 지금 Ready 가 하나 있으면 ok 200 이다 (readyCount 우선) # SKIP
+ok 16 - tests/order-api.test.ts > createOrderApi — /healthz + 공유 비밀 관문 > ⑨ Ready 세션이 하나라도 있으면 ok 다 # SKIP
+ok 17 - tests/order-api.test.ts > createOrderApi — /healthz + 공유 비밀 관문 > ⑩ 관문은 GET·DELETE 등 모든 메서드에 걸린다 (POST 전용이 아니다) # SKIP
+ok 18 - tests/order-api.test.ts > createOrderApi — /healthz + 공유 비밀 관문 > ⑪ POST /internal/orders 는 제거됐다 — 올바른 비밀로도 404 다 (D-02 / T-16-11) # SKIP
+ok 19 - tests/order-api.test.ts > createOrderApi — /healthz + 공유 비밀 관문 > ⑪-b 비밀 없는 /internal/orders 는 404 조차 받지 못한다 (경로 존재 여부도 정보다) # SKIP
+ok 20 - tests/order-api.test.ts > journal 판정 (Phase 19 D-04) > 장중 · live · null초 → 200 # SKIP
+ok 21 - tests/order-api.test.ts > journal 판정 (Phase 19 D-04) > 장중 · connecting · 179초 → 200 # SKIP
+ok 22 - tests/order-api.test.ts > journal 판정 (Phase 19 D-04) > 장중 · connecting · 180초 → 503 # SKIP
+ok 23 - tests/order-api.test.ts > journal 판정 (Phase 19 D-04) > 장중 · rejected · 0초 → 503 # SKIP
+ok 24 - tests/order-api.test.ts > journal 판정 (Phase 19 D-04) > 장중 · db_error · 181초 → 503 # SKIP
+ok 25 - tests/order-api.test.ts > journal 판정 (Phase 19 D-04) > 장중 · disabled · null초 → 200 # SKIP
+ok 26 - tests/order-api.test.ts > journal 판정 (Phase 19 D-04) > 장 밖(21:00) · connecting 1시간 → 200 · 본문에 journal.state connecting · disconnectedSec 3600 # SKIP
+ok 27 - tests/order-api.test.ts > journal 판정 (Phase 19 D-04) > journal 필드 키는 9종(+ strategy — Phase 25 · + 19-REVIEW WR-03/04/05 표시 신호 5종)이고 식별자 계열이 없다 (T-19-07 · T-25-10 · smoke health_probe) # SKIP
+ok 28 - tests/order-api.test.ts > journal 판정 (Phase 19 D-04) > 전략 스트림 적용 실패(journal.strategy.dbError · 큐 적체)만으로는 503 이 아니다 — 본문에만 드러난다 (Phase 25 · Pitfall 4) # SKIP
+ok 29 - tests/order-api.test.ts > journal 판정 (Phase 19 D-04) > 19-REVIEW WR-05 — 투영 실패 누적(projectionErrors > 0)만으로는 503 이 아니다 — 본문에만 드러난다 # SKIP
+ok 30 - tests/order-api.test.ts > journal 판정 (Phase 19 D-04) > seq 역행 신호(seqRegressions > 0)만으로는 503 이 아니다 — 스트림은 정상, 본문에만 드러난다 # SKIP
+ok 31 - tests/order-api.test.ts > journal 판정 (Phase 19 D-04) > VPN 이 죽으면 journal 이 live 여도 degraded 503 (기록 판정은 AND 로만 더해진다) # SKIP
+ok 32 - tests/order-api.test.ts > journalGateways — 추가 게이트웨이 관찰자 (quick-260929-c8e · 503 판정 밖) > a 주입 없음 · 빈 배열 → 본문에 journalGateways 키가 없다 (KB 단독 페이로드 그대로) # SKIP
+ok 33 - tests/order-api.test.ts > journalGateways — 추가 게이트웨이 관찰자 (quick-260929-c8e · 503 판정 밖) > b 장중 · KB live · KYOBO rejected → 200 · journalGateways.KYOBO {rejected · alerting true} · journal 불변 # SKIP
+ok 34 - tests/order-api.test.ts > journalGateways — 추가 게이트웨이 관찰자 (quick-260929-c8e · 503 판정 밖) > c 장중 · KB rejected · KYOBO live → 503 (KB 판정 불변) # SKIP
+ok 35 - tests/order-api.test.ts > journalGateways — 추가 게이트웨이 관찰자 (quick-260929-c8e · 503 판정 밖) > d 장 밖(21:00) · KYOBO connecting 3600초 → alerting false # SKIP
+ok 36 - tests/order-api.test.ts > journalGateways — 추가 게이트웨이 관찰자 (quick-260929-c8e · 503 판정 밖) > e KYOBO 키는 JournalHealth 9키 + alerting 뿐 · 식별자 계열 없음 (T-c8e-05) # SKIP
+ok 37 - tests/order-api.test.ts > quote 판정 (Phase 26 D-02 · D-16) > quote 소스 없음 → 본문에 quote 키 없음 · 판정 종전 그대로 # SKIP
+ok 38 - tests/order-api.test.ts > quote 판정 (Phase 26 D-02 · D-16) > 장중 10:00 · connecting 30초 → 200 · 본문 quote.state connecting (유예 안 — Pitfall 7) # SKIP
+ok 39 - tests/order-api.test.ts > quote 판정 (Phase 26 D-02 · D-16) > 장중 10:00 · connecting 61초 → 503 degraded (사용자 세션 stalled 와 같은 등급 — D-02) # SKIP
+ok 40 - tests/order-api.test.ts > quote 판정 (Phase 26 D-02 · D-16) > 장 밖 21:00 · connecting 1시간 → 200 · 본문에 disconnectedSec 3600 (본문은 24시간 — D-16) # SKIP
+ok 41 - tests/order-api.test.ts > quote 판정 (Phase 26 D-02 · D-16) > 장 밖 21:00 · rejected → 503 즉시 (설정 오류는 창과 무관 — D-16) # SKIP
+ok 42 - tests/order-api.test.ts > quote 판정 (Phase 26 D-02 · D-16) > 장 밖 21:00 · role_mismatch → 503 즉시 (설정 오류는 창과 무관 — D-16) # SKIP
+ok 43 - tests/order-api.test.ts > quote 판정 (Phase 26 D-02 · D-16) > 장중 10:00 · ready → 200 # SKIP
+ok 44 - tests/order-api.test.ts > quote 판정 (Phase 26 D-02 · D-16) > journal 알림과 quote 알림은 AND 로 합쳐진다 — 둘 중 하나만 참이어도 503 # SKIP
+ok 45 - tests/order-api.test.ts > quote 판정 (Phase 26 D-02 · D-16) > quote 필드 키는 정확히 7개이고 식별자 계열이 없다 (T-26-18 · smoke health_probe) # SKIP
+ok 46 - tests/order-api.test.ts > Phase 29 brokers · 동적 journalGateways (29-03 · RESEARCH Pitfall 3) > brokers.KB · brokers.KYOBO = { server: 주문 서버 키, alerting } · KYOBO 거부는 200 (본문 전용) · 본문에 host 없음 # SKIP
+ok 47 - tests/order-api.test.ts > Phase 29 brokers · 동적 journalGateways (29-03 · RESEARCH Pitfall 3) > brokers 판정은 503 축이 아니다 — KB 주문 서버 장애는 journal(KB) 로만 503 # SKIP
+ok 48 - tests/order-api.test.ts > Phase 29 brokers · 동적 journalGateways (29-03 · RESEARCH Pitfall 3) > brokers 가 빈 목록이면 키 자체가 없다 · 주문 서버가 없는 증권사는 키가 없다 # SKIP
+ok 49 - tests/order-api.test.ts > Phase 29 brokers · 동적 journalGateways (29-03 · RESEARCH Pitfall 3) > 레지스트리에서 서버가 추가되면 다음 요청부터 journalGateways 에 나타나고, 삭제되면 사라진다(재배포 없음) # SKIP
+ok 50 - tests/order-api.test.ts > Phase 29 brokers · 동적 journalGateways (29-03 · RESEARCH Pitfall 3) > dmaHost 는 요청마다 부른다 — KB 주문 서버 전환이 회선 판정에 바로 반영된다 # SKIP
+ok 51 - tests/order-api.test.ts > Phase 29 brokers · 동적 journalGateways (29-03 · RESEARCH Pitfall 3) > 29-22 KB 주문 서버 전환 → 다음 healthz 부터 journal = 새 서버 저널(503 축 이동) · brokers.KB.server = 새 키 # SKIP
+ok 52 - tests/order-api.test.ts > Phase 29 brokers · 동적 journalGateways (29-03 · RESEARCH Pitfall 3) > journal 소스가 undefined 를 돌려주면(KB 주문 서버 파이프라인 없음) journal 키가 없고 판정에서 빠진다 # SKIP
+ok 53 - tests/order-api.test.ts > Phase 29-08 adminConns — 서버별 admin 연결 (본문 전용 · 503 축 아님) > adminConns.<서버 키> = { state, usersRev } · rejected 서버가 있어도 200 · 식별자 없음 # SKIP
+ok 54 - tests/order-api.test.ts > Phase 29-08 adminConns — 서버별 admin 연결 (본문 전용 · 503 축 아님) > 주입 없음 · 빈 목록 → adminConns 키 자체가 없다 · 요청마다 현재 목록 # SKIP
+ok 55 - tests/order-api.test.ts > Phase 29-08 adminConns — 서버별 admin 연결 (본문 전용 · 503 축 아님) > 503 판정 불변 — 회선이 내려가면 adminConns 가 ready 여도 503 # SKIP
+ok 56 - tests/order-api.test.ts > Phase 29-43 accountOrderServers — 계좌 지정 서버 · 끄지 못한 전략 (본문 전용 · 503 축 아님) > accountOrderServers.<키> = { accounts, alerting, staleAccounts } · 지정 서버 거부여도 200 · 파이프라인 없으면 alerting true · 식별자 없음 · journal · brokers 그대로 # SKIP
+ok 57 - tests/order-api.test.ts > Phase 29-43 accountOrderServers — 계좌 지정 서버 · 끄지 못한 전략 (본문 전용 · 503 축 아님) > 지정 서버 저널 live 면 alerting false · 같은 서버에 지정 · 끄지 못한 계좌가 함께 있으면 한 항목 # SKIP
+ok 58 - tests/order-api.test.ts > Phase 29-43 accountOrderServers — 계좌 지정 서버 · 끄지 못한 전략 (본문 전용 · 503 축 아님) > deps 를 주입했어도 지정 0 · 레지스터 빈 → accountOrderServers 키 자체가 없다({} 아님) · deps 없으면 당연히 없다 # SKIP
+ok 59 - tests/order-api.test.ts > Phase 29-43 accountOrderServers — 계좌 지정 서버 · 끄지 못한 전략 (본문 전용 · 503 축 아님) > 503 판정 불변 — 회선이 내려가면 accountOrderServers 가 정상이어도 503 # SKIP
+ok 60 - tests/order-api.test.ts > Phase 29-43 accountOrderServers — 계좌 지정 서버 · 끄지 못한 전략 (본문 전용 · 503 축 아님) > GC-13: 꺼진 서버 지정(KB121 · 지정 3 · 파이프라인 없음) → { accounts: 3, alerting: false, staleAccounts: 0, disabled: true } · 켜진 서버 항목은 disabled 키 없음 · 200 # SKIP
+ok 61 - tests/order-api.test.ts > Phase 29-43 accountOrderServers — 계좌 지정 서버 · 끄지 못한 전략 (본문 전용 · 503 축 아님) > GC-13: 꺼진 서버에 끄지 못한 전략만 2 → { accounts: 0, alerting: false, staleAccounts: 2, disabled: true } · 지정 · 끄지 못한 계좌가 함께여도 한 항목 disabled # SKIP
+ok 62 - tests/order-api.test.ts > Phase 29-43 accountOrderServers — 계좌 지정 서버 · 끄지 못한 전략 (본문 전용 · 503 축 아님) > GC-13: serverDisabled 미주입 → 종전(파이프라인 없음 = alerting true · disabled 키 없음) · 주입했어도 지정 0 · 레지스터 빈 → 최상위 키 없음 # SKIP
+not ok 63 - tests/order-api.test.ts > Phase 45 budgetSync — 예수금 동기화 진단 계수 (본문 전용 · 503 축 아님 · D-16) > 주입하면 본문 budgetSync = BudgetSyncHealth 그대로(storeReady · legacyServerKeys 포함) · 요청마다 현재 값 # time=19.10ms
+    ---
+    error:
+        name: "AssertionError"
+        message: "expected false to be true // Object.is equality"
+    at: "/Users/alex/repos/gh-radar/.claude/worktrees/agent-a7657b30b6c325e0c/relay/tests/order-api.test.ts:1208:40"
+    actual: "false"
+    expected: "true"
+    ...
+ok 64 - tests/order-api.test.ts > Phase 45 budgetSync — 예수금 동기화 진단 계수 (본문 전용 · 503 축 아님 · D-16) > 주입 없음 → budgetSync 키 자체가 없다(종전 본문) # SKIP
+ok 65 - tests/order-api.test.ts > Phase 45 budgetSync — 예수금 동기화 진단 계수 (본문 전용 · 503 축 아님 · D-16) > 503 판정 불변 — accountsStopped 3 · storeReady false 여도 200 · 회선이 내려가면 budgetSync 가 멀쩡해도 503 # SKIP
+ok 66 - tests/order-api.test.ts > Phase 45 budgetSync — 예수금 동기화 진단 계수 (본문 전용 · 503 축 아님 · D-16) > 본문에 계좌 · 사용자 식별자 키가 없다 # SKIP

@@ -90,6 +90,23 @@
  * 비행 공유 · 최대 `ACCOUNT_COSTS_WAIT_MS` 800ms 대기 · 실패는 warn 후 캐시 — Express 2초 상한 안). `liveBudgetKrw` = hub 67 캐시(`deps.liveBudget` · 웹 세션이 없는 계좌는 null → 개요가
  * 87 값으로 내려간다). 단 그 서버 87 보다 먼저 받은 67 은 싣지 않는다(36 WR-02 — 더 최근 원천 · `freshLiveBudget`). 87 미수신 · 꺼진 서버는 키 없음(「확인 전」). orderIp/orderMac 은 싣지 않는다 · 감사 줄 없음(읽기).
  *
+ * 계좌 단위 예수금 · 서버 간 동기화(Phase 45 · D-04 · D-05 · D-10 · D-12 · D-21 · 45-17) — DMA id 없는 경로 넷. 게이트는 relay 안에서
+ * 계좌당 한 번(`BudgetSync.gate` — dispatcher 가 부른다)이고, 거절은 아무 서버에도 보내기 전에 409 로 돌아온다(44 0건 · 감사 rejected
+ * 1줄 · 사유 포함). 거절 code 는 `budgetSyncGateCodeOf(사유)` 그대로 — 체결 · 전달 중(`recent_fill` · `lagging` · `basis_changed`) =
+ * `BUDGET_SYNC_BUSY`, 체결 기록을 아직 확인 못 함(`booting` · `journal`) = `BUDGET_SYNC_NOT_READY`(화면은 code 로만 문구를 고른다).
+ *   - `PUT /accounts/:broker/:accountNo/budget` body `{ budgetKrw, registered, only?, basis? }`(shared `AdminAccountBudgetByAccountBody`)
+ *     → `dispatcher.setAccountBudgetByAccount` → 200 `{ results }`(서버 키 라벨 · 요청 도착 마감).
+ *   - `POST /accounts/:broker/:accountNo/budget-gate` body `{ registered }` → `dispatcher.checkBudgetGate`(쓰기 없음) → 200 `{ ok: true }`.
+ *   - `POST /accounts/:broker/:accountNo/budget-sync/baseline` body `{ budgetKrw ≥ 1, registered }` → `budgetSync.baseline` → 200
+ *     `{ ok: true, results }` — 옛 빌드 서버가 그 계좌를 가져 켜지지 않고 멈춤으로 기록됐으면 `results: []` 그대로(45-04 구 서버 규칙 ② (가)).
+ *   - `POST /accounts/:broker/:accountNo/budget-sync/pause` body `{}` → `budgetSync.pause` → 200 `{ ok: true }`.
+ *   오류는 형으로만 가른다(메시지 대조 금지): `BudgetSyncBusyError` → 409 위 두 code · `BudgetSyncNotOnError` → 409 `BUDGET_SYNC_NOT_ON` ·
+ *   `BudgetSyncStoreError`(켬 · 멈춤 표 쓰기 실패) → 503 `BUDGET_SYNC_STORE_FAILED`(원인 문장은 응답에 싣지 않는다). deps `budgetSync`
+ *   가 없으면 네 경로 503 `BUDGET_SYNC_UNAVAILABLE`. 옛 사용자 단위 예수금 경로(op 6)의 게이트 거절도 같은 409 옮김을 탄다. 감사 1줄은
+ *   dma 없이 증권사 · 마스킹 계좌(+ 금액 · 거절 사유). 수수료 · 매도세(op 7)에는 게이트가 없다.
+ *   `GET /account-costs` 는 `budgetSync`(states — 저장소 미적재면 키 없음 · 화면 「확인 전」)와 `offline`(켜진 서버 중 87 을 모르는
+ *   서버 키 · 레지스트리 순 · 늘 실림 · 화면 「서버 연결 안 됨」)을 함께 싣는다.
+ *
  * 비밀번호(D-19 · Phase 15 D-19): 평문은 이 요청 메모리 안에서만 산다 — `encryptDmaPassword(plain, dmaUserId, credKey)` 로
  * 암호화한 값만 RPC 로 가고, op 1 은 같은 요청의 평문을 44 에 싣는다. 응답 · 로그에는 어디에도 없다.
  */
@@ -116,6 +133,13 @@ import { encryptDmaPassword } from "../store/credentials.js";
 import type { DmaServerRow } from "../registry/registry.js";
 import type { QuoteSwitchResult } from "../quote/quote-switch.js";
 import type { AdminConn } from "./admin-conn.js";
+import {
+  BudgetSyncBusyError,
+  BudgetSyncNotOnError,
+  BudgetSyncStoreError,
+  budgetSyncGateCodeOf,
+  type BudgetSync,
+} from "./budget-sync.js";
 import { ADMIN_REQUEST_DEADLINE_MS, type AdminDispatcher } from "./dispatcher.js";
 import { IntentError, type AdminIntentStore } from "./intent-store.js";
 import { LAUNCH_PLAN_READ_DEADLINE_MS, type LaunchPlanService } from "./launch-plan.js";
@@ -135,7 +159,10 @@ export type AdminApiDeps = {
     | "setAccountOrderServer"
     | "adoptServerOnlyAccount"
   >;
-  dispatcher: Pick<AdminDispatcher, "reconcileUser" | "changePassword" | "deleteUser" | "setAccountCost">;
+  dispatcher: Pick<
+    AdminDispatcher,
+    "reconcileUser" | "changePassword" | "deleteUser" | "setAccountCost" | "setAccountBudgetByAccount" | "checkBudgetGate"
+  >;
   /** 서버 레지스트리 — 전 행(상태 · 키 검사) · 즉시 재적재(D-09 · D-17). `ServerRegistry` 가 만족한다. */
   registry: { all(): DmaServerRow[]; reload(): Promise<{ ok: boolean; changed: boolean }> };
   /** 웹 사용자 접근 맵 즉시 재적재(D-04 — 회수 사용자는 `revoked` 이벤트 → fanout 결선이 끊는다). `AppAccess` 가 만족한다. */
@@ -196,7 +223,25 @@ export type AdminApiDeps = {
    * 없음) → 87 폴백. 주지 않으면 전부 null.
    */
   liveBudget?: (serverKey: string, accountNo: string) => LiveBudget | null;
+  /**
+   * 서버 간 예수금 동기화(Phase 45 · 45-17) — 기준점 맞추기 · 사람 멈춤 · 계좌별 상태(`GET /account-costs` 의 `budgetSync`). 게이트는
+   * dispatcher 가 쥔다(같은 인스턴스). 주지 않으면 계좌 단위 경로 넷이 503 `BUDGET_SYNC_UNAVAILABLE` · account-costs 에 `budgetSync` 없음.
+   */
+  budgetSync?: Pick<BudgetSync, "baseline" | "pause" | "states">;
 };
+
+/**
+ * 두 live 예수금 원천 중 **더 최근에 받은** 것(Phase 45 · 45-17) — hub 67(체결 조정)과 동기화 86(op 11 응답 · `BudgetSync.lastBudget`).
+ * 같은 ms 면 앞(hub 67 — 종전 원천). 둘 다 없으면 null. 87 과의 비교는 그 뒤 `freshLiveBudget` 이 한다(기존 「더 최근 원천」 규칙).
+ */
+export function newerLiveBudget(
+  first: LiveBudget | null | undefined,
+  second: LiveBudget | null | undefined,
+): LiveBudget | null {
+  if (first === null || first === undefined) return second ?? null;
+  if (second === null || second === undefined) return first;
+  return second.atMs > first.atMs ? second : first;
+}
 
 /**
  * `GET /account-costs` 의 서버별 op 5 재조회 간격(ms · Phase 36 D-05 · Pitfall 8). 어드민 개요를 열 때마다 87 을 다시 받되 서버당
@@ -316,6 +361,37 @@ const AccountParam = z.object({
     .transform((a) => normalizeAccountNo(a.trim())),
 });
 
+/** 경로 `:broker` · `:accountNo`(Phase 45 계좌 단위 — DMA id 없음) — 계좌번호 검사 · 정규화는 `AccountParam` 과 같다. */
+const ByAccountParam = AccountParam.omit({ dma: true });
+
+/** Express 가 준 그 계좌의 active 등록 서버 키(레지스트리에 있는지는 dispatcher · BudgetSync 가 본다 — 없으면 skipped). */
+const RegisteredSchema = z.array(z.string().min(1)).max(16);
+
+/** 예수금 원 — 0..Number.MAX_SAFE_INTEGER 정수(옛 `BudgetBody` 와 같은 선). */
+const BudgetKrw = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER);
+
+/**
+ * 계좌 단위 예수금(Phase 45 · shared `AdminAccountBudgetByAccountBody`) — `only` = 이 서버들에만(부분 반영 다시 반영) · `basis` = 화면이
+ * 계산에 쓴 값과 그 서버(켜진 계좌면 새 87 로 대조). 문자열 · 음수 · 추가 키는 400.
+ */
+const AccountBudgetBody = z
+  .object({
+    budgetKrw: BudgetKrw,
+    registered: RegisteredSchema,
+    only: RegisteredSchema.optional(),
+    basis: z.object({ serverKey: z.string().min(1), budgetKrw: BudgetKrw }).strict().optional(),
+  })
+  .strict();
+
+/** 게이트 사전 확인(Phase 45 · shared `AdminBudgetGateBody`). */
+const BudgetGateBody = z.object({ registered: RegisteredSchema }).strict();
+
+/** 기준점 맞추기(Phase 45 · shared `AdminBudgetSyncBaselineRelayBody`) — 1 이상(0 은 「해제」 라 기준점이 아니다). */
+const BaselineBody = z.object({ budgetKrw: BudgetKrw.min(1), registered: RegisteredSchema }).strict();
+
+/** 사람 멈춤(Phase 45) — 빈 객체만. */
+const PauseBody = z.object({}).strict();
+
 /** 발사 계획 조회 한 번에 묻는 서버 수 상한 — 대상은 지금 2대(`LAUNCH_PLAN_GATEWAYS`). */
 const LAUNCH_PLAN_MAX_SERVERS = 8;
 
@@ -382,7 +458,24 @@ const INTENT_MESSAGE: Record<string, string> = {
   NOT_SERVER_ONLY: "서버에만 있는 계좌가 아니에요 — 이미 정리됐거나 화면이 오래됐어요",
 };
 
+/**
+ * 예수금 동기화 오류 → 응답 오류(Phase 45 · 45-17) — 형으로만 가른다(메시지 대조 금지). 게이트 거절 code 는 `budgetSyncGateCodeOf` 결과
+ * 그대로(다시 쓰지 않는다). 원인 문장(`BudgetSyncStoreError.message` · cause)은 응답에 싣지 않는다 — 로그용 짧은 고정 문장만.
+ */
+function budgetSyncRelayError(err: unknown): RelayApiError | null {
+  if (err instanceof BudgetSyncBusyError) {
+    return new RelayApiError(409, budgetSyncGateCodeOf(err.reason), `예수금 동기화 게이트 거절 — ${err.reason}`);
+  }
+  if (err instanceof BudgetSyncNotOnError) return new RelayApiError(409, "BUDGET_SYNC_NOT_ON", "동기화가 시작되지 않은 계좌입니다");
+  if (err instanceof BudgetSyncStoreError) {
+    return new RelayApiError(503, "BUDGET_SYNC_STORE_FAILED", "동기화 상태 표를 쓰지 못했습니다 — 바뀐 것 없음");
+  }
+  return null;
+}
+
 function toRelayError(err: unknown): unknown {
+  const sync = budgetSyncRelayError(err);
+  if (sync !== null) return sync;
   if (err instanceof ZodError) {
     const first = err.issues[0];
     const where = first?.path.length ? `${first.path.join(".")}: ` : "";
@@ -558,9 +651,53 @@ export function createAdminRouter(deps: AdminApiDeps): Router {
       audit(adminEmail, route, dma, out, extra);
       return out;
     } catch (err) {
-      if (err instanceof IntentError) audit(adminEmail, route, dma, { rejected: err.code }, extra);
+      auditRejection(adminEmail, route, dma, err, extra);
       throw err;
     }
+  };
+
+  /**
+   * 업무 거부 감사 1줄 — `IntentError` code · 예수금 동기화 오류(Phase 45 — 옮긴 code · 게이트 거절이면 사유 `reason`). 그 밖 오류는 줄
+   * 없음(검증 400 · 내부 오류 — 바꾼 것이 없거나 errorHandler 가 남긴다).
+   */
+  function auditRejection(adminEmail: string, route: string, dma: string | null, err: unknown, extra: Record<string, unknown>): void {
+    if (err instanceof IntentError) {
+      audit(adminEmail, route, dma, { rejected: err.code }, extra);
+      return;
+    }
+    const sync = budgetSyncRelayError(err);
+    if (sync === null) return;
+    audit(adminEmail, route, dma, { rejected: sync.code }, err instanceof BudgetSyncBusyError ? { ...extra, reason: err.reason } : extra);
+  }
+
+  /**
+   * 계좌 단위 경로(Phase 45) 공통 — DMA id 가 없으므로 `audit(…, null, …)` 를 직접 부른다(발사 계획 경로와 같은 꼴). 성공은 `outcome`
+   * 으로 1줄, 업무 거부(409 · 503)는 거부 code 로 1줄 남기고 오류는 그대로 넘긴다.
+   */
+  const accountAudited = async <T>(
+    res: Parameters<RequestHandler>[1],
+    route: string,
+    extra: Record<string, unknown>,
+    run: () => Promise<T>,
+    outcome: (out: T) => Parameters<typeof audit>[3],
+  ): Promise<T> => {
+    const adminEmail = res.locals.adminEmail as string;
+    try {
+      const out = await run();
+      audit(adminEmail, route, null, outcome(out), extra);
+      return out;
+    } catch (err) {
+      auditRejection(adminEmail, route, null, err, extra);
+      throw err;
+    }
+  };
+
+  /** 동기화 모듈 — 결선이 없으면 503(계좌 단위 경로 넷 · 발사 계획 `launchPlanOf` 와 같은 꼴). */
+  const budgetSyncOf = (): NonNullable<AdminApiDeps["budgetSync"]> => {
+    if (deps.budgetSync === undefined) {
+      throw new RelayApiError(503, "BUDGET_SYNC_UNAVAILABLE", "예수금 동기화 경로가 준비되지 않았습니다");
+    }
+    return deps.budgetSync;
   };
 
   // ── 생성 + 반영 (D-16 트레이서) ─────────────────────────────────────────
@@ -735,6 +872,79 @@ export function createAdminRouter(deps: AdminApiDeps): Router {
       { broker, account: maskAccountNo(accountNo), feePpm, sellTaxPpm },
     );
     respond(res, results);
+  });
+
+  // ── 계좌 단위 예수금 (Phase 45 D-04 · D-05 — 게이트 1회 → 그 계좌 서버 전부 op 6 · 거절 409 두 code · 기록 없음) ──────────────
+  router.put("/accounts/:broker/:accountNo/budget", async (req, res) => {
+    const deadlineAt = deadlineOf();
+    budgetSyncOf();
+    const { broker, accountNo } = ByAccountParam.parse(req.params);
+    const body = AccountBudgetBody.parse(req.body);
+    const adminEmail = res.locals.adminEmail as string;
+    const results = await accountAudited(
+      res,
+      "PUT /accounts/:broker/:accountNo/budget",
+      { broker, account: maskAccountNo(accountNo), budgetKrw: body.budgetKrw },
+      () =>
+        deps.dispatcher.setAccountBudgetByAccount(
+          { broker, accountNo },
+          {
+            budgetKrw: body.budgetKrw,
+            registered: body.registered,
+            ...(body.only !== undefined ? { only: body.only } : {}),
+            ...(body.basis !== undefined ? { basis: body.basis } : {}),
+          },
+          { adminEmail, deadlineAt },
+        ),
+      (out) => ({ results: out }),
+    );
+    respond(res, results);
+  });
+
+  // ── 게이트 사전 확인 (Phase 45 사실 6 ⑤ ⑦ — 거래 지우기 · 정산 취소 전 · 쓰기 없음) ─────────────────────────────────
+  router.post("/accounts/:broker/:accountNo/budget-gate", async (req, res) => {
+    budgetSyncOf();
+    const { broker, accountNo } = ByAccountParam.parse(req.params);
+    const { registered } = BudgetGateBody.parse(req.body);
+    await accountAudited(
+      res,
+      "POST /accounts/:broker/:accountNo/budget-gate",
+      { broker, account: maskAccountNo(accountNo) },
+      () => deps.dispatcher.checkBudgetGate({ broker, accountNo }, registered),
+      () => ({ ok: true, changed: false }),
+    );
+    res.status(200).json({ ok: true });
+  });
+
+  // ── 기준점 맞추기 (Phase 45 D-10 · D-11 — 서버마다 op 6 + 서로의 위치 · 켬 · 옛 빌드 서버면 results []) ───────────────
+  router.post("/accounts/:broker/:accountNo/budget-sync/baseline", async (req, res) => {
+    const sync = budgetSyncOf();
+    const { broker, accountNo } = ByAccountParam.parse(req.params);
+    const { budgetKrw, registered } = BaselineBody.parse(req.body);
+    const by = res.locals.adminEmail as string;
+    const { results } = await accountAudited(
+      res,
+      "POST /accounts/:broker/:accountNo/budget-sync/baseline",
+      { broker, account: maskAccountNo(accountNo), budgetKrw },
+      () => sync.baseline(broker, accountNo, { budgetKrw, registered, by }),
+      (out) => out,
+    );
+    res.status(200).json({ ok: true, results });
+  });
+
+  // ── 동기화 멈춤 (Phase 45 D-21 — 표 쓰기 뒤에만 메모리 · relay 재시작에도 멈춘 채) ─────────────────────────────────────
+  router.post("/accounts/:broker/:accountNo/budget-sync/pause", async (req, res) => {
+    const sync = budgetSyncOf();
+    const { broker, accountNo } = ByAccountParam.parse(req.params);
+    PauseBody.parse(req.body);
+    await accountAudited(
+      res,
+      "POST /accounts/:broker/:accountNo/budget-sync/pause",
+      { broker, account: maskAccountNo(accountNo) },
+      () => sync.pause(broker, accountNo, res.locals.adminEmail as string),
+      () => ({ ok: true, changed: true }),
+    );
+    res.status(200).json({ ok: true });
   });
 
   // ── 유저 삭제 (D-15 — 서버마다 op 2(87 전용 계좌가 있으면 의도 계좌 op 4) · 전 서버 ok 일 때만 DB 삭제) ──
@@ -1012,12 +1222,17 @@ export function createAdminRouter(deps: AdminApiDeps): Router {
       }
     }
     const servers: AdminAccountCostsRaw["servers"] = {};
+    // Phase 45 — 켜진 서버 중 87 을 모르는 서버(admin 연결 끊김 · 파이프라인 없음) · 레지스트리 순 · 늘 싣는다(화면 「서버 연결 안 됨」).
+    const offline: string[] = [];
     for (const row of deps.registry.all()) {
       if (!row.enabled) continue;
       // null/undefined = 그 서버 87 을 모른다 → 키를 두지 않는다(「확인 전」).
       const admin = deps.pipelines.get(row.key)?.admin;
       const snapshot = admin?.currentSnapshot();
-      if (snapshot == null) continue;
+      if (snapshot == null) {
+        offline.push(row.key);
+        continue;
+      }
       // 36 WR-02 — 67 live 는 이 87 보다 늦게 받았을 때만(저장 직후 87 = 새 값 · 67 미도착이면 87). 비교 기준은 그 서버 87 시각.
       const snapshotAtMs = admin?.snapshotReceivedAtMs?.() ?? null;
       servers[row.key] = snapshot.users.flatMap((u) =>
@@ -1031,7 +1246,9 @@ export function createAdminRouter(deps: AdminApiDeps): Router {
         })),
       );
     }
-    res.status(200).json({ servers } satisfies AdminAccountCostsRaw);
+    // Phase 45 사실 10 — 계좌별 동기화 상태. 저장소 미적재(null) · 결선 없음이면 키 없음(화면 「확인 전」).
+    const budgetSync = deps.budgetSync?.states() ?? null;
+    res.status(200).json({ servers, ...(budgetSync !== null ? { budgetSync } : {}), offline } satisfies AdminAccountCostsRaw);
   });
 
   // IntentError · ZodError → RelayApiError. 나머지는 order-api errorHandler 가 500 으로 끝낸다(S-1).
