@@ -22,6 +22,7 @@ import os from "node:os";
 import type { AddressInfo } from "node:net";
 
 import { createOrderApi, type OrderApiSessions } from "../src/order/order-api.js";
+import type { BudgetSyncHealth } from "../src/admin/budget-sync.js";
 import type { SessionStats } from "../src/dma/session-manager.js";
 import type { JournalHealth } from "../src/journal/types.js";
 import type { QuoteHealth } from "../src/quote/status.js";
@@ -65,6 +66,8 @@ type StartOptions = {
   staleStrategies?: () => ReadonlyMap<string, number>;
   /** 레지스트리 꺼진 서버 술어 스텁 (Phase 29-55 GC-13). 생략하면 주입하지 않는다(종전). */
   serverDisabled?: (serverKey: string) => boolean;
+  /** 예수금 동기화 진단 계수 스텁 (Phase 45 · 45-17). 생략하면 주입하지 않는다. 요청마다 부른다. */
+  budgetSync?: () => BudgetSyncHealth;
 };
 
 /** VPN 이 서 있는 VM 의 실측 인터페이스 (2026-09-06 radar-gw). */
@@ -134,6 +137,7 @@ async function start(opts: StartOptions = {}): Promise<Harness> {
       : {}),
     ...(opts.staleStrategies !== undefined ? { staleStrategies: opts.staleStrategies } : {}),
     ...(opts.serverDisabled !== undefined ? { serverDisabled: opts.serverDisabled } : {}),
+    ...(opts.budgetSync !== undefined ? { budgetSync: opts.budgetSync } : {}),
   });
   const server = http.createServer(app);
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
@@ -1162,5 +1166,73 @@ describe("Phase 29-43 accountOrderServers — 계좌 지정 서버 · 끄지 못
       serverDisabled: () => true,
     });
     expect("accountOrderServers" in (await get()).body).toBe(false);
+  });
+});
+
+describe("Phase 45 budgetSync — 예수금 동기화 진단 계수 (본문 전용 · 503 축 아님 · D-16)", () => {
+  /** 2026-09-28(월) 10:00 KST — 장중. */
+  const IN_WINDOW = new Date("2026-09-28T10:00:00+09:00");
+
+  let h: Harness | null = null;
+
+  afterEach(async () => {
+    await h?.close();
+    h = null;
+  });
+
+  async function get(): Promise<{ status: number; body: Record<string, unknown> }> {
+    const res = await fetch((h as Harness).url("/healthz"));
+    return { status: res.status, body: (await res.json()) as Record<string, unknown> };
+  }
+
+  const HEALTHY: BudgetSyncHealth = {
+    accountsOn: 2,
+    accountsPaused: 0,
+    accountsStopped: 0,
+    inFlight: 0,
+    lastSentAgeSec: 12,
+    codeCounts: { "0": 40, "17": 1 },
+    laggingPairs: 0,
+    seqRegressionSources: 0,
+    epochInvalidSources: 0,
+    legacyServers: 1,
+    legacyServerKeys: ["KB121"],
+    storeReady: true,
+  };
+
+  it("주입하면 본문 budgetSync = BudgetSyncHealth 그대로(storeReady · legacyServerKeys 포함) · 요청마다 현재 값", async () => {
+    let health = HEALTHY;
+    h = await start({ now: IN_WINDOW, budgetSync: () => health });
+    const first = await get();
+    expect(first.status).toBe(200);
+    expect("budgetSync" in first.body).toBe(true);
+    expect(first.body.budgetSync).toEqual(HEALTHY);
+    health = { ...HEALTHY, accountsOn: 3, inFlight: 1 };
+    expect((await get()).body.budgetSync).toMatchObject({ accountsOn: 3, inFlight: 1 });
+  });
+
+  it("주입 없음 → budgetSync 키 자체가 없다(종전 본문)", async () => {
+    h = await start({ now: IN_WINDOW });
+    expect("budgetSync" in (await get()).body).toBe(false);
+  });
+
+  it("503 판정 불변 — accountsStopped 3 · storeReady false 여도 200 · 회선이 내려가면 budgetSync 가 멀쩡해도 503", async () => {
+    h = await start({ now: IN_WINDOW, budgetSync: () => ({ ...HEALTHY, accountsStopped: 3, storeReady: false, laggingPairs: 5 }) });
+    const bad = await get();
+    expect(bad.status).toBe(200);
+    expect(bad.body.status).toBe("ok");
+    expect(bad.body.budgetSync).toMatchObject({ accountsStopped: 3, storeReady: false });
+    await h.close();
+
+    h = await start({ now: IN_WINDOW, interfaces: DOWN_INTERFACES, budgetSync: () => HEALTHY });
+    const down = await get();
+    expect(down.status).toBe(503);
+    expect(down.body.budgetSync).toEqual(HEALTHY);
+  });
+
+  it("본문에 계좌 · 사용자 식별자 키가 없다", async () => {
+    h = await start({ now: IN_WINDOW, budgetSync: () => HEALTHY });
+    const { body } = await get();
+    expect(JSON.stringify(body)).not.toMatch(/accountNo|userId|account_no|user_id/);
   });
 });
