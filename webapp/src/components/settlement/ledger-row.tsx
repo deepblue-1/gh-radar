@@ -5,6 +5,7 @@ import { ChevronDown } from "lucide-react";
 import {
   formatEokMan,
   hgOf,
+  isGateRejectedPend,
   kstDateIso,
   pendAccKeys,
   settlementDateLabel,
@@ -14,6 +15,7 @@ import {
   type SettlementSettleRow,
 } from "@gh-radar/shared";
 
+import { josaEulReul } from "@/components/admin/account-editor";
 import { ADMIN_BUTTON_SECONDARY, ADMIN_CHIP_BASE, ADMIN_TONE_CLASS } from "@/components/admin/reflect-chip";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
@@ -28,7 +30,8 @@ import { accLabel, ledgerFlowParts, ledgerKindLabel, personName } from "./settle
  * - 좁으면 두 줄(「날짜 흐름 금액 셰브론」 / 「날짜 꼬리표」) · 정산 본문 ≥ 768 이면 한 줄.
  * - 꼬리표 조합(목업 그대로): 거래 종류(중립) · 법인 용역이면 「법인 용역 · 개인 이체 아님」(ok) 아니고 명의가 바뀌면 「현중 → 근형」(warn) ·
  *   바로 출금 줄이면 「M/D 정산」(중립) · 못 보낸 예수금이 있으면 「예수금 미반영」(err) · 메모(꼬리표 아님 · 12 `--muted-fg`).
- * - 펼침: 적은 사람(배포 때 넣은 줄은 「배포 때 미리 넣은 내역」) · 고친 사람 · 예수금(반영함 / 그대로 둠 / 사유별 미반영 문장 + 「다시 반영」) ·
+ * - 펼침: 적은 사람(배포 때 넣은 줄은 「배포 때 미리 넣은 내역」) · 고친 사람 · 예수금(반영함 / 그대로 둠 / 사유별 미반영 문장 + 「다시 반영」 ·
+ *   게이트 거절이면 그 아래 안내 줄 — Phase 45 D-07) ·
  *   단추 줄(바로 출금 줄은 단추 대신 안내 문장 · 아니면 핸들러가 있을 때만 「고치기」 · 「지우기」 — 누를 수 없는 단추를 두지 않는다).
  * - 금액은 부호 · 방향색 없는 `formatEokMan`(거래 금액은 무색).
  */
@@ -126,17 +129,64 @@ export function WhoMeta({
 }
 
 /**
- * 못 보낸 예수금 문장(D-26 · 「플랜 단계 보강」) — 사유 `below_one`(반영하면 1원 미만) 계좌와 그 밖 계좌를 따로 묶는다.
- * 계좌 순서는 SETTLEMENT_ACCOUNTS 순서. 「KB 정근형 · 교보 정근형 미반영 — 매매 서버에 보내지 못했어요」.
+ * 못 보낸 예수금 문장(D-26 · 「플랜 단계 보강」) — 사유별로 계좌를 묶는다. 계좌 순서는 SETTLEMENT_ACCOUNTS 순서.
+ * 「KB 정근형 · 교보 정근형 미반영 — 매매 서버에 보내지 못했어요」.
+ *
+ * Phase 45(D-06 · UI-SPEC ⑥ · 보충 N3 · 재량 32) — 줄 순서 = 체결 중(`sync_busy`) → 체결 기록 확인 전(`sync_not_ready`) →
+ * 보내지 못함(일부 서버만 받은 `partial` 포함) → 0 이하. server `pendMessage`(settlement-budget.ts)와 같은 네 문장 · 같은 순서 —
+ * 두 벌이라 각 시험이 잠근다.
  */
 export function pendLines(pend: SettlementPend): string[] {
   const keys = pendAccKeys(pend);
+  const busy = keys.filter((k) => pend[k]?.reason === "sync_busy");
+  const notReady = keys.filter((k) => pend[k]?.reason === "sync_not_ready");
   const below = keys.filter((k) => pend[k]?.reason === "below_one");
-  const other = keys.filter((k) => pend[k]?.reason !== "below_one");
+  const other = keys.filter((k) => !busy.includes(k) && !notReady.includes(k) && !below.includes(k));
+  const names = (ks: typeof keys) => ks.map(accLabel).join(" · ");
   const out: string[] = [];
-  if (other.length > 0) out.push(`${other.map(accLabel).join(" · ")} 미반영 — 매매 서버에 보내지 못했어요`);
-  if (below.length > 0) out.push(`${below.map(accLabel).join(" · ")} 미반영 — 예수금이 0 이하가 되어 보내지 않았어요`);
+  if (busy.length > 0) out.push(`${names(busy)} 미반영 — 체결 중이라 반영하지 못했어요`);
+  if (notReady.length > 0) out.push(`${names(notReady)} 미반영 — 체결 기록을 확인하지 못해 반영하지 못했어요`);
+  if (other.length > 0) out.push(`${names(other)} 미반영 — 매매 서버에 보내지 못했어요`);
+  if (below.length > 0) out.push(`${names(below)} 미반영 — 예수금이 0 이하가 되어 보내지 않았어요`);
   return out;
+}
+
+/**
+ * 「다시 반영」 안내 줄(D-07 · UI-SPEC ⑥ · 재량 16 · 18) — 게이트 거절 계좌(`isGateRejectedPend`)가 있을 때만.
+ * 다시 반영은 그 계좌를 누른 순간의 예수금 ± 이 거래 금액으로 보낸다(목표값 대조 없음).
+ * 계좌 하나면 그 계좌 `deltaKrw` 부호로 「…에서 N을 빼서」 / 「…에 N을 더해서」 · 둘 이상이면 고정 문장.
+ * 일부 서버만 받은 미반영(`partial`)은 이 안내가 없다(그 경우 다시 반영 계산이 다르다).
+ */
+function PendGuide({ pend }: { pend: SettlementPend }) {
+  const gate = pendAccKeys(pend).filter((k) => {
+    const e = pend[k];
+    return e !== undefined && isGateRejectedPend(e.reason);
+  });
+  if (gate.length === 0) return null;
+  let body: ReactNode;
+  if (gate.length > 1) {
+    body = "다시 반영은 누른 순간의 예수금에 계좌마다 이 거래 금액을 더하거나 빼서 보내요.";
+  } else {
+    const delta = pend[gate[0]!]!.deltaKrw;
+    const amt = formatEokMan(Math.abs(delta));
+    const amtWord = (
+      <span className="whitespace-nowrap">
+        {amt}
+        {josaEulReul(amt)}
+      </span>
+    );
+    body =
+      delta < 0 ? (
+        <>다시 반영은 누른 순간의 예수금에서 {amtWord} 빼서 보내요.</>
+      ) : (
+        <>다시 반영은 누른 순간의 예수금에 {amtWord} 더해서 보내요.</>
+      );
+  }
+  return (
+    <span data-slot="settlement-pend-guide" className="mt-1 block break-keep text-[12px] text-[var(--muted-fg)]">
+      {body}
+    </span>
+  );
 }
 
 /** 정산이 만든 줄의 「M/D」 — 정산을 확정한 날(KST). */
@@ -251,7 +301,7 @@ export function LedgerRow({
           <MetaRow label="예수금">
             {hasPend
               ? lines.map((line, i) => (
-                  <span key={line} className="block break-keep text-[var(--destructive)]">
+                  <span key={line} data-slot="settlement-pend-line" className="block break-keep text-[var(--destructive)]">
                     {line}
                     {i === lines.length - 1 && onRetry && (
                       <>
@@ -272,6 +322,7 @@ export function LedgerRow({
               : row.reflect
                 ? "반영함"
                 : "그대로 둠"}
+            {hasPend && <PendGuide pend={row.pend} />}
           </MetaRow>
           {retryError && (
             <p

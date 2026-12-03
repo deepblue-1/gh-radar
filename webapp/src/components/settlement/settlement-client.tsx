@@ -76,6 +76,10 @@ export const SETTLEMENT_TEXT = {
   loadFailed: "불러오지 못했어요",
   retry: "다시 시도",
   retryFailed: "다시 반영하지 못했어요",
+  /** 다시 반영이 또 게이트에 거절됨(응답 `syncBusy` · Phase 45 재량 15) — 접두 · 서버 message 없이 이 문장만. */
+  retrySyncBusy: "방금 체결이 있어 지금은 반영할 수 없어요 — 체결이 멈춘 뒤 다시 눌러 주세요",
+  /** 같은 자리 · 응답 `syncNotReady` 만 참(UI-SPEC 보충 N4). 둘 다 참이면 `retrySyncBusy` 하나. */
+  retrySyncNotReady: "체결 기록을 아직 확인하지 못해 지금은 반영할 수 없어요 — 잠시 뒤 다시 눌러 주세요",
   ledgerCreate: "거래 기록",
   settleOpen: "정산하기",
 } as const;
@@ -197,6 +201,8 @@ export function SettlementClient() {
   /**
    * 「다시 반영」 — 확인 없이 바로 보낸다(못 보낸 계좌만 · 서버가 고른다). 응답 `pend` 가 남거나 요청이 실패하면
    * 그 줄 아래 「다시 반영하지 못했어요 · <message>」. 끝나면 늘 목록을 다시 불러온다(꼬리표 · 예수금 줄 갱신).
+   * Phase 45(D-07 · 재량 15 · 보충 N4): 또 게이트에 거절되면 응답 칸으로만 가른다(문장 대조 금지) —
+   * `syncBusy` 면 `retrySyncBusy`(`syncNotReady` 도 참이어도 이것 하나) · 아니고 `syncNotReady` 면 `retrySyncNotReady`.
    */
   const onRetry = useCallback(
     async (id: number) => {
@@ -206,7 +212,9 @@ export function SettlementClient() {
         setRetryErrors((prev) => ({ ...prev, [id]: message ? `${T.retryFailed} · ${message}` : T.retryFailed }));
       try {
         const res = await retrySettlementLedger(id);
-        if (pendAccKeys(res.pend ?? {}).length > 0) fail(res.message);
+        const gate = res.syncBusy ? T.retrySyncBusy : res.syncNotReady ? T.retrySyncNotReady : null;
+        if (gate !== null) setRetryErrors((prev) => ({ ...prev, [id]: gate }));
+        else if (pendAccKeys(res.pend ?? {}).length > 0) fail(res.message);
       } catch (err) {
         fail(err instanceof Error ? err.message : undefined);
       } finally {
@@ -214,7 +222,7 @@ export function SettlementClient() {
         await reload();
       }
     },
-    [reload, T.retryFailed],
+    [reload, T.retryFailed, T.retrySyncBusy, T.retrySyncNotReady],
   );
 
   /**
