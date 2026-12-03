@@ -165,3 +165,33 @@ DB 에 쓰지 않는다(D-01). 결선은 `relay/src/index.ts`, 모듈은 `relay/
 - **키 등록(119 — gh-trade 사용자).** 설치기는 키 **지문**과 `TICKPULL_UID/GID` 만 출력한다. 공개키 본문(radar-gw 의 `/var/lib/tickpull/.ssh/id_ed25519.pub`)은 gh-trade 인박스 노트 추기로 1회 전달하고 저장소 · 로그에 남기지 않는다. 119 등록 줄 꼴(37-01 인계 노트 ② 제안 · 질의 명령 경로는 gh-trade 회신이 정본): `restrict,command="/usr/bin/taskset -c 0 /usr/bin/nice -n 19 /usr/bin/ionice -c 3 <질의 명령>" ssh-ed25519 AAAA… radar-gw-tickpull` — 인자 `<isin> <KRX|NXT> <YYYYMMDD> <from_ns> <to_ns>` 는 `SSH_ORIGINAL_COMMAND` 로 받는다.
 - **확인:** radar-gw 에서 `docker logs tickgw`(JSON 한 줄 — `indexer` 줄의 code · records · bytes · ms · `closed` · `close sweep done`) · `curl -s http://127.0.0.1:8092/healthz`(`{ok, keys, bytes}` · 무인증) · `docker stats --no-stream tickgw`. 상태 카드(웹)는 `X-Tick-State` loading · ready · queued · delayed · blocked 로 그린다.
 - **변경 시 gh-trade 에 알린다.** tickgw · tickpull 의 설치 · 재설치 · 키 교체 · 제거 · 폴링 간격 변경은 같은 호스트와 119(실거래 호스트)를 쓰는 gh-trade 에 인박스 노트(`scripts/trade-handoff.sh`)로 알린다. 되돌리기는 `docker rm -f tickgw` · `tickpull` 제거 + 119 `authorized_keys` 의 `radar-gw-tickpull` 줄 삭제(gh-trade 사용자) + server 의 `TICKGW_URL` 제거(→ 503 「당일 자료 준비 중」)를 함께 맞춘다.
+
+## 예수금 서버 간 동기화 (Phase 45)
+
+같은 계좌를 가진 매매 서버들(KB120 · KB117 · KYOBO119 · KYOBO112)의 예수금을, 한 서버 체결의 증감을 relay 가 다른 서버로 보내
+(op 11 · 계좌 × 출처 서버마다 시작 위치부터) 따라가게 한다. 켜고 끄는 것은 계좌 메뉴(`/admin/accounts`) 시트의 「서버 간 동기화」
+블록이고, 배포만으로는 아무 계좌도 켜지지 않는다(D-10). 첫날 켜는 절차 · 켜기 전 확인 · UAT 대본은
+`.planning/phases/45-account-budget-sync/45-ENABLE-RUNBOOK.md`, `/healthz` 의 `budgetSync` 읽는 법은 `infra/relay/README.md` 절
+「`/healthz` `budgetSync` 해석」, gh-trade 쪽 계약은 `docs/inbox/from-gh-trade/261203-budget-sync-op11.md` 가 정본이다.
+
+평소 지킬 규칙 다섯:
+
+- **동기화를 켠 계좌의 예수금은 계좌 메뉴로만 고친다(Pitfall 9).** 계좌 메뉴 저장은 「방금 체결 · 전달 중」 이면 거절되는 문(게이트)을
+  거친다 — 다른 길로 바꾸면 그 문을 거치지 않아 서버마다 값이 갈린다. gh-trade 쪽 남는 다른 길은 서버 정지 중 `users.toml` 손편집
+  뿐이다. 손편집했으면 그 계좌는 다시 띄운 뒤 계좌 메뉴에서 「기준점 맞추기」 를 한다(같은 epoch 위치가 둘이면 서버가 위치를 버려
+  「시작 위치가 없어요」 로 멈춘다 — 노트 「추가 — 리뷰 수정」).
+- **gh-trade 서버를 옛 빌드로 되돌리면 다시 올린 뒤 기준점을 맞춘다(45-04 구 서버 규칙 · 노트 「배포 순서 제약」).** 옛 빌드는 시작
+  위치를 모르고 다음 계좌 설정 저장 때 지운다. relay 는 그 서버를 옛 버전으로 알아보고(87 `journal_epoch` 칸 없음) 그 서버를 가진
+  켜진 계좌를 「옛 버전이라 받을 수 없어요」 로 저절로 멈추며 그 계좌의 위치를 지운다. 새 빌드를 다시 올린 뒤 계좌마다 「기준점 맞추고
+  다시 켜기」. gh-trade 는 되돌리기 전에 인박스로 알린다. 지금 KB121 · KYOBO127 은 옛 빌드라 그 서버에도 등록된 계좌는 켜지지
+  않는다(그 서버 등록을 빼거나 서버를 올린다).
+- **저널 관찰이 오래 끊기면 그 계좌 예수금 저장이 거절된다 — 「멈춤」 으로 풀 수 있다.** 켜진 계좌는 참여 서버의 체결 기록을 다
+  확인해야 저장 · 정산 반영을 받는다(아니면 「체결 기록을 아직 확인하지 못해 …」 · BUDGET_SYNC_NOT_READY). 그 서버 저널 관찰이
+  돌아오지 않는데 예수금을 고쳐야 하면 그 계좌를 「멈춤」(전달 중단 · 서버마다 따로) → 고친 뒤 「기준점 맞추고 다시 켜기」. 멈춘 동안의
+  증감은 버린다(D-21 — 다시 켤 때 고른 값으로 맞춘다).
+- **「값이 달라요」 는 「기준점 맞추기」 로 푼다.** 켜진 계좌에서 모든 서버가 다 받았는데도 값이 다르면(전달 중 수 초의 차이는 경고하지
+  않는다 · D-15) 블록 · 목록 행에 「값이 달라요」 / 「예수금이 달라요」 가 뜬다. 원인(손편집 · 옛 빌드 · 놓친 구간)을 짐작해 손으로 맞추지
+  말고 시트에서 「기준점 맞추기」 로 맞출 값을 골라 다시 맞춘다. 정산 화면의 다름 줄 「계좌 메뉴에서 기준점 맞추기 ›」 도 같은 곳으로 간다.
+- **화면 밖 알림은 없다(D-16).** 저절로 멈춤 · 값이 달라요 · 전달 실패는 계좌 메뉴 블록 · 목록 행 칩 · 정산 화면에만 보인다. 텔레그램 ·
+  uptime 알림 · `/healthz` 503 판정에 들어가지 않는다 — `/healthz` 본문 `budgetSync`(계수 · `legacyServerKeys` · `storeReady`)는 사람이
+  읽는 진단이다. 체결이 많은 날은 장 마감 뒤 계좌 메뉴 목록에서 칩을 한 번 훑는다.
