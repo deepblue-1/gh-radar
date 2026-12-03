@@ -60,7 +60,7 @@ import { DbError, audit, parseOrThrow, relayFailed, relayResults, requireRelayAd
  * - POST   /accounts/:broker/:accountNo/budget-sync/baseline : 기준점 맞추기(Phase 45 · D-10 · D-11) — `{ budgetKrw }`(1 ~ 13자리)
  *                                          → relay `…/budget-sync/baseline`(`{ budgetKrw, registered }`) → 200 `{ ok, results }`.
  * - POST   /accounts/:broker/:accountNo/budget-sync/pause    : 동기화 멈춤(Phase 45) → relay `…/budget-sync/pause` → 200 `{ ok }`.
- *                                          두 경로 모두 relay 400 · 404 · 409(게이트 두 code · `BUDGET_SYNC_NOT_ON`)는 그대로, 그 밖은
+ *                                          두 경로 모두 relay 409(게이트 두 code · `BUDGET_SYNC_NOT_ON`)만 code 그대로, 그 밖 relay 비200 은
  *                                          502 `RELAY_FAILED` · relay 클라이언트 없음 503.
  * - PUT    /accounts/:broker/:accountNo/fee    : 수수료 · 매도세(quick 261106-ntl N-01) — `{ feePpm, sellTaxPpm }` → 같은 팬아웃(op 7).
  *                                          0~10000 범위 검사는 하지 않는다(gh-trade code 1 경로 — per-user 경로와 같은 계약).
@@ -338,9 +338,9 @@ adminAccountsRouter.put("/accounts/:broker/:accountNo/budget", async (req, res, 
   }
 });
 
-/** 기준점 · 멈춤 공통 — relay 비200 → 400 · 404 · 409 는 code 그대로(감사 rejected), 그 밖은 502 `RELAY_FAILED`. 200 이면 본문. */
+/** 기준점 · 멈춤 공통 — relay 409 만 code 그대로(감사 rejected), 그 밖 비200(400 · 404 포함)은 502 `RELAY_FAILED`. 200 이면 본문. */
 function budgetSyncProxy<T>(req: Request, op: string, broker: DmaBroker, res0: RelayAdminResponse<T>): T {
-  const r = toProxyResult(res0, [400, 404, 409]);
+  const r = toProxyResult(res0, [409]);
   if (r.status === 200) return r.body as T;
   const { code, message } = errorOf(r.body);
   if (code === "RELAY_FAILED") throw relayFailed(op, res0.status);

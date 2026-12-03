@@ -782,6 +782,8 @@ describe("POST /api/admin/accounts/:broker/:accountNo/budget-sync/baseline — �
   it.each([
     ["relay 500", { status: 500, data: null }],
     ["relay 503 BUDGET_SYNC_STORE_FAILED", relayReject(503, "BUDGET_SYNC_STORE_FAILED")],
+    ["relay 400(409 밖은 통과 안 함)", relayReject(400, "VALIDATION_FAILED")],
+    ["relay 404", relayReject(404, "NOT_FOUND")],
     ["relay 못 닿음(0)", { status: 0, data: null }],
     ["200 인데 results 배열 아님", { status: 200, data: { ok: true } }],
   ])("%s → 502 RELAY_FAILED", async (_l, r) => {
@@ -867,8 +869,12 @@ describe("POST /api/admin/accounts/:broker/:accountNo/budget-sync/pause — 멈�
     expect(res.body.error.code).toBe("BUDGET_SYNC_NOT_ON");
   });
 
-  it("relay 500 → 502 RELAY_FAILED", async () => {
-    const relay = makeFakeRelay(() => ({ status: 500, data: null }));
+  it.each([
+    ["relay 500", { status: 500, data: null }],
+    ["relay 400(409 밖은 통과 안 함)", relayReject(400, "VALIDATION_FAILED")],
+    ["relay 404", relayReject(404, "NOT_FOUND")],
+  ])("%s → 502 RELAY_FAILED", async (_l, r) => {
+    const relay = makeFakeRelay(() => r);
     const { app } = makeApp({}, relay.client);
     const res = await auth(request(app).post(url)).send({});
     expect(res.status).toBe(502);
