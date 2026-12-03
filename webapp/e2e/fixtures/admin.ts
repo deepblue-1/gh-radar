@@ -1,9 +1,11 @@
 import type { Page, Route } from '@playwright/test';
 import {
+  budgetSyncKey,
   normalizeAccountNo,
   normalizeOrderIp,
   normalizeOrderMac,
   type AdminAccountFanout,
+  type AdminBudgetSyncAccount,
   type AdminAccountMaster,
   type AdminAccountMasterUser,
   type AdminAccountView,
@@ -64,6 +66,14 @@ import {
  *   계산하므로 사용자 화면의 연결 결과가 그대로 보인다. POST 등록(정규화 번호 중복 409 `ACCOUNT_EXISTS`) · DELETE(연결 있으면 409
  *   `ACCOUNT_IN_USE`). PUT 저장 · …/budget · …/fee 는 연결 사용자마다 그 사용자 계좌에 ⑤ · ⑥ 과 **같은 규칙 한 벌**(내부 함수 공유)을
  *   적용하고 `{ ok: true, fanout: [{ dmaUserId, results(그 계좌 active 서버별), error: null }] }` 로 답한다.
+ *
+ * ⑧ Phase 45 서버 간 예수금 동기화(45-13) — 옵션 `budgetSync` 를 주면 개요(`GET /users`)에 `budgetSync` 맵으로 싣는다(키 =
+ *   shared `budgetSyncKey` · 맵에 행이 없는 계좌 = 「시작 전」). **옵션이 없으면 키 자체가 없다**(= 「확인 전」 — 기존 P36 시험의
+ *   예수금 불일치 줄은 D-15 로 감춰지지 않는다). `budgetSaveReject` 를 켜면 계좌 마스터 `PUT /accounts/:broker/:accountNo/budget` 이
+ *   상태를 바꾸지 않고 409 `BUDGET_SYNC_BUSY`(45-08 — 게이트 거절 code 그대로). `POST /accounts/:broker/:accountNo/budget-sync/baseline`
+ *   (`{ budgetKrw }` · 45-08 Express 계약)은 그 계좌 연결 사용자들의 active 서버 합집합(처음 나온 순)마다 ok 를 돌려주고, 그 서버들의
+ *   예수금을 고른 값으로 맞춘 뒤 상태를 `mode: "on"` · `caughtUp: true` 로 바꾼다(다시 읽은 블록 = 「켜짐」).
+ *   `POST …/budget-sync/pause`(바디 `{}`)는 `{ ok: true }` · 상태 `paused`(켜져 있지 않으면 409 `BUDGET_SYNC_NOT_ON`).
  */
 
 export const ADMIN_SERVER_KEYS = ['KB120', 'KB121', 'KYOBO119', 'KYOBO127'] as const;
@@ -307,6 +317,36 @@ function buildP36Fixture(): AdminUsersOverview {
 
 export const ADMIN_USERS_FIXTURE_P36: AdminUsersOverview = buildP36Fixture();
 
+// ── Phase 45 (45-13) 서버 간 예수금 동기화 ─────────────────────────────────────────────
+
+/** 시작 전 · 값 다름 계좌(alex KB 위탁) — 주문 서버 KB120 387,401,657원 · KB121 383,602,554원(목업 숫자 · 12-03 실측 꼴). */
+export const ADMIN_SYNC_OFF_ACCOUNT = '11122233301';
+export const ADMIN_SYNC_ORDER_KRW = 387_401_657;
+export const ADMIN_SYNC_OTHER_KRW = 383_602_554;
+/** 켜짐 · 따라잡음 · 값 다름 계좌(alex 「단타」) — KB120 200,000,000원 · KB121 195,000,000원. */
+export const ADMIN_SYNC_DIVERGED_ACCOUNT = ADMIN_MISMATCH_ACCOUNT;
+
+/**
+ * P45 픽스처 — `ADMIN_USERS_FIXTURE_P36` 복제에서 alex KB 두 계좌의 서버별 예수금만 바꾼다(P36 숫자는 그대로 — 기존 AC 시험 몫).
+ * 동기화 상태 맵은 여기 싣지 않는다 — spec 이 `mockAdminApi` 옵션 `budgetSync` 로 준다(머리 주석 ⑧).
+ */
+function buildP45Fixture(): AdminUsersOverview {
+  const users = clone(ADMIN_USERS_FIXTURE_P36);
+  const alex = users.users.find((u) => u.email === 'alex@example.invalid')!;
+  const cost = (budgetKrw: number, budgetSource: 'live' | 'snapshot') => ({ budgetKrw, feePpm: 100, sellTaxPpm: 2000, budgetSource });
+  alex.accounts.find((a) => a.accountNo === ADMIN_SYNC_OFF_ACCOUNT)!.costs = {
+    KB120: cost(ADMIN_SYNC_ORDER_KRW, 'live'),
+    KB121: cost(ADMIN_SYNC_OTHER_KRW, 'live'),
+  };
+  alex.accounts.find((a) => a.accountNo === ADMIN_SYNC_DIVERGED_ACCOUNT)!.costs = {
+    KB120: cost(200_000_000, 'live'),
+    KB121: cost(195_000_000, 'live'),
+  };
+  return users;
+}
+
+export const ADMIN_USERS_FIXTURE_P45: AdminUsersOverview = buildP45Fixture();
+
 function server(
   key: string,
   broker: DmaBroker,
@@ -426,7 +466,17 @@ export interface MockAdminApiOptions {
    * 기본 메모리 처리로 간다. 기록은 어느 쪽이든 남는다.
    */
   onRequest?: (req: AdminRequestRecord) => AdminMockResponse | undefined | Promise<AdminMockResponse | undefined>;
+  /**
+   * 개요 `budgetSync`(Phase 45 · 머리 주석 ⑧) — 키 = `budgetSyncKey(broker, accountNo)`. 주면 `GET /users` 에 싣고(빈 맵 `{}` =
+   * 모든 계좌 「시작 전」), 안 주면 키 자체가 없다(「확인 전」).
+   */
+  budgetSync?: Record<string, AdminBudgetSyncAccount>;
+  /** 켜면 계좌 마스터 `PUT …/budget` 이 상태를 바꾸지 않고 409 `BUDGET_SYNC_BUSY`(게이트 거절 · 45-08). */
+  budgetSaveReject?: boolean;
 }
+
+/** 게이트 거절 message — 화면은 이 원문을 싣지 않고 code 로 고정 문구를 고른다(UI-SPEC 재량 12). */
+export const ADMIN_BUDGET_SYNC_BUSY_MESSAGE = '방금 체결이 있어 지금은 바꿀 수 없어요';
 
 export interface AdminApiMock {
   /** 들어온 순서대로 모든 요청. */
@@ -508,6 +558,8 @@ export async function mockAdminApi(page: Page, opts: MockAdminApiOptions = {}): 
     },
   };
   mock.state.accounts = clone(opts.accounts ?? deriveAdminAccounts(mock.state.users));
+  // ⑧ 옵션이 없으면 키 자체를 두지 않는다(「확인 전」) — 빈 맵을 기본으로 두면 대상 계좌가 「시작 전」 이 되어 D-15 가 기존 줄을 감춘다.
+  if (opts.budgetSync !== undefined) mock.state.users.budgetSync = clone(opts.budgetSync);
 
   const handle = (req: AdminRequestRecord): AdminMockResponse => {
     const { users, servers } = mock.state;
@@ -713,7 +765,39 @@ export async function mockAdminApi(page: Page, opts: MockAdminApiOptions = {}): 
       }
       if (seg.length === 4 && (seg[3] === 'budget' || seg[3] === 'fee') && req.method === 'PUT') {
         const op = seg[3] as 'budget' | 'fee';
+        // ⑧ 게이트 거절 — 어느 서버에도 보내지 않는다(상태 그대로 · applyCost 전에 돌려준다).
+        if (op === 'budget' && opts.budgetSaveReject) {
+          return { status: 409, body: { error: { code: 'BUDGET_SYNC_BUSY', message: ADMIN_BUDGET_SYNC_BUSY_MESSAGE } } };
+        }
         return fanoutOf(linked, (acct) => okResults(applyCost(acct, op, body)));
+      }
+      // ⑧ 서버 간 동기화 — 기준점 맞추기(budget-sync/baseline) · 멈춤(budget-sync/pause).
+      if (seg.length === 5 && seg[3] === 'budget-sync' && req.method === 'POST') {
+        const key = budgetSyncKey(row.broker, row.accountNo);
+        const map = (users.budgetSync ??= {});
+        if (seg[4] === 'baseline') {
+          const budgetKrw = Number(body.budgetKrw);
+          const registered: string[] = [];
+          for (const l of linked) {
+            for (const k of activeKeys(l.acct)) if (!registered.includes(k)) registered.push(k);
+            const costs = { ...(l.acct.costs ?? {}) };
+            for (const k of activeKeys(l.acct)) {
+              const cur = costs[k];
+              costs[k] = { feePpm: cur?.feePpm ?? 0, sellTaxPpm: cur?.sellTaxPpm ?? 0, budgetKrw, budgetSource: 'live' };
+            }
+            l.acct.costs = costs;
+          }
+          map[key] = { mode: 'on', pausedAt: null, stopReasons: [], caughtUp: true };
+          return { body: { ok: true, results: okResults(registered) } };
+        }
+        if (seg[4] === 'pause') {
+          if (map[key]?.mode !== 'on') {
+            return { status: 409, body: { error: { code: 'BUDGET_SYNC_NOT_ON', message: '동기화가 켜져 있지 않아요' } } };
+          }
+          map[key] = { mode: 'paused', pausedAt: new Date().toISOString(), stopReasons: [], caughtUp: false };
+          return { body: { ok: true } };
+        }
+        return notFound();
       }
       if (seg.length === 3 && req.method === 'DELETE') {
         if (linked.length > 0) {
