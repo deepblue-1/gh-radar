@@ -13,7 +13,7 @@ import {
 
 import { createApp } from "../../src/app";
 import type { RelayAdminClient, RelayAdminResponse } from "../../src/services/relay-admin-client";
-import { reflectRows, type SettlementRead } from "../../src/services/settlement-budget";
+import { pendMessage, reflectRows, type SettlementRead } from "../../src/services/settlement-budget";
 import {
   ADMIN_EMAIL,
   ADMIN_TOKEN,
@@ -39,7 +39,10 @@ import { makeFakeRelay, relayReject, type FakeRelayCall, type FakeRelayHandler }
  */
 
 const COSTS_PATH = "/internal/admin/account-costs";
-const BUDGET_RE = /^\/internal\/admin\/dma-users\/([^/]+)\/accounts\/([^/]+)\/([^/]+)\/budget$/;
+const BUDGET_RE = /^\/internal\/admin\/accounts\/([^/]+)\/([^/]+)\/budget$/;
+const GATE_RE = /^\/internal\/admin\/accounts\/([^/]+)\/([^/]+)\/budget-gate$/;
+/** Phase 44 의 사용자 단위 예수금 경로 — Phase 45 정산은 부르지 않는다. */
+const OLD_BUDGET_RE = /^\/internal\/admin\/dma-users\/[^/]+\/accounts\/[^/]+\/[^/]+\/budget$/;
 
 type AccNo = "88001" | "77001" | "77002" | "88002";
 const NO: Record<"kbG" | "kyH" | "kyG" | "kbH", AccNo> = { kbG: "88001", kyH: "77001", kyG: "77002", kbH: "88002" };
@@ -126,34 +129,71 @@ const costsOf = (b: Partial<Budgets> = {}) => {
   };
 };
 
-type BudgetCall = { dma: string; broker: string; accountNo: string; budgetKrw: number };
+/** Phase 45 (45-09) — relay 계좌 단위 예수금 경로 바디(`AdminAccountBudgetByAccountBody`). */
+type BudgetBody = {
+  budgetKrw: number;
+  registered: string[];
+  only?: string[];
+  basis?: { serverKey: string; budgetKrw: number };
+};
+type BudgetCall = { broker: string; accountNo: string; body: BudgetBody };
 type BudgetHandler = (b: BudgetCall) => RelayAdminResponse<unknown> | undefined | Promise<RelayAdminResponse<unknown> | undefined>;
 
-/** account-costs 는 costs(없으면 읽기 실패 status 0) · 예수금 PUT 은 budget 핸들러(없으면 기본 ok). */
-const relayOf = (o: { costs?: unknown | null; budget?: BudgetHandler } = {}) => {
-  const handler: FakeRelayHandler = (c) => {
+/** 기본 응답 — 보낸 서버(only 가 있으면 그것 · 없으면 registered)마다 ok. */
+const echoOk = (b: BudgetBody) => ({
+  status: 200,
+  data: { results: (b.only ?? b.registered).map((server) => ({ server, outcome: "ok" })) },
+});
+
+/** (45-09 · D-08) 되돌림 게이트 사전 확인 `POST …/budget-gate` 한 건. */
+type GateCall = { broker: string; accountNo: string; body: { registered: string[] } };
+type GateHandler = (g: GateCall) => RelayAdminResponse<unknown> | undefined;
+
+/**
+ * account-costs 는 costs(없으면 읽기 실패 status 0) · 예수금 PUT 은 budget 핸들러(없거나 undefined 면 보낸 서버마다 ok) ·
+ * 게이트 사전 확인은 gate 핸들러(없거나 undefined 면 가짜 relay 기본 200 `{ ok: true }`).
+ */
+const relayOf = (o: { costs?: unknown | null; budget?: BudgetHandler; gate?: GateHandler } = {}) => {
+  const handler: FakeRelayHandler = async (c) => {
     if (c.path === COSTS_PATH) return o.costs === null ? { status: 0, data: null } : { status: 200, data: o.costs ?? costsOf() };
     const m = BUDGET_RE.exec(c.path);
-    if (m && c.method === "PUT" && o.budget) {
-      return o.budget({
-        dma: m[1]!,
-        broker: m[2]!,
-        accountNo: m[3]!,
-        budgetKrw: (c.body as { budgetKrw: number }).budgetKrw,
-      });
+    if (m && c.method === "PUT") {
+      const call = { broker: m[1]!, accountNo: m[2]!, body: c.body as BudgetBody };
+      return (o.budget ? await o.budget(call) : undefined) ?? echoOk(call.body);
+    }
+    const g = GATE_RE.exec(c.path);
+    if (g && c.method === "POST" && o.gate) {
+      return o.gate({ broker: g[1]!, accountNo: g[2]!, body: c.body as GateCall["body"] });
     }
     return undefined;
   };
   return makeFakeRelay(handler);
 };
 
+const gateCalls = (calls: FakeRelayCall[]) =>
+  calls
+    .filter((c) => c.method === "POST" && GATE_RE.test(c.path))
+    .map((c) => {
+      const m = GATE_RE.exec(c.path)!;
+      return { broker: m[1], accountNo: m[2], body: c.body };
+    });
+
 const budgetCalls = (calls: FakeRelayCall[]) =>
   calls
     .filter((c) => c.method === "PUT" && BUDGET_RE.test(c.path))
     .map((c) => {
       const m = BUDGET_RE.exec(c.path)!;
-      return { dma: m[1], broker: m[2], accountNo: m[3], body: c.body };
+      return { broker: m[1], accountNo: m[2], body: c.body as BudgetBody };
     });
+
+const ACC_BROKER = { kbG: "KB", kyH: "KYOBO", kyG: "KYOBO", kbH: "KB" } as const;
+const ACC_SERVER = { kbG: "KB120", kyH: "KYOBO119", kyG: "KYOBO119", kbH: "KB120" } as const;
+/** 기본 픽스처(계좌마다 active 서버 1대)에서 보낸 계좌 단위 호출 한 건 — 바디는 목표값 · 그 계좌 등록 서버 · 이번 읽기 출처와 그 값. */
+const put = (acc: keyof typeof NO, budgetKrw: number, nowKrw: number) => ({
+  broker: ACC_BROKER[acc],
+  accountNo: NO[acc],
+  body: { budgetKrw, registered: [ACC_SERVER[acc]], basis: { serverKey: ACC_SERVER[acc], budgetKrw: nowKrw } },
+});
 
 const outcome = (o: string) => ({ status: 200, data: { results: [{ server: "KB120", outcome: o }] } });
 
@@ -223,9 +263,11 @@ describe("POST /api/admin/settlement/ledger — 거래 저장 · 예수금 반�
     expect(res.status).toBe(200);
     expect(res.body).toEqual({ ok: true, id: 101, pend: {} });
 
+    // (45-09) 계좌 단위 1회 — 바디 { 지금 + 증감, 그 계좌 active 서버, basis: 이번 읽기 출처 · 지금 값 } · 옛 사용자 단위 경로 0회
     expect(budgetCalls(relay.calls)).toEqual([
-      { dma: "g01", broker: "KB", accountNo: NO.kbG, body: { budgetKrw: 945_000_000 } },
+      put("kbG", 945_000_000, 845_000_000),
     ]);
+    expect(relay.calls.filter((c) => OLD_BUDGET_RE.test(c.path))).toHaveLength(0);
     expect(relay.calls.filter((c) => BUDGET_RE.test(c.path)).every((c) => c.adminEmail === ADMIN_EMAIL)).toBe(true);
     // 순서 — 읽기 → 저장 → 보내기 → 남은 것 기록
     expect(fns(rec)).toEqual(["admin_settlement_raw", "settlement_ledger_save", "settlement_set_pend"]);
@@ -350,10 +392,10 @@ describe("POST /api/admin/settlement/ledger — 거래 저장 · 예수금 반�
     clearTimeout(guard);
     expect(res.status).toBe(200);
     expect(maxInFlight).toBe(2);
-    expect(budgetCalls(relay.calls).map((c) => [c.accountNo, c.body])).toEqual(
+    expect(budgetCalls(relay.calls).map((c) => [c.accountNo, c.body.budgetKrw])).toEqual(
       expect.arrayContaining([
-        [NO.kbG, { budgetKrw: 445_000_000 }],
-        [NO.kyH, { budgetKrw: 1_084_000_000 }],
+        [NO.kbG, 445_000_000],
+        [NO.kyH, 1_084_000_000],
       ]),
     );
     expect(res.body.pend).toEqual({ kyH: { deltaKrw: 400_000_000, targetKrw: 1_084_000_000, reason: "failed" } });
@@ -548,7 +590,7 @@ describe("PUT /api/admin/settlement/ledger/:id — 고치기", () => {
     expect(res.status).toBe(200);
     expect(res.body).toEqual({ ok: true, id: 10, pend: {} });
     expect(budgetCalls(relay.calls)).toEqual([
-      { dma: "g01", broker: "KB", accountNo: NO.kbG, body: { budgetKrw: 895_000_000 } },
+      put("kbG", 895_000_000, 845_000_000),
     ]);
     expect(fns(rec)).toEqual(["admin_settlement_raw", "settlement_ledger_save", "settlement_set_pend"]);
     const [save] = paramsOf<SaveParams>(rec, "settlement_ledger_save");
@@ -602,7 +644,7 @@ describe("PUT /api/admin/settlement/ledger/:id — 고치기", () => {
     const res = await auth(request(app).put("/api/admin/settlement/ledger/15")).send(editTimeout({ amountKrw: 150_000_000 }));
     expect(res.status).toBe(200);
     expect(budgetCalls(relay.calls)).toEqual([
-      { dma: "g01", broker: "KB", accountNo: NO.kbG, body: { budgetKrw: 995_000_000 } },
+      put("kbG", 995_000_000, 945_000_000),
     ]);
   });
 
@@ -612,7 +654,7 @@ describe("PUT /api/admin/settlement/ledger/:id — 고치기", () => {
     const res = await auth(request(app).put("/api/admin/settlement/ledger/15")).send(editTimeout({ memo: "메모만" }));
     expect(res.status).toBe(200);
     expect(budgetCalls(relay.calls)).toEqual([
-      { dma: "g01", broker: "KB", accountNo: NO.kbG, body: { budgetKrw: 945_000_000 } },
+      put("kbG", 945_000_000, 845_000_000),
     ]);
   });
 
@@ -685,8 +727,9 @@ describe("reflectRows — 같은 계좌 증감을 합쳐 한 번 · 못 보내�
   const readOf = (): SettlementRead => {
     const raw = RAW();
     const nowIso = "2026-11-20T01:00:00.000Z";
-    const { accounts, reads } = buildSettlementAccounts(raw, costsOf() as never, nowIso);
-    return { raw, accounts, reads, nowIso };
+    const costs = costsOf() as never;
+    const { accounts, reads } = buildSettlementAccounts(raw, costs, nowIso);
+    return { raw, accounts, reads, nowIso, costs };
   };
   const reqOf = (relayAdmin: RelayAdminClient) =>
     ({ app: { locals: { relayAdmin } }, adminEmail: ADMIN_EMAIL }) as unknown as Request;
@@ -698,7 +741,7 @@ describe("reflectRows — 같은 계좌 증감을 합쳐 한 번 · 못 보내�
       { id: 22, effect: { kbH: -200_000_000 } },
     ]);
     expect(budgetCalls(relay.calls)).toEqual([
-      { dma: "h01", broker: "KB", accountNo: NO.kbH, body: { budgetKrw: 72_000_000 } },
+      put("kbH", 72_000_000, 372_000_000),
     ]);
     expect(out.get(21)).toEqual({});
     expect(out.get(22)).toEqual({});
@@ -742,7 +785,7 @@ describe("DELETE /api/admin/settlement/ledger/:id — 지우기 · 되돌림", (
     ]);
     expect(paramsOf(rec, "settlement_ledger_delete")).toEqual([{ p_id: 12, p_by: ADMIN_EMAIL }]);
     expect(budgetCalls(relay.calls)).toEqual([
-      { dma: "g01", broker: "KB", accountNo: NO.kbG, body: { budgetKrw: 745_000_000 } },
+      put("kbG", 745_000_000, 845_000_000),
     ]);
   });
 
@@ -752,7 +795,7 @@ describe("DELETE /api/admin/settlement/ledger/:id — 지우기 · 되돌림", (
     const res = await del(app, 14);
     expect(res.status).toBe(200);
     expect(budgetCalls(relay.calls)).toEqual([
-      { dma: "g01", broker: "KB", accountNo: NO.kbG, body: { budgetKrw: 1_245_000_000 } },
+      put("kbG", 1_245_000_000, 845_000_000),
     ]);
   });
 
@@ -762,10 +805,10 @@ describe("DELETE /api/admin/settlement/ledger/:id — 지우기 · 되돌림", (
     const res = await del(app, 14);
     expect(res.status).toBe(200);
     expect(res.body).toEqual({ ok: true, pend: {}, unreverted: [] });
-    expect(budgetCalls(relay.calls).map((c) => [c.accountNo, c.body])).toEqual(
+    expect(budgetCalls(relay.calls).map((c) => [c.accountNo, c.body.budgetKrw])).toEqual(
       expect.arrayContaining([
-        [NO.kbG, { budgetKrw: 1_245_000_000 }],
-        [NO.kyH, { budgetKrw: 684_000_000 }],
+        [NO.kbG, 1_245_000_000],
+        [NO.kyH, 684_000_000],
       ]),
     );
     expect(budgetCalls(relay.calls)).toHaveLength(2);
@@ -790,7 +833,7 @@ describe("DELETE /api/admin/settlement/ledger/:id — 지우기 · 되돌림", (
     expect(res.status).toBe(200);
     expect(fns(rec)).toContain("settlement_ledger_delete");
     expect(budgetCalls(relay.calls)).toEqual([
-      { dma: "g01", broker: "KB", accountNo: NO.kbG, body: { budgetKrw: 845_000_000 } },
+      put("kbG", 845_000_000, 945_000_000),
     ]);
   });
 
@@ -950,7 +993,7 @@ describe("POST /api/admin/settlement/ledger/:id/retry — 다시 반영(목표�
     expect(res.status).toBe(200);
     expect(res.body).toEqual({ ok: true, id: 14, pend: {} });
     expect(budgetCalls(relay.calls)).toEqual([
-      { dma: "h01", broker: "KYOBO", accountNo: NO.kyH, body: { budgetKrw: 1_084_000_000 } },
+      put("kyH", 1_084_000_000, 684_000_000),
     ]);
     expect(fns(rec)).toEqual(["admin_settlement_raw", "settlement_set_pend"]);
   });
@@ -994,7 +1037,7 @@ describe("POST /api/admin/settlement/ledger/:id/retry — 다시 반영(목표�
     expect(res.status).toBe(200);
     expect(res.body).toEqual({ ok: true, id: 15, pend: {} });
     expect(budgetCalls(relay.calls)).toEqual([
-      { dma: "g01", broker: "KB", accountNo: NO.kbG, body: { budgetKrw: 945_000_000 } },
+      put("kbG", 945_000_000, 845_000_000),
     ]);
   });
 
@@ -1053,5 +1096,527 @@ describe("지우기 · 다시 반영 관문(D-18) — 비관리자 403 · RPC 0 
       expect(rec.rpcCalls).toHaveLength(0);
       expect(relay.calls).toHaveLength(0);
     }
+  });
+});
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Phase 45 (45-09) — 계좌 단위 게이트 · 부분 반영(D-06 · D-07 ① ② ③ · Pitfall 8)
+// ─────────────────────────────────────────────────────────────────────────────
+
+/** kbG 를 KB120 · KB117 두 서버에 둔 계좌(나머지는 기본). `srcKB117` 이면 KB117 이 그 계좌 주문 서버(= 이번 읽기 출처). */
+const twoServerAccounts = (srcKB117 = false): SettlementRawAccount[] =>
+  ACCOUNTS.map((a) =>
+    a.accKey === "kbG"
+      ? {
+          ...a,
+          links: [
+            {
+              dmaUserId: "g01",
+              servers: [
+                { serverKey: "KB120", state: "active" as const, isOrder: false },
+                { serverKey: "KB117", state: "active" as const, isOrder: srcKB117 },
+              ],
+            },
+          ],
+        }
+      : a,
+  );
+
+const RAW2 = (o: { ledger?: SettlementLedgerRow[]; srcKB117?: boolean } = {}): SettlementRaw => ({
+  ...RAW({ accounts: twoServerAccounts(o.srcKB117), ...(o.ledger ? { ledger: o.ledger } : {}) }),
+  registry: [
+    { key: "KB120", broker: "KB", enabled: true, isOrderServer: true },
+    { key: "KB117", broker: "KB", enabled: true, isOrderServer: false },
+    { key: "KYOBO119", broker: "KYOBO", enabled: true, isOrderServer: true },
+  ],
+});
+
+/** 두 서버 예수금 — kbG 는 KB120 · KB117 값을 따로(나머지 계좌는 기본값). */
+const costs2 = (kb120: number, kb117: number) => {
+  const c = costsOf({ kbG: kb120 });
+  return { servers: { ...c.servers, KB117: [costRow("g01", NO.kbG, kb117)] } };
+};
+
+const results = (...r: [string, string][]) => ({
+  status: 200,
+  data: { results: r.map(([server, outcome]) => ({ server, outcome })) },
+});
+
+const BUSY = () => relayReject(409, "BUDGET_SYNC_BUSY");
+const NOT_READY = () => relayReject(409, "BUDGET_SYNC_NOT_READY");
+
+describe("(45-09) 거래 저장 — 계좌 단위 1회 · 게이트 거절 · 부분 반영", () => {
+  it("relay 409 BUDGET_SYNC_BUSY → 200 · pend sync_busy(목표값 null — 어느 서버에도 안 감) · 거래는 저장됨", async () => {
+    const relay = relayOf({ budget: BUSY });
+    const { app, rec } = makeApp({}, relay.client);
+    const res = await auth(request(app).post("/api/admin/settlement/ledger")).send(body());
+    expect(res.status).toBe(200);
+    const want = { kbG: { deltaKrw: 100_000_000, targetKrw: null, reason: "sync_busy" } };
+    expect(res.body.pend).toEqual(want);
+    expect(fns(rec)).toEqual(["admin_settlement_raw", "settlement_ledger_save", "settlement_set_pend"]);
+    expect(paramsOf<SetPendParams>(rec, "settlement_set_pend")).toEqual([{ p_pends: [{ id: 101, pend: want }] }]);
+    expect(budgetCalls(relay.calls)).toHaveLength(1);
+  });
+
+  it("(검토 Warning 3) relay 409 BUDGET_SYNC_NOT_READY → 200 · pend sync_not_ready(failed · 목표값으로 접지 않음) · 거래는 저장됨", async () => {
+    const relay = relayOf({ budget: NOT_READY });
+    const { app, rec } = makeApp({}, relay.client);
+    const res = await auth(request(app).post("/api/admin/settlement/ledger")).send(body());
+    expect(res.status).toBe(200);
+    const want = { kbG: { deltaKrw: 100_000_000, targetKrw: null, reason: "sync_not_ready" } };
+    expect(res.body.pend).toEqual(want);
+    expect(paramsOf<SetPendParams>(rec, "settlement_set_pend")).toEqual([{ p_pends: [{ id: 101, pend: want }] }]);
+    expect(fns(rec)).toContain("settlement_ledger_save");
+  });
+
+  it("두 서버 계좌 · KB120 ok · KB117 timeout → partial · servers { ok, missed } · 목표값 · 바디 registered 두 서버", async () => {
+    const relay = relayOf({
+      costs: costs2(845_000_000, 845_000_000),
+      budget: () => results(["KB120", "ok"], ["KB117", "timeout"]),
+    });
+    const { app, rec } = makeApp({ raw: RAW2() }, relay.client);
+    const res = await auth(request(app).post("/api/admin/settlement/ledger")).send(body());
+    expect(res.status).toBe(200);
+    expect(budgetCalls(relay.calls)).toEqual([
+      {
+        broker: "KB",
+        accountNo: NO.kbG,
+        body: { budgetKrw: 945_000_000, registered: ["KB120", "KB117"], basis: { serverKey: "KB120", budgetKrw: 845_000_000 } },
+      },
+    ]);
+    const want = {
+      kbG: {
+        deltaKrw: 100_000_000,
+        targetKrw: 945_000_000,
+        reason: "partial",
+        servers: { ok: ["KB120"], missed: ["KB117"] },
+      },
+    };
+    expect(res.body.pend).toEqual(want);
+    expect(paramsOf<SetPendParams>(rec, "settlement_set_pend")).toEqual([{ p_pends: [{ id: 101, pend: want }] }]);
+  });
+
+  it("두 서버 모두 timeout → timeout · 목표값 · servers 없음", async () => {
+    const relay = relayOf({
+      costs: costs2(845_000_000, 845_000_000),
+      budget: () => results(["KB120", "timeout"], ["KB117", "timeout"]),
+    });
+    const { app } = makeApp({ raw: RAW2() }, relay.client);
+    const res = await auth(request(app).post("/api/admin/settlement/ledger")).send(body());
+    expect(res.status).toBe(200);
+    expect(res.body.pend).toEqual({ kbG: { deltaKrw: 100_000_000, targetKrw: 945_000_000, reason: "timeout" } });
+  });
+});
+
+describe("(45-09) 다시 반영 — 게이트 거절 항목 · 부분 반영 항목 · syncBusy · syncNotReady", () => {
+  const retry = (app: Parameters<typeof request>[0], id: number) =>
+    auth(request(app).post(`/api/admin/settlement/ledger/${id}/retry`)).send({});
+
+  const contrib = (id: number, pend: SettlementPend) =>
+    row(id, { txDate: "2026-11-19", kind: "contribute", who: "H", toAcc: "kbG", amountKrw: 100_000_000, reflect: true, pend });
+  const PARTIAL = {
+    deltaKrw: 100_000_000,
+    targetKrw: 945_000_000,
+    reason: "partial" as const,
+    servers: { ok: ["KB120"], missed: ["KB117"] },
+  };
+
+  it("sync_busy 항목 · 지금 850,000,000 → 대조 없이 950,000,000 보냄 · 성공 → pend 비움", async () => {
+    const relay = relayOf({ costs: costsOf({ kbG: 850_000_000 }) });
+    const ledger = [...LEDGER, contrib(20, { kbG: { deltaKrw: 100_000_000, targetKrw: null, reason: "sync_busy" } })];
+    const { app, rec } = makeApp({ raw: RAW({ ledger }) }, relay.client);
+    const res = await retry(app, 20);
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ ok: true, id: 20, pend: {} });
+    expect(budgetCalls(relay.calls)).toEqual([put("kbG", 950_000_000, 850_000_000)]);
+    expect(paramsOf<SetPendParams>(rec, "settlement_set_pend")).toEqual([{ p_pends: [{ id: 20, pend: {} }] }]);
+  });
+
+  it("sync_not_ready 항목도 같음 — 지금 850,000,000 → 950,000,000 · 성공 → pend 비움", async () => {
+    const relay = relayOf({ costs: costsOf({ kbG: 850_000_000 }) });
+    const ledger = [...LEDGER, contrib(21, { kbG: { deltaKrw: 100_000_000, targetKrw: null, reason: "sync_not_ready" } })];
+    const { app } = makeApp({ raw: RAW({ ledger }) }, relay.client);
+    const res = await retry(app, 21);
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ ok: true, id: 21, pend: {} });
+    expect(budgetCalls(relay.calls)).toEqual([put("kbG", 950_000_000, 850_000_000)]);
+  });
+
+  it("sync_busy 항목을 다시 보냈는데 409 BUDGET_SYNC_NOT_READY → 미반영 그대로 · 사유만 sync_not_ready · syncNotReady true · syncBusy 없음", async () => {
+    const relay = relayOf({ costs: costsOf({ kbG: 850_000_000 }), budget: NOT_READY });
+    const ledger = [...LEDGER, contrib(20, { kbG: { deltaKrw: 100_000_000, targetKrw: null, reason: "sync_busy" } })];
+    const { app, rec } = makeApp({ raw: RAW({ ledger }) }, relay.client);
+    const res = await retry(app, 20);
+    expect(res.status).toBe(200);
+    const pend = { kbG: { deltaKrw: 100_000_000, targetKrw: null, reason: "sync_not_ready" } };
+    expect(res.body).toEqual({
+      ok: true,
+      id: 20,
+      pend,
+      message: "KB 정근형 미반영 — 체결 기록을 확인하지 못해 반영하지 못했어요",
+      syncNotReady: true,
+    });
+    expect(res.body.syncBusy).toBeUndefined();
+    expect(paramsOf<SetPendParams>(rec, "settlement_set_pend")).toEqual([{ p_pends: [{ id: 20, pend }] }]);
+  });
+
+  it("partial(ok KB120 · missed KB117) · KB120 지금 951,234,000 → KB117 에만 그 값(only · basis KB120) · KB120 으로 보내는 것 0 · 성공 → pend 비움", async () => {
+    const relay = relayOf({ costs: costs2(951_234_000, 845_000_000) });
+    const { app, rec } = makeApp({ raw: RAW2({ ledger: [...LEDGER, contrib(22, { kbG: PARTIAL })] }) }, relay.client);
+    const res = await retry(app, 22);
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ ok: true, id: 22, pend: {} });
+    expect(budgetCalls(relay.calls)).toEqual([
+      {
+        broker: "KB",
+        accountNo: NO.kbG,
+        body: {
+          budgetKrw: 951_234_000,
+          registered: ["KB120", "KB117"],
+          only: ["KB117"],
+          basis: { serverKey: "KB120", budgetKrw: 951_234_000 },
+        },
+      },
+    ]);
+    expect(budgetCalls(relay.calls).some((c) => (c.body.only ?? c.body.registered).includes("KB120"))).toBe(false);
+    expect(paramsOf<SetPendParams>(rec, "settlement_set_pend")).toEqual([{ p_pends: [{ id: 22, pend: {} }] }]);
+  });
+
+  it("partial 다시 반영이 409 BUDGET_SYNC_BUSY → 항목 그대로(partial · 목표값 · servers) · syncBusy true · syncNotReady 없음", async () => {
+    const relay = relayOf({ costs: costs2(951_234_000, 845_000_000), budget: BUSY });
+    const { app, rec } = makeApp({ raw: RAW2({ ledger: [...LEDGER, contrib(22, { kbG: PARTIAL })] }) }, relay.client);
+    const res = await retry(app, 22);
+    expect(res.status).toBe(200);
+    expect(res.body.pend).toEqual({ kbG: PARTIAL });
+    expect(res.body.syncBusy).toBe(true);
+    expect(res.body.syncNotReady).toBeUndefined();
+    expect(paramsOf<SetPendParams>(rec, "settlement_set_pend")).toEqual([{ p_pends: [{ id: 22, pend: { kbG: PARTIAL } }] }]);
+  });
+
+  it("(검토 pass-2 Warning 4) partial 다시 반영이 409 BUDGET_SYNC_NOT_READY → 항목 그대로(sync_not_ready 로 바뀌지 않음) · syncNotReady true · syncBusy 없음", async () => {
+    const relay = relayOf({ costs: costs2(951_234_000, 845_000_000), budget: NOT_READY });
+    const { app } = makeApp({ raw: RAW2({ ledger: [...LEDGER, contrib(22, { kbG: PARTIAL })] }) }, relay.client);
+    const res = await retry(app, 22);
+    expect(res.status).toBe(200);
+    expect(res.body.pend).toEqual({ kbG: PARTIAL });
+    expect(res.body.syncNotReady).toBe(true);
+    expect(res.body.syncBusy).toBeUndefined();
+  });
+
+  it("한 번의 다시 반영에 partial(NOT_READY 거절) + sync_busy 항목(BUSY 거절) → syncBusy · syncNotReady 둘 다 true", async () => {
+    // 계좌 옮김 kbG → kyH 1억 — kbG 는 일부 서버만 받음 · kyH 는 게이트에 거절됐던 줄.
+    const moved = row(23, {
+      txDate: "2026-11-19",
+      kind: "move",
+      fromAcc: "kbG",
+      toAcc: "kyH",
+      via: "transfer",
+      amountKrw: 100_000_000,
+      reflect: true,
+      pend: {
+        kbG: { deltaKrw: -100_000_000, targetKrw: 745_000_000, reason: "partial", servers: { ok: ["KB120"], missed: ["KB117"] } },
+        kyH: { deltaKrw: 100_000_000, targetKrw: null, reason: "sync_busy" },
+      },
+    });
+    const relay = relayOf({
+      costs: costs2(745_000_000, 845_000_000),
+      budget: (b) => (b.broker === "KB" ? NOT_READY() : BUSY()),
+    });
+    const { app } = makeApp({ raw: RAW2({ ledger: [...LEDGER, moved] }) }, relay.client);
+    const res = await retry(app, 23);
+    expect(res.status).toBe(200);
+    expect(res.body.syncBusy).toBe(true);
+    expect(res.body.syncNotReady).toBe(true);
+    expect(res.body.pend).toEqual({
+      kbG: moved.pend.kbG,
+      kyH: { deltaKrw: 100_000_000, targetKrw: null, reason: "sync_busy" },
+    });
+    expect(budgetCalls(relay.calls)).toHaveLength(2);
+  });
+
+  it("partial · 받은 서버 값을 모름(KB120 에 그 계좌 행 없음) → 보내지 않고 항목 그대로", async () => {
+    const costs = {
+      servers: {
+        KB120: [costRow("h01", NO.kbH, BUDGETS.kbH)],
+        KB117: [costRow("g01", NO.kbG, 845_000_000)],
+        KYOBO119: [costRow("h01", NO.kyH, BUDGETS.kyH), costRow("g01", NO.kyG, BUDGETS.kyG)],
+      },
+    };
+    const relay = relayOf({ costs });
+    const { app } = makeApp({ raw: RAW2({ ledger: [...LEDGER, contrib(22, { kbG: PARTIAL })] }) }, relay.client);
+    const res = await retry(app, 22);
+    expect(res.status).toBe(200);
+    expect(res.body.pend).toEqual({ kbG: PARTIAL });
+    expect(budgetCalls(relay.calls)).toHaveLength(0);
+  });
+
+  it("(D-07 ③) failed + 목표값 · 지금 ≠ 목표 → 지금 + 증감으로 다시 보냈는데 게이트 409 BUSY → 원래 항목(목표값) 그대로 · syncBusy true", async () => {
+    const relay = relayOf({ budget: BUSY });
+    const { app } = makeApp({}, relay.client);
+    const res = await retry(app, 14);
+    expect(res.status).toBe(200);
+    expect(budgetCalls(relay.calls)).toEqual([put("kyH", 1_084_000_000, 684_000_000)]);
+    expect(res.body.pend).toEqual({ kyH: { deltaKrw: 400_000_000, targetKrw: 1_084_000_000, reason: "failed" } });
+    expect(res.body.syncBusy).toBe(true);
+    expect(res.body.syncNotReady).toBeUndefined();
+  });
+});
+
+describe("(45-09) 고치기 · 지우기 — partial 은 이번 읽기 출처 서버로 판정(체결로 값이 움직여도 흔들리지 않음)", () => {
+  // 출자 H → kbG 1억 · KB120 만 받음(목표값 945,000,000). 그 뒤 체결로 KB120 은 900,000,000 · KB117 은 845,000,000.
+  const PARTIAL_ROW = row(22, {
+    txDate: "2026-11-19",
+    kind: "contribute",
+    who: "H",
+    toAcc: "kbG",
+    amountKrw: 100_000_000,
+    reflect: true,
+    pend: {
+      kbG: { deltaKrw: 100_000_000, targetKrw: 945_000_000, reason: "partial", servers: { ok: ["KB120"], missed: ["KB117"] } },
+    },
+  });
+  const editBody = () => body({ txDate: "2026-11-19", memo: "메모만" });
+
+  it("고치기 · 출처 KB120 ∈ ok → 옛 증감을 들어간 것으로 센다 · 메모만 고침 → 보내지 않음 · pend {}", async () => {
+    const relay = relayOf({ costs: costs2(900_000_000, 845_000_000) });
+    const { app, rec } = makeApp({ raw: RAW2({ ledger: [...LEDGER, PARTIAL_ROW] }) }, relay.client);
+    const res = await auth(request(app).put("/api/admin/settlement/ledger/22")).send(editBody());
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ ok: true, id: 22, pend: {} });
+    expect(budgetCalls(relay.calls)).toHaveLength(0);
+    expect(paramsOf<SaveParams>(rec, "settlement_ledger_save")[0]!.p_row.pend).toEqual({});
+  });
+
+  it("고치기 · 출처 KB117 ∈ missed → 안 센다 · 메모만 고침 → 지금(KB117 845,000,000) + 1억 보냄", async () => {
+    const relay = relayOf({ costs: costs2(900_000_000, 845_000_000) });
+    const { app } = makeApp({ raw: RAW2({ ledger: [...LEDGER, PARTIAL_ROW], srcKB117: true }) }, relay.client);
+    const res = await auth(request(app).put("/api/admin/settlement/ledger/22")).send(editBody());
+    expect(res.status).toBe(200);
+    expect(budgetCalls(relay.calls)).toEqual([
+      {
+        broker: "KB",
+        accountNo: NO.kbG,
+        body: { budgetKrw: 945_000_000, registered: ["KB120", "KB117"], basis: { serverKey: "KB117", budgetKrw: 845_000_000 } },
+      },
+    ]);
+  });
+
+  it("지우기 · 출처 KB120 ∈ ok → 되돌림에 그 증감 포함(900,000,000 − 1억)", async () => {
+    const relay = relayOf({ costs: costs2(900_000_000, 845_000_000) });
+    const { app, rec } = makeApp({ raw: RAW2({ ledger: [...LEDGER, PARTIAL_ROW] }) }, relay.client);
+    const res = await auth(request(app).delete("/api/admin/settlement/ledger/22")).send({ reflect: true });
+    expect(res.status).toBe(200);
+    expect(fns(rec)).toContain("settlement_ledger_delete");
+    expect(budgetCalls(relay.calls)).toEqual([
+      {
+        broker: "KB",
+        accountNo: NO.kbG,
+        body: { budgetKrw: 800_000_000, registered: ["KB120", "KB117"], basis: { serverKey: "KB120", budgetKrw: 900_000_000 } },
+      },
+    ]);
+  });
+
+  it("지우기 · 출처 KB117 ∈ missed → 되돌릴 것 없음 · relay 쓰기 0 · 지우기 RPC 1", async () => {
+    const relay = relayOf({ costs: costs2(900_000_000, 845_000_000) });
+    const { app, rec } = makeApp({ raw: RAW2({ ledger: [...LEDGER, PARTIAL_ROW], srcKB117: true }) }, relay.client);
+    const res = await auth(request(app).delete("/api/admin/settlement/ledger/22")).send({ reflect: true });
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ ok: true, pend: {}, unreverted: [] });
+    expect(budgetCalls(relay.calls)).toHaveLength(0);
+    expect(fns(rec).filter((f) => f === "settlement_ledger_delete")).toHaveLength(1);
+  });
+});
+
+describe("(45-09 · UI-SPEC ⑥) pendMessage — 체결 중 → 체결 기록 확인 전 → 보내지 못함 → 0 이하 순", () => {
+  it("sync_busy · failed · below_one", () => {
+    const pend: SettlementPend = {
+      kbG: { deltaKrw: 1, targetKrw: null, reason: "sync_busy" },
+      kyH: { deltaKrw: 1, targetKrw: 2, reason: "failed" },
+      kbH: { deltaKrw: -1, targetKrw: null, reason: "below_one" },
+    };
+    expect(pendMessage(pend)).toBe(
+      "KB 정근형 미반영 — 체결 중이라 반영하지 못했어요 / 교보 김현중 미반영 — 매매 서버에 보내지 못했어요 / KB 김현중 미반영 — 예수금이 0 이하가 되어 보내지 않았어요",
+    );
+  });
+
+  it("sync_busy · sync_not_ready", () => {
+    const pend: SettlementPend = {
+      kbG: { deltaKrw: 1, targetKrw: null, reason: "sync_busy" },
+      kyG: { deltaKrw: 1, targetKrw: null, reason: "sync_not_ready" },
+    };
+    expect(pendMessage(pend)).toBe(
+      "KB 정근형 미반영 — 체결 중이라 반영하지 못했어요 / 교보 정근형 미반영 — 체결 기록을 확인하지 못해 반영하지 못했어요",
+    );
+  });
+
+  it("partial 은 「매매 서버에 보내지 못했어요」 묶음", () => {
+    const pend: SettlementPend = {
+      kbG: { deltaKrw: 1, targetKrw: 2, reason: "partial", servers: { ok: ["KB120"], missed: ["KB117"] } },
+      kyH: { deltaKrw: 1, targetKrw: 2, reason: "timeout" },
+    };
+    expect(pendMessage(pend)).toBe("KB 정근형 · 교보 김현중 미반영 — 매매 서버에 보내지 못했어요");
+  });
+});
+
+// ─────────────────────────────────────────────────────────────────────────────
+// (45-09 · D-08) 거래 지우기 — 되돌림 게이트 사전 확인
+// ─────────────────────────────────────────────────────────────────────────────
+
+const GATE_BUSY_DEL = "지금은 체결 중이라 예수금을 되돌릴 수 없어요 — 스위치를 끄면 예수금은 그대로 두고 지워요";
+const GATE_NOT_READY_DEL = "지금은 체결 기록을 확인하지 못해 예수금을 되돌릴 수 없어요 — 스위치를 끄면 예수금은 그대로 두고 지워요";
+
+describe("(45-09 · D-08) DELETE /api/admin/settlement/ledger/:id — 되돌림 게이트 사전 확인", () => {
+  const del = (app: Parameters<typeof request>[0], id: number, reflect = true) =>
+    auth(request(app).delete(`/api/admin/settlement/ledger/${id}`)).send({ reflect });
+
+  it("사전 확인 409 BUDGET_SYNC_BUSY → 409 · 문장 그대로 · 지우기 RPC 0 · set_pend 0 · 예수금 쓰기 0", async () => {
+    const relay = relayOf({ gate: () => relayReject(409, "BUDGET_SYNC_BUSY") });
+    const { app, rec } = makeApp({}, relay.client);
+    const res = await del(app, 12);
+    expect(res.status).toBe(409);
+    expect(res.body.error).toEqual({ code: "BUDGET_SYNC_BUSY", message: GATE_BUSY_DEL });
+    expect(fns(rec)).toEqual(["admin_settlement_raw"]);
+    expect(budgetCalls(relay.calls)).toHaveLength(0);
+    expect(gateCalls(relay.calls)).toEqual([{ broker: "KB", accountNo: NO.kbG, body: { registered: ["KB120"] } }]);
+  });
+
+  it("(검토 Warning 3) 사전 확인 409 BUDGET_SYNC_NOT_READY → 409 · 「체결 기록을 확인하지 못해」 문장 · 지우기 RPC 0 · 쓰기 0", async () => {
+    const relay = relayOf({ gate: () => relayReject(409, "BUDGET_SYNC_NOT_READY") });
+    const { app, rec } = makeApp({}, relay.client);
+    const res = await del(app, 12);
+    expect(res.status).toBe(409);
+    expect(res.body.error).toEqual({ code: "BUDGET_SYNC_NOT_READY", message: GATE_NOT_READY_DEL });
+    expect(fns(rec)).not.toContain("settlement_ledger_delete");
+    expect(budgetCalls(relay.calls)).toHaveLength(0);
+  });
+
+  it("두 계좌 중 하나 BUSY · 하나 NOT_READY → BUSY 문장(체결 중이 참인 쪽을 앞세운다) · 계좌마다 1회", async () => {
+    const relay = relayOf({
+      costs: costsOf({ kyH: 1_084_000_000 }),
+      gate: (g) => relayReject(409, g.broker === "KB" ? "BUDGET_SYNC_NOT_READY" : "BUDGET_SYNC_BUSY"),
+    });
+    const { app, rec } = makeApp({}, relay.client);
+    const res = await del(app, 14);
+    expect(res.status).toBe(409);
+    expect(res.body.error).toEqual({ code: "BUDGET_SYNC_BUSY", message: GATE_BUSY_DEL });
+    expect(gateCalls(relay.calls)).toHaveLength(2);
+    expect(fns(rec)).not.toContain("settlement_ledger_delete");
+    expect(budgetCalls(relay.calls)).toHaveLength(0);
+  });
+
+  it("사전 확인 200 → 지우기 RPC 1 → 쓰기 1(지금 동작) · 사전 확인은 되돌릴 계좌마다 1회 · 바디 { registered }", async () => {
+    const relay = relayOf();
+    const { app, rec } = makeApp({}, relay.client);
+    const res = await del(app, 12);
+    expect(res.status).toBe(200);
+    expect(gateCalls(relay.calls)).toEqual([{ broker: "KB", accountNo: NO.kbG, body: { registered: ["KB120"] } }]);
+    expect(fns(rec).filter((f) => f === "settlement_ledger_delete")).toHaveLength(1);
+    expect(budgetCalls(relay.calls)).toEqual([put("kbG", 745_000_000, 845_000_000)]);
+    // 순서 — 사전 확인이 지우기 · 쓰기보다 앞이다.
+    const order = relay.calls.filter((c) => GATE_RE.test(c.path) || BUDGET_RE.test(c.path)).map((c) => c.method);
+    expect(order).toEqual(["POST", "PUT"]);
+  });
+
+  it("반영 끔 → 사전 확인 0회", async () => {
+    const relay = relayOf({ gate: () => relayReject(409, "BUDGET_SYNC_BUSY") });
+    const { app } = makeApp({}, relay.client);
+    const res = await del(app, 12, false);
+    expect(res.status).toBe(200);
+    expect(gateCalls(relay.calls)).toHaveLength(0);
+  });
+
+  it("되돌릴 것 없는 줄(반영 안 함) → 사전 확인 0회 · 지우기 RPC 1", async () => {
+    const relay = relayOf({ gate: () => relayReject(409, "BUDGET_SYNC_BUSY") });
+    const { app, rec } = makeApp({}, relay.client);
+    const res = await del(app, 13);
+    expect(res.status).toBe(200);
+    expect(gateCalls(relay.calls)).toHaveLength(0);
+    expect(fns(rec)).toContain("settlement_ledger_delete");
+  });
+
+  it("사전 확인 통과 뒤 쓰기만 409 BUSY(좁은 경합) → 지우기는 됨 · unreverted [kbG] · 「되돌리지 못했어요」 문장", async () => {
+    const relay = relayOf({ budget: () => relayReject(409, "BUDGET_SYNC_BUSY") });
+    const { app, rec } = makeApp({}, relay.client);
+    const res = await del(app, 12);
+    expect(res.status).toBe(200);
+    expect(fns(rec)).toContain("settlement_ledger_delete");
+    expect(res.body.unreverted).toEqual(["kbG"]);
+    expect(res.body.message).toBe(UNREVERTED_KBG);
+    expect(res.body.pend).toEqual({ kbG: { deltaKrw: -100_000_000, targetKrw: null, reason: "sync_busy" } });
+  });
+
+  it("사전 확인이 409 밖의 실패(relay 500) → 막지 않고 진행(지우기 RPC 1 · 쓰기 1)", async () => {
+    const relay = relayOf({ gate: () => relayReject(500, "INTERNAL") });
+    const { app, rec } = makeApp({}, relay.client);
+    const res = await del(app, 12);
+    expect(res.status).toBe(200);
+    expect(fns(rec)).toContain("settlement_ledger_delete");
+    expect(budgetCalls(relay.calls)).toHaveLength(1);
+  });
+
+  it("REVERT_UNREADABLE(못 읽음)은 사전 확인보다 먼저 — 사전 확인 0회 · 기존 문장", async () => {
+    const relay = relayOf({ costs: null, gate: () => relayReject(409, "BUDGET_SYNC_BUSY") });
+    const { app } = makeApp({}, relay.client);
+    const res = await del(app, 12);
+    expect(res.status).toBe(409);
+    expect(res.body.error).toEqual({ code: "REVERT_UNREADABLE", message: UNREADABLE_KBG });
+    expect(gateCalls(relay.calls)).toHaveLength(0);
+  });
+});
+
+describe("(45-09) 다시 반영 — partial 받은 서버 고르기 · 일부만 더 받음", () => {
+  const retry = (app: Parameters<typeof request>[0], id: number) =>
+    auth(request(app).post(`/api/admin/settlement/ledger/${id}/retry`)).send({});
+  const contrib = (id: number, pend: SettlementPend) =>
+    row(id, { txDate: "2026-11-19", kind: "contribute", who: "H", toAcc: "kbG", amountKrw: 100_000_000, reflect: true, pend });
+
+  it("이번 읽기 출처(KB117)가 missed 에 있으면 ok 중 첫 서버(KB120) 값을 보낸다 — 출처 값 845,000,000 이 아니라 951,234,000", async () => {
+    const partial = {
+      deltaKrw: 100_000_000,
+      targetKrw: 945_000_000,
+      reason: "partial" as const,
+      servers: { ok: ["KB120"], missed: ["KB117"] },
+    };
+    const relay = relayOf({ costs: costs2(951_234_000, 845_000_000) });
+    const { app } = makeApp({ raw: RAW2({ ledger: [...LEDGER, contrib(22, { kbG: partial })], srcKB117: true }) }, relay.client);
+    const res = await retry(app, 22);
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ ok: true, id: 22, pend: {} });
+    expect(budgetCalls(relay.calls)).toEqual([
+      {
+        broker: "KB",
+        accountNo: NO.kbG,
+        body: {
+          budgetKrw: 951_234_000,
+          registered: ["KB120", "KB117"],
+          only: ["KB117"],
+          basis: { serverKey: "KB120", budgetKrw: 951_234_000 },
+        },
+      },
+    ]);
+  });
+
+  it("missed 두 대 중 KB117 만 받음(KB118 timeout) → partial 그대로 · ok 에 KB117 더함 · missed [KB118] · 목표값 그대로", async () => {
+    const partial = {
+      deltaKrw: 100_000_000,
+      targetKrw: 945_000_000,
+      reason: "partial" as const,
+      servers: { ok: ["KB120"], missed: ["KB117", "KB118"] },
+    };
+    const relay = relayOf({
+      costs: costs2(951_234_000, 845_000_000),
+      budget: () => results(["KB117", "ok"], ["KB118", "timeout"]),
+    });
+    const { app, rec } = makeApp({ raw: RAW2({ ledger: [...LEDGER, contrib(24, { kbG: partial })] }) }, relay.client);
+    const res = await retry(app, 24);
+    expect(res.status).toBe(200);
+    expect(budgetCalls(relay.calls).map((c) => c.body.only)).toEqual([["KB117", "KB118"]]);
+    const want = {
+      kbG: { ...partial, servers: { ok: ["KB120", "KB117"], missed: ["KB118"] } },
+    };
+    expect(res.body.pend).toEqual(want);
+    expect(res.body.syncBusy).toBeUndefined();
+    expect(res.body.syncNotReady).toBeUndefined();
+    expect(paramsOf<SetPendParams>(rec, "settlement_set_pend")).toEqual([{ p_pends: [{ id: 24, pend: want }] }]);
   });
 });

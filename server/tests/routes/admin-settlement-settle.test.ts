@@ -22,7 +22,7 @@ import {
   makeAdminSupabase,
   type AdminSupabaseOpts,
 } from "../fixtures/admin-supabase";
-import { makeFakeRelay, type FakeRelayCall, type FakeRelayHandler } from "../fixtures/fake-relay-admin";
+import { makeFakeRelay, relayReject, type FakeRelayCall, type FakeRelayHandler } from "../fixtures/fake-relay-admin";
 
 /**
  * Phase 44 (44-08) — 정산 확정 · 취소(D-09 · D-15 · D-16 · D-17 · D-23 · D-26 · D-30 · Pitfall 5).
@@ -35,7 +35,7 @@ import { makeFakeRelay, type FakeRelayCall, type FakeRelayHandler } from "../fix
  */
 
 const COSTS_PATH = "/internal/admin/account-costs";
-const BUDGET_RE = /^\/internal\/admin\/dma-users\/([^/]+)\/accounts\/([^/]+)\/([^/]+)\/budget$/;
+const BUDGET_RE = /^\/internal\/admin\/accounts\/([^/]+)\/([^/]+)\/budget$/;
 
 const NO = { kbG: "88001", kyH: "77001", kyG: "77002", kbH: "88002" } as const;
 
@@ -121,29 +121,72 @@ const costsOf = (b: Partial<Budgets> = {}) => {
   };
 };
 
-type BudgetCall = { dma: string; broker: string; accountNo: string; budgetKrw: number };
+/** Phase 45 (45-09) — relay 계좌 단위 예수금 경로 바디(`AdminAccountBudgetByAccountBody`). */
+type BudgetBody = {
+  budgetKrw: number;
+  registered: string[];
+  only?: string[];
+  basis?: { serverKey: string; budgetKrw: number };
+};
+type BudgetCall = { broker: string; accountNo: string; body: BudgetBody };
 type BudgetHandler = (b: BudgetCall) => RelayAdminResponse<unknown> | undefined;
 
-/** account-costs 는 costs(null 이면 읽기 실패 status 0) · 예수금 PUT 은 budget 핸들러(없으면 기본 ok). */
-const relayOf = (o: { costs?: unknown | null; budget?: BudgetHandler } = {}) => {
+/** 기본 응답 — 보낸 서버(only 가 있으면 그것 · 없으면 registered)마다 ok. */
+const echoOk = (b: BudgetBody) => ({
+  status: 200,
+  data: { results: (b.only ?? b.registered).map((server) => ({ server, outcome: "ok" })) },
+});
+
+/** (45-09 · D-08) 되돌림 게이트 사전 확인 `POST …/budget-gate` 한 건. */
+type GateCall = { broker: string; accountNo: string; body: { registered: string[] } };
+type GateHandler = (g: GateCall) => RelayAdminResponse<unknown> | undefined;
+const GATE_RE = /^\/internal\/admin\/accounts\/([^/]+)\/([^/]+)\/budget-gate$/;
+
+/**
+ * account-costs 는 costs(null 이면 읽기 실패 status 0) · 예수금 PUT 은 budget 핸들러(없거나 undefined 면 보낸 서버마다 ok) ·
+ * 게이트 사전 확인은 gate 핸들러(없거나 undefined 면 가짜 relay 기본 200 `{ ok: true }`).
+ */
+const relayOf = (o: { costs?: unknown | null; budget?: BudgetHandler; gate?: GateHandler } = {}) => {
   const handler: FakeRelayHandler = (c) => {
     if (c.path === COSTS_PATH) return o.costs === null ? { status: 0, data: null } : { status: 200, data: o.costs ?? costsOf() };
     const m = BUDGET_RE.exec(c.path);
-    if (m && c.method === "PUT" && o.budget) {
-      return o.budget({ dma: m[1]!, broker: m[2]!, accountNo: m[3]!, budgetKrw: (c.body as { budgetKrw: number }).budgetKrw });
+    if (m && c.method === "PUT") {
+      const call = { broker: m[1]!, accountNo: m[2]!, body: c.body as BudgetBody };
+      return o.budget?.(call) ?? echoOk(call.body);
+    }
+    const g = GATE_RE.exec(c.path);
+    if (g && c.method === "POST" && o.gate) {
+      return o.gate({ broker: g[1]!, accountNo: g[2]!, body: c.body as GateCall["body"] });
     }
     return undefined;
   };
   return makeFakeRelay(handler);
 };
 
+const gateCalls = (calls: FakeRelayCall[]) =>
+  calls
+    .filter((c) => c.method === "POST" && GATE_RE.test(c.path))
+    .map((c) => {
+      const m = GATE_RE.exec(c.path)!;
+      return { broker: m[1], accountNo: m[2], body: c.body };
+    });
+
 const budgetCalls = (calls: FakeRelayCall[]) =>
   calls
     .filter((c) => c.method === "PUT" && BUDGET_RE.test(c.path))
     .map((c) => {
       const m = BUDGET_RE.exec(c.path)!;
-      return { dma: m[1], broker: m[2], accountNo: m[3], body: c.body };
+      return { broker: m[1], accountNo: m[2], body: c.body as BudgetBody };
     });
+
+const ACC_BROKER = { kbG: "KB", kyH: "KYOBO", kyG: "KYOBO", kbH: "KB" } as const;
+const ACC_SERVER = { kbG: "KB120", kyH: "KYOBO119", kyG: "KYOBO119", kbH: "KB120" } as const;
+/** 기본 픽스처(계좌마다 active 서버 1대)에서 보낸 계좌 단위 호출 한 건 — 바디는 목표값 · 그 계좌 등록 서버 · 이번 읽기 출처와 그 값. */
+const put = (acc: keyof typeof NO, budgetKrw: number, nowKrw: number) => ({
+  broker: ACC_BROKER[acc],
+  accountNo: NO[acc],
+  body: { budgetKrw, registered: [ACC_SERVER[acc]], basis: { serverKey: ACC_SERVER[acc], budgetKrw: nowKrw } },
+});
 
 const outcome = (o: string) => ({ status: 200, data: { results: [{ server: "KB120", outcome: o }] } });
 
@@ -261,7 +304,7 @@ describe("POST /api/admin/settlement/settles — 정산 확정", () => {
     ]);
 
     expect(budgetCalls(relay.calls)).toEqual([
-      { dma: "h01", broker: "KYOBO", accountNo: NO.kyH, body: { budgetKrw: 159_500_000 } },
+      put("kyH", 159_500_000, 684_000_000),
     ]);
     expect(paramsOf<SetPendParams>(rec, "settlement_set_pend")).toEqual([{ p_pends: [{ id: 201, pend: {} }] }]);
   });
@@ -314,7 +357,7 @@ describe("POST /api/admin/settlement/settles — 정산 확정", () => {
     ]);
     // 같은 계좌 세 줄 → 합쳐 한 번
     expect(budgetCalls(relay.calls)).toEqual([
-      { dma: "h01", broker: "KB", accountNo: NO.kbH, body: { budgetKrw: 400_000_005 } },
+      put("kbH", 400_000_005, 500_000_005),
     ]);
     expect(paramsOf<SetPendParams>(rec, "settlement_set_pend")).toEqual([
       {
@@ -373,7 +416,7 @@ describe("POST /api/admin/settlement/settles — 정산 확정", () => {
     expect(c!.p_settle.snapshot.cumKrw).toBe(1_049_000_000);
     expect(c!.p_settle.snapshot.prevKrw).toBe(49_000_000);
     expect(budgetCalls(relay.calls)).toEqual([
-      { dma: "h01", broker: "KYOBO", accountNo: NO.kyH, body: { budgetKrw: 184_000_000 } },
+      put("kyH", 184_000_000, 684_000_000),
     ]);
   });
 
@@ -600,7 +643,7 @@ describe("POST /api/admin/settlement/settles/:id/cancel — 정산 취소", () =
       { p_id: 31, p_by: ADMIN_EMAIL },
     ]);
     expect(budgetCalls(relay.calls)).toEqual([
-      { dma: "h01", broker: "KYOBO", accountNo: NO.kyH, body: { budgetKrw: 684_000_000 } },
+      put("kyH", 684_000_000, 159_500_000),
     ]);
   });
 
@@ -617,7 +660,7 @@ describe("POST /api/admin/settlement/settles/:id/cancel — 정산 취소", () =
     expect(res.status).toBe(200);
     expect(res.body).toEqual({ ok: true, pend: {}, unreverted: [] });
     expect(budgetCalls(relay.calls)).toEqual([
-      { dma: "h01", broker: "KB", accountNo: NO.kbH, body: { budgetKrw: 500_000_005 } },
+      put("kbH", 500_000_005, 400_000_005),
     ]);
   });
 
@@ -641,7 +684,7 @@ describe("POST /api/admin/settlement/settles/:id/cancel — 정산 취소", () =
     expect(res.body).toEqual({ ok: true, pend: {}, unreverted: [] });
     expect(fns(rec)).toContain("settlement_settle_cancel");
     expect(budgetCalls(relay.calls)).toEqual([
-      { dma: "h01", broker: "KYOBO", accountNo: NO.kyH, body: { budgetKrw: 684_000_000 } },
+      put("kyH", 684_000_000, 159_500_000),
     ]);
   });
 
@@ -783,5 +826,205 @@ describe("POST /api/admin/settlement/settles/:id/cancel — 정산 취소", () =
     expect(res.status).toBe(403);
     expect(rec.rpcCalls).toHaveLength(0);
     expect(relay.calls).toHaveLength(0);
+  });
+});
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Phase 45 (45-09) — 정산 확정 · 취소의 게이트 거절 · 부분 반영(D-06 · D-07)
+// ─────────────────────────────────────────────────────────────────────────────
+
+/** kbH 를 KB120 · KB117 두 서버에 둔 계좌(나머지는 기본). KB120 이 주문 서버(= 이번 읽기 출처). */
+const ACCOUNTS2: SettlementRawAccount[] = ACCOUNTS.map((a) =>
+  a.accKey === "kbH"
+    ? {
+        ...a,
+        links: [
+          {
+            dmaUserId: "h01",
+            servers: [
+              { serverKey: "KB120", state: "active" as const, isOrder: false },
+              { serverKey: "KB117", state: "active" as const, isOrder: false },
+            ],
+          },
+        ],
+      }
+    : a,
+);
+
+const RAW2 = (o: { ledger?: SettlementLedgerRow[]; settles?: SettlementSettleRow[] } = {}): SettlementRaw => ({
+  ...RAW({ accounts: ACCOUNTS2, ...(o.ledger ? { ledger: o.ledger } : {}), ...(o.settles ? { settles: o.settles } : {}) }),
+  registry: [
+    { key: "KB120", broker: "KB", enabled: true, isOrderServer: true },
+    { key: "KB117", broker: "KB", enabled: true, isOrderServer: false },
+    { key: "KYOBO119", broker: "KYOBO", enabled: true, isOrderServer: true },
+  ],
+});
+
+/** kbH 의 KB120 · KB117 값을 따로(나머지 계좌는 기본값). */
+const costs2 = (kb120: number, kb117: number) => {
+  const c = costsOf({ kbH: kb120 });
+  return { servers: { ...c.servers, KB117: [costRow("h01", NO.kbH, kb117)] } };
+};
+
+const SERVERS = { ok: ["KB120"], missed: ["KB117"] };
+
+describe("(45-09) 정산 확정 — 바로 출금 반영이 게이트 거절 · 부분 반영", () => {
+  it("4 : 3 : 3 세 줄(같은 계좌 kbH) · relay 409 BUDGET_SYNC_BUSY → 세 줄 pend 모두 sync_busy · 정산은 확정됨", async () => {
+    const relay = relayOf({ costs: costsOf({ kbH: 500_000_005 }), budget: () => relayReject(409, "BUDGET_SYNC_BUSY") });
+    const { app, rec } = makeApp({}, relay.client);
+    const res = await auth(request(app).post(SETTLES)).send(settleBody({ pool: "p2", outs: ["J", "H", "G"] }));
+    expect(res.status).toBe(200);
+    expect(fns(rec)).toEqual(["admin_settlement_raw", "settlement_settle_confirm", "settlement_set_pend"]);
+    expect(res.body).toEqual({
+      ok: true,
+      id: SETTLE_ID,
+      pend: { kbH: { deltaKrw: -100_000_000, targetKrw: null, reason: "sync_busy" } },
+      message: "KB 김현중 미반영 — 체결 중이라 반영하지 못했어요",
+    });
+    expect(budgetCalls(relay.calls)).toEqual([put("kbH", 400_000_005, 500_000_005)]);
+    expect(paramsOf<SetPendParams>(rec, "settlement_set_pend")).toEqual([
+      {
+        p_pends: [
+          { id: 201, pend: { kbH: { deltaKrw: -40_000_000, targetKrw: null, reason: "sync_busy" } } },
+          { id: 202, pend: { kbH: { deltaKrw: -30_000_000, targetKrw: null, reason: "sync_busy" } } },
+          { id: 203, pend: { kbH: { deltaKrw: -30_000_000, targetKrw: null, reason: "sync_busy" } } },
+        ],
+      },
+    ]);
+  });
+
+  it("두 서버 kbH · KB120 ok · KB117 failed → 세 줄 모두 partial · 같은 servers · 합친 목표값", async () => {
+    const relay = relayOf({
+      costs: costs2(500_000_005, 500_000_005),
+      budget: () => ({
+        status: 200,
+        data: {
+          results: [
+            { server: "KB120", outcome: "ok" },
+            { server: "KB117", outcome: "failed" },
+          ],
+        },
+      }),
+    });
+    const { app, rec } = makeApp({ raw: RAW2() }, relay.client);
+    const res = await auth(request(app).post(SETTLES)).send(settleBody({ pool: "p2", outs: ["J", "H", "G"] }));
+    expect(res.status).toBe(200);
+    expect(budgetCalls(relay.calls)).toEqual([
+      {
+        broker: "KB",
+        accountNo: NO.kbH,
+        body: { budgetKrw: 400_000_005, registered: ["KB120", "KB117"], basis: { serverKey: "KB120", budgetKrw: 500_000_005 } },
+      },
+    ]);
+    const entry = (deltaKrw: number) => ({ kbH: { deltaKrw, targetKrw: 400_000_005, reason: "partial", servers: SERVERS } });
+    expect(paramsOf<SetPendParams>(rec, "settlement_set_pend")).toEqual([
+      {
+        p_pends: [
+          { id: 201, pend: entry(-40_000_000) },
+          { id: 202, pend: entry(-30_000_000) },
+          { id: 203, pend: entry(-30_000_000) },
+        ],
+      },
+    ]);
+    expect(res.body.pend).toEqual(entry(-100_000_000));
+  });
+});
+
+describe("(45-09) 정산 취소 — partial 바로 출금 줄은 이번 읽기 출처 서버로 판정", () => {
+  const out = (id: number, who: "J" | "H" | "G", amountKrw: number) =>
+    row(id, {
+      txDate: "2026-11-20",
+      kind: "withdraw_profit",
+      who,
+      fromAcc: "kbH",
+      amountKrw,
+      settleId: 41,
+      reflect: true,
+      pend: { kbH: { deltaKrw: -amountKrw, targetKrw: 400_000_005, reason: "partial", servers: SERVERS } },
+    });
+  const outs = [out(211, "J", 40_000_000), out(212, "H", 30_000_000), out(213, "G", 30_000_000)];
+
+  it("출처 KB120 ∈ ok → 세 줄 증감이 들어간 것 · 체결로 KB120 380,000,000 이어도 +1억 되돌림(480,000,000)", async () => {
+    const relay = relayOf({ costs: costs2(380_000_000, 500_000_005) });
+    const { app, rec } = makeApp(
+      { raw: RAW2({ ledger: [...SEED, ...outs], settles: [settleRow(41, { pool: "p2" })] }), cancel: cancelReturns(outs) },
+      relay.client,
+    );
+    const res = await auth(request(app).post(CANCEL(41))).send({ reflect: true });
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ ok: true, pend: {}, unreverted: [] });
+    expect(fns(rec)).toContain("settlement_settle_cancel");
+    expect(budgetCalls(relay.calls)).toEqual([
+      {
+        broker: "KB",
+        accountNo: NO.kbH,
+        body: { budgetKrw: 480_000_000, registered: ["KB120", "KB117"], basis: { serverKey: "KB120", budgetKrw: 380_000_000 } },
+      },
+    ]);
+  });
+});
+
+// ─────────────────────────────────────────────────────────────────────────────
+// (45-09 · D-08) 정산 취소 — 되돌림 게이트 사전 확인
+// ─────────────────────────────────────────────────────────────────────────────
+
+const GATE_BUSY_CANCEL = "지금은 체결 중이라 예수금을 되돌릴 수 없어요 — 스위치를 끄면 예수금은 그대로 두고 취소해요";
+const GATE_NOT_READY_CANCEL =
+  "지금은 체결 기록을 확인하지 못해 예수금을 되돌릴 수 없어요 — 스위치를 끄면 예수금은 그대로 두고 취소해요";
+
+describe("(45-09 · D-08) POST /api/admin/settlement/settles/:id/cancel — 되돌림 게이트 사전 확인", () => {
+  it("사전 확인 409 BUDGET_SYNC_BUSY → 409 · 「… 취소해요」 · 취소 RPC 0 · 예수금 쓰기 0", async () => {
+    const relay = relayOf({ costs: AFTER, gate: () => relayReject(409, "BUDGET_SYNC_BUSY") });
+    const { app, rec } = makeApp({ raw: cancelRaw(), cancel: cancelReturns([OUT_H()]) }, relay.client);
+    const res = await auth(request(app).post(CANCEL(31))).send({ reflect: true });
+    expect(res.status).toBe(409);
+    expect(res.body.error).toEqual({ code: "BUDGET_SYNC_BUSY", message: GATE_BUSY_CANCEL });
+    expect(fns(rec)).toEqual(["admin_settlement_raw"]);
+    expect(budgetCalls(relay.calls)).toHaveLength(0);
+    expect(gateCalls(relay.calls)).toEqual([{ broker: "KYOBO", accountNo: NO.kyH, body: { registered: ["KYOBO119"] } }]);
+  });
+
+  it("(검토 Warning 3) 사전 확인 409 BUDGET_SYNC_NOT_READY → 409 · 「체결 기록을 확인하지 못해 … 취소해요」 · 취소 RPC 0", async () => {
+    const relay = relayOf({ costs: AFTER, gate: () => relayReject(409, "BUDGET_SYNC_NOT_READY") });
+    const { app, rec } = makeApp({ raw: cancelRaw(), cancel: cancelReturns([OUT_H()]) }, relay.client);
+    const res = await auth(request(app).post(CANCEL(31))).send({ reflect: true });
+    expect(res.status).toBe(409);
+    expect(res.body.error).toEqual({ code: "BUDGET_SYNC_NOT_READY", message: GATE_NOT_READY_CANCEL });
+    expect(fns(rec)).not.toContain("settlement_settle_cancel");
+    expect(budgetCalls(relay.calls)).toHaveLength(0);
+  });
+
+  it("사전 확인 200 → 취소 RPC 1 → 쓰기 1 · 세 줄 같은 계좌여도 사전 확인 1회", async () => {
+    const out = (id: number, who: "J" | "H" | "G", amountKrw: number) =>
+      row(id, { txDate: "2026-11-20", kind: "withdraw_profit", who, fromAcc: "kbH", amountKrw, settleId: 41, reflect: true });
+    const outs = [out(211, "J", 40_000_000), out(212, "H", 30_000_000), out(213, "G", 30_000_000)];
+    const relay = relayOf({ costs: costsOf({ kbH: 400_000_005 }) });
+    const { app, rec } = makeApp(
+      { raw: cancelRaw(outs, [settleRow(41, { pool: "p2" })]), cancel: cancelReturns(outs) },
+      relay.client,
+    );
+    const res = await auth(request(app).post(CANCEL(41))).send({ reflect: true });
+    expect(res.status).toBe(200);
+    expect(gateCalls(relay.calls)).toEqual([{ broker: "KB", accountNo: NO.kbH, body: { registered: ["KB120"] } }]);
+    expect(fns(rec)).toContain("settlement_settle_cancel");
+    expect(budgetCalls(relay.calls)).toHaveLength(1);
+  });
+
+  it("반영 끔 → 사전 확인 0회 · 취소 RPC 1", async () => {
+    const relay = relayOf({ costs: AFTER, gate: () => relayReject(409, "BUDGET_SYNC_BUSY") });
+    const { app, rec } = makeApp({ raw: cancelRaw(), cancel: cancelReturns([OUT_H()]) }, relay.client);
+    const res = await auth(request(app).post(CANCEL(31))).send({ reflect: false });
+    expect(res.status).toBe(200);
+    expect(gateCalls(relay.calls)).toHaveLength(0);
+    expect(fns(rec)).toEqual(["settlement_settle_cancel"]);
+  });
+
+  it("REVERT_UNREADABLE(못 읽음)은 사전 확인보다 먼저 — 사전 확인 0회", async () => {
+    const relay = relayOf({ costs: null, gate: () => relayReject(409, "BUDGET_SYNC_BUSY") });
+    const { app } = makeApp({ raw: cancelRaw(), cancel: cancelReturns([OUT_H()]) }, relay.client);
+    const res = await auth(request(app).post(CANCEL(31))).send({ reflect: true });
+    expect(res.status).toBe(409);
+    expect(res.body.error).toEqual({ code: "REVERT_UNREADABLE", message: UNREADABLE_KYH });
+    expect(gateCalls(relay.calls)).toHaveLength(0);
   });
 });
