@@ -1610,7 +1610,7 @@ describe('P45 ③ 예수금 저장 거절 줄 (동기화 게이트 409)', () => 
     expect(syncLine()).toBeNull();
   });
 
-  it('칸을 고치면 거절 줄 · aria-invalid 가 사라진다', async () => {
+  it('칸을 고치면 거절 줄 · aria-invalid 가 사라진다 · 대신 서버 원문 오류 줄이 나오지 않는다', async () => {
     setAccountBudgetMock.mockRejectedValueOnce(gate('BUDGET_SYNC_BUSY'));
     mountCost([withCosts(KB_TWO, SAME)]);
     typeAndEnter('20000000');
@@ -1618,6 +1618,22 @@ describe('P45 ③ 예수금 저장 거절 줄 (동기화 게이트 409)', () => 
     fireEvent.change(budgetInput(), { target: { value: '2000000' } });
     expect(syncLine()).toBeNull();
     expect(budgetInput()).not.toHaveAttribute('aria-invalid');
+    expect(errorLine()).toBeNull();
+    expect(costRow(NO)).not.toHaveTextContent(RAW);
+  });
+
+  it('거절 뒤 서버 값과 같은 값으로 고쳐 Enter(「변경 없음」)해도 서버 원문 오류 줄이 나오지 않는다', async () => {
+    setAccountBudgetMock.mockRejectedValueOnce(gate('BUDGET_SYNC_NOT_READY'));
+    mountCost([withCosts(KB_TWO, SAME)]);
+    typeAndEnter('20000000');
+    await waitFor(() => expect(syncLine()).not.toBeNull());
+    fireEvent.change(budgetInput(), { target: { value: '100000000' } });
+    enter(budgetInput());
+    expect(setAccountBudgetMock).toHaveBeenCalledTimes(1);
+    expect(costRow(NO)!.querySelector('[data-slot="admin-account-cost-unchanged"]')).toHaveTextContent('변경 없음');
+    expect(syncLine()).toBeNull();
+    expect(errorLine()).toBeNull();
+    expect(costRow(NO)).not.toHaveTextContent(RAW);
   });
 
   it('거절이면 결과 칩은 쉬는 칩으로 돌아간다(서버별 결과가 없는 전체 거절)', async () => {

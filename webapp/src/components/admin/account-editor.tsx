@@ -785,8 +785,11 @@ export function AccountCostFields({
   });
   // ③ 게이트 거절(Phase 45 D-04 · D-05) — 예수금 저장 실패의 `errorCode` 로만 판정한다. 칸을 고치면 지우고(`gateCleared`), 다음
   // 저장이 시작되면 state 가 saving 이라 저절로 사라진다 · 시트를 닫으면 컴포넌트와 함께 사라진다.
+  // `gateKind` = 마지막 실패가 게이트 거절인가(서버 원문 오류 줄을 끝까지 누른다 — 칸을 고친 뒤에도 원문이 다시 나오지 않게) ·
+  // `budgetGate` = 거절 줄이 보이는가(줄 · aria-invalid · 안 고친 Enter 재전송 · 이탈 때 값 유지).
   const [gateCleared, setGateCleared] = useState(false);
-  const budgetGate = budget.state === "error" && !gateCleared ? budgetGateOf(budget.errorCode) : null;
+  const gateKind = budget.state === "error" ? budgetGateOf(budget.errorCode) : null;
+  const budgetGate = gateCleared ? null : gateKind;
   const cost = useFieldSave<{ feePpm: number; sellTaxPpm: number }>(sendFee, {
     releaseOn,
     onSuccess: (_v, res) => {
@@ -1066,7 +1069,7 @@ export function AccountCostFields({
           invalid={invalid.fee || invalid.tax}
           errorLines={errorLines}
           // 게이트 거절이면 서버 원문 오류 줄 대신 고정 문구 한 줄(③) — 그 밖의 실패는 기존 오류 줄 그대로.
-          errors={[budgetGate !== null ? null : budget.error, cost.error]}
+          errors={[gateKind !== null ? null : budget.error, cost.error]}
           gate={budgetGate}
           hideBudgetMismatch={hideBudgetMismatch}
         />
