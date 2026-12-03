@@ -4,6 +4,7 @@ import type {
   LaunchPlanChangeRow,
   LaunchPlanResponse,
   LaunchPlanSaveResponse,
+  LaunchServersResponse,
   LaunchTailProbeChangeRow,
   LaunchTailProbeSaveResponse,
 } from "@gh-radar/shared";
@@ -27,6 +28,7 @@ import {
   getLaunchPlanChanges,
   getLaunchTailProbeChanges,
   readLaunchPlanServers,
+  readLaunchServerKeys,
   recordLaunchPlanChange,
   recordLaunchTailProbeChange,
   saveLaunchPlanViaRelay,
@@ -40,7 +42,9 @@ import type { RelayAdminClient } from "../services/relay-admin-client.js";
  * - GET /launch/orders?d=YYYYMMDD : 주문 내역 하루치(`LaunchOrdersResponse`). `d` 생략 = 최신 거래일.
  * - GET /launch/map?fire=q16|n0930|g0830&range=10d|20d|all : 경계 지도(`LaunchMapResponse`). 기본 q16 · 10d.
  *   g0830 = KRX 08:30:00 G2(quick-261125-c2i).
- * - GET /launch/plan : 서버별 현재 발사 계획 + 변경 이력(`LaunchPlanResponse` · 35-13 D-25) — relay 조회 ‖ 계획 이력 RPC ‖
+ * - GET /launch/servers : 발사 서버 목록(`LaunchServersResponse` · quick-261203-che) — 서버 레지스트리 `dma_servers` 켜진 서버 키를
+ *                      서버 관리 화면 순으로(`readLaunchServerKeys` · 상한 8). 웹 서버 칩 · 기본값이 이 목록을 따른다. 실패 = 500(정적 대체 없음).
+ * - GET /launch/plan : 서버별 현재 발사 계획 + 변경 이력(`LaunchPlanResponse` · 35-13 D-25) — (레지스트리 목록 → relay 조회) ‖ 계획 이력 RPC ‖
  *                      탐침 이력 RPC `launch_tail_probe_changes_for_admin`(quick-261107-l7w)를 Promise.all 로 병렬
  *                      (relay 왕복 1 · Supabase 왕복은 병렬이라 직렬 증가 없음). 서버별 탐침 값은 relay 결과의 `tail_probes` ·
  *                      교보 16:00 합친 레인 스위치는 `kyobo_q16_combined`(quick-261125-lju).
@@ -103,11 +107,24 @@ adminLaunchRouter.get("/launch/map", async (req, res, next) => {
   }
 });
 
+adminLaunchRouter.get("/launch/servers", async (req, res, next) => {
+  try {
+    const supabase = req.app.locals.supabase as SupabaseClient;
+    const servers = await readLaunchServerKeys(supabase);
+    res.json({ servers } satisfies LaunchServersResponse);
+  } catch (e) {
+    next(e);
+  }
+});
+
 adminLaunchRouter.get("/launch/plan", async (req, res, next) => {
   try {
     const supabase = req.app.locals.supabase as SupabaseClient;
+    const relay = req.app.locals.relayAdmin as RelayAdminClient | undefined;
+    const adminEmail = req.adminEmail!;
+    // 레지스트리 목록은 이력 RPC 2개와 병렬 — relay 호출 앞에만 붙는다(앞에 따로 한 왕복 두지 않는다 · quick-261203-che).
     const [servers, changes, tail_probe_changes] = await Promise.all([
-      readLaunchPlanServers(req.app.locals.relayAdmin as RelayAdminClient | undefined, req.adminEmail!),
+      readLaunchServerKeys(supabase).then((keys) => readLaunchPlanServers(relay, adminEmail, keys)),
       getLaunchPlanChanges(supabase),
       getLaunchTailProbeChanges(supabase),
     ]);

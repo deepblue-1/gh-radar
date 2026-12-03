@@ -12,7 +12,6 @@
  */
 import type { AdminOutcome, AdminServerResult } from "./admin";
 import {
-  LAUNCH_SERVERS,
   launchRibbonAt,
   type LaunchDay,
   type LaunchFire,
@@ -21,7 +20,7 @@ import {
 } from "./launch";
 
 // ─────────────────────────────────────────────────────────────────────────────
-// 축 — 프로파일 · 대상 서버
+// 축 — 프로파일
 // ─────────────────────────────────────────────────────────────────────────────
 
 /**
@@ -31,14 +30,6 @@ import {
  */
 export const LAUNCH_PLAN_PROFILES = ["Q16", "N", "G2"] as const;
 export type LaunchPlanProfile = (typeof LAUNCH_PLAN_PROFILES)[number];
-
-/**
- * 계획 대상 서버 = 발사 서버 한 벌(`LAUNCH_SERVERS` — KB120 · KYOBO119 · KYOBO112 · quick-261107-iep). 목록을 다시 적지 않는다.
- * - KB121 은 대상이 아니다(gh-trade 43 D-02 · 꺼진 서버).
- * - KYOBO112 는 119 사본 같은 빌드라 44/94 를 받는다 — 못 받으면 relay 결과 failed 경로로 보인다.
- */
-export const LAUNCH_PLAN_GATEWAYS = LAUNCH_SERVERS;
-export type LaunchPlanGateway = (typeof LAUNCH_PLAN_GATEWAYS)[number];
 
 /** 지도 발사 기준 → 계획 프로파일 — 완전 매핑(다음 fire 가 생기면 여기서 컴파일 오류가 난다 · 조용히 N 으로 가지 않는다). */
 const LAUNCH_PLAN_PROFILE_OF_FIRE: Record<LaunchFire, LaunchPlanProfile> = { q16: "Q16", n0930: "N", g0830: "G2" };

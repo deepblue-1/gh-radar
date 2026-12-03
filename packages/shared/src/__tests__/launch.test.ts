@@ -27,8 +27,10 @@ import {
   LAUNCH_FIRE_KEYS,
   LAUNCH_OPENARB_COST_BP,
   LAUNCH_ORDER,
+  LAUNCH_PANEL_MARKETS,
   LAUNCH_RANGE_DAYS,
   LAUNCH_SERVERS,
+  launchServerKeysOf,
   launchServerLabelOf,
   type LaunchCalcPiece,
   type LaunchDayKind,
@@ -95,7 +97,7 @@ describe("첨부 pieces.json 입력", () => {
     expect(count).toEqual({ 접수: 132, "101": 47, 기타: 17 });
   });
 
-  it("LAUNCH_SERVERS = 레지스트리 순(KB120 → KYOBO119 → KYOBO112)", () => {
+  it("LAUNCH_SERVERS = 대기열 추정 순서(KB120 → KYOBO119 → KYOBO112)", () => {
     expect([...LAUNCH_SERVERS]).toEqual(["KB120", "KYOBO119", "KYOBO112"]);
   });
 
@@ -109,6 +111,52 @@ describe("첨부 pieces.json 입력", () => {
       ["KYOBO112", "K"],
     ]);
     expect(LAUNCH_ORDER.slice(0, 4)).toEqual(ATTACH_ORDER);
+  });
+});
+
+describe("launchServerKeysOf — 레지스트리 켜진 서버 → 발사 서버 키 (quick-261203-che)", () => {
+  type Row = Parameters<typeof launchServerKeysOf>[0][number];
+  /** 운영 꼴 — 입력 순서는 일부러 섞는다. */
+  const ROWS: Row[] = [
+    { key: "KYOBO112", broker: "KYOBO", enabled: true, sortOrder: 5 },
+    { key: "KB117", broker: "KB", enabled: true, sortOrder: 3 },
+    { key: "KYOBO119", broker: "KYOBO", enabled: true, sortOrder: 4 },
+    { key: "KB121", broker: "KB", enabled: false, sortOrder: 2 },
+    { key: "KB120", broker: "KB", enabled: true, sortOrder: 1 },
+  ];
+
+  it("켜진 서버만 · 서버 관리 화면 순(KB → KYOBO · sortOrder) — KB121(꺼짐) 제외", () => {
+    expect(launchServerKeysOf(ROWS)).toEqual(["KB120", "KB117", "KYOBO119", "KYOBO112"]);
+  });
+
+  it("같은 sortOrder 는 key 사전순", () => {
+    const rows: Row[] = [
+      { key: "KB130", broker: "KB", enabled: true, sortOrder: 1 },
+      { key: "KB117", broker: "KB", enabled: true, sortOrder: 1 },
+    ];
+    expect(launchServerKeysOf(rows)).toEqual(["KB117", "KB130"]);
+  });
+
+  it("증권사 순서가 sortOrder 보다 먼저 — KYOBO sort 0 도 KB 뒤", () => {
+    const rows: Row[] = [
+      { key: "KYOBO119", broker: "KYOBO", enabled: true, sortOrder: 0 },
+      { key: "KB120", broker: "KB", enabled: true, sortOrder: 9 },
+    ];
+    expect(launchServerKeysOf(rows)).toEqual(["KB120", "KYOBO119"]);
+  });
+
+  it("전부 꺼짐 → 빈 배열", () => {
+    expect(launchServerKeysOf(ROWS.map((r) => ({ ...r, enabled: false })))).toEqual([]);
+  });
+
+  it("입력 배열은 바꾸지 않는다", () => {
+    const before = ROWS.map((r) => r.key);
+    launchServerKeysOf(ROWS);
+    expect(ROWS.map((r) => r.key)).toEqual(before);
+  });
+
+  it("LAUNCH_PANEL_MARKETS = 코스닥(Q) → 코스피(K)", () => {
+    expect([...LAUNCH_PANEL_MARKETS]).toEqual(["Q", "K"]);
   });
 });
 

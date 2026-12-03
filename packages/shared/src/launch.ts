@@ -24,7 +24,7 @@
  * - `account` · `dma_user_id` 는 어드민 전용 예외(D-02) — 원문 표의 감사 칸 규칙(T-19-08)과 다르다.
  * - quick-261103-pei — 주문 내역 RPC 가 `launch_piece_queue`(밤 틱 변환이 계산한 대기열 · 체결 순번)를 조각의 `queue` 로 싣는다.
  */
-import { brokerOfServerKey, type DmaBroker } from "./admin";
+import { brokerOfServerKey, compareRegistryServers, type DmaBroker } from "./admin";
 import type { LimitupDate } from "./limitup-report";
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -55,12 +55,12 @@ export const LAUNCH_FIRES = {
 } as const satisfies Record<LaunchFire, { fire_exchange: string; fire_base: string }>;
 
 /**
- * 발사 서버 목록 한 벌(quick-261107-iep) — 어드민 발사 화면의 서버 칩 · 패널 순서 · 계획 대상(`LAUNCH_PLAN_GATEWAYS`)이
- * 모두 이 줄을 따른다.
- * - 순서 = 서버 레지스트리 순(`dma_servers.sort_order` — KB120 → KYOBO119 → KYOBO112).
- * - KB121 은 꺼진 서버라 넣지 않는다.
+ * 대기열 추정 기준 서버 순서(quick-261107-iep) — 이제 `LAUNCH_ORDER` → `ticks/launch-queue` `gatewayRank` 전용이다.
+ * - 어드민 발사 화면의 서버 칩 · 계획 대상은 이 줄이 아니라 서버 레지스트리(`dma_servers` 켜진 서버 ·
+ *   `GET /api/admin/launch/servers` · `launchServerKeysOf`)에서 받는다(quick-261203-che — quick-261107-iep 의
+ *   「레지스트리 API 로 동적으로 받지 않는다」 결정을 뒤집음).
+ * - 값을 바꾸면 대기열 추정 golden(`ticks-launch-queue.golden.test.ts`)이 바뀐다 — 서버 추가 때 손대지 않는다.
  * - KYOBO112 = gh-trade 2026-11-05 옛 127 기계를 10.16.207.112 로 운영 재투입한 교보 서버(119 사본 · launch 설정 동일).
- * - 새 발사 서버 추가는 이 줄 한 칸이다. 레지스트리 API 로 동적으로 받지 않는다.
  */
 export const LAUNCH_SERVERS = ["KB120", "KYOBO119", "KYOBO112"] as const;
 export type LaunchServer = (typeof LAUNCH_SERVERS)[number];
@@ -78,14 +78,37 @@ export function launchServerLabelOf(key: string): string {
   return LAUNCH_BROKER_DISPLAY[broker] + key.slice(broker.length);
 }
 
+/** GET /api/admin/launch/servers 응답 — 서버 레지스트리 켜진 서버 키(서버 관리 화면 순 · quick-261203-che). */
+export interface LaunchServersResponse {
+  servers: string[];
+}
+
 /**
- * 패널 순서 (서버 키, 시장) = `LAUNCH_SERVERS` × (코스닥 Q → 코스피 K).
+ * 서버 레지스트리 행 → 발사 서버 키 목록(quick-261203-che) — `enabled === true` 인 행만 `compareRegistryServers`
+ * (서버 관리 화면과 같은 순서 — KB → KYOBO · sortOrder · key)로 정렬한 키. 켜짐 판정과 순서는 여기 한 곳이다.
+ * 입력 배열은 바꾸지 않는다.
+ */
+export function launchServerKeysOf(
+  rows: readonly { key: string; broker: DmaBroker; enabled: boolean; sortOrder: number }[],
+): string[] {
+  return rows
+    .filter((r) => r.enabled === true)
+    .sort(compareRegistryServers)
+    .map((r) => r.key);
+}
+
+/** 화면 패널 시장 순서 — 코스닥(Q) → 코스피(K). 화면 패널 = 고른 서버 × 이 순서. */
+export const LAUNCH_PANEL_MARKETS = ["Q", "K"] as const satisfies readonly LaunchMarket[];
+
+/**
+ * 대기열 추정 기준 순서 (서버 키, 시장) = `LAUNCH_SERVERS` × `LAUNCH_PANEL_MARKETS`(코스닥 Q → 코스피 K).
+ * 화면 패널은 이 목록이 아니라 고른 서버 × `LAUNCH_PANEL_MARKETS` 로 만든다(quick-261203-che).
  * - 앞 4쌍 = 첨부 ORDER 그대로(KB120 코스닥 · KB120 코스피 · KYOBO119 코스닥 · KYOBO119 코스피) — 기존 두 서버 순서 불변.
  * - `ticks/launch-queue` `gatewayRank` 에서 KYOBO112 는 바뀌기 전에도 「모르는 게이트웨이 = rank 2」 였다 → 기존 서버 ·
  *   112 모두 순열 · `order_est` 결과 불변(모르는 게이트웨이 둘이 동시에 올 때의 이름순 동률만 달라지는데 KB121 은 꺼져 있다).
  */
-export const LAUNCH_ORDER: ReadonlyArray<readonly [LaunchServer, LaunchMarket]> = LAUNCH_SERVERS.flatMap(
-  (g) => [[g, "Q"], [g, "K"]] as const,
+export const LAUNCH_ORDER: ReadonlyArray<readonly [LaunchServer, LaunchMarket]> = LAUNCH_SERVERS.flatMap((g) =>
+  LAUNCH_PANEL_MARKETS.map((m) => [g, m] as const),
 );
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -96,7 +119,7 @@ export const LAUNCH_ORDER: ReadonlyArray<readonly [LaunchServer, LaunchMarket]> 
 export interface LaunchPieceRow {
   /** 거래일 `"YYYYMMDD"` */
   trade_date: LimitupDate;
-  /** 서버 키 — KB120 · KYOBO119 · KYOBO112 */
+  /** 서버 키 — 레지스트리 서버 키(KB120 · KB117 · KYOBO119 …) */
   gateway: string;
   /** Q16 · N · A · G2 (CHECK 없음 — 모르는 값도 그대로) */
   profile: string;

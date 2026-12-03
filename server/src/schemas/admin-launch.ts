@@ -1,11 +1,11 @@
 import { z } from "zod";
 import {
   LAUNCH_FIRE_KEYS,
-  LAUNCH_PLAN_GATEWAYS,
   LAUNCH_PLAN_SERVER_MAX_PIECES,
   LAUNCH_TAIL_PROBE_FIRES,
 } from "@gh-radar/shared";
 
+import { ServerKeySchema } from "./admin.js";
 import { Ymd } from "./limitup-report.js";
 
 /**
@@ -30,14 +30,14 @@ export type LaunchMapQueryT = z.infer<typeof LaunchMapQuery>;
 /**
  * Phase 35 범위 7 (35-13) — `PUT /api/admin/launch/plan/:gateway/:fire/:market` 입력. 어긋나면 400 · relay 0회 · RPC 0회.
  *
- * - **구조만 본다** — gateway ∈ `LAUNCH_PLAN_GATEWAYS` · fire ∈ q16 | n0930 | g0830(08:30 KRX G2 · shared `LAUNCH_FIRE_KEYS`) · market ∈ K|Q · offsets_us 는 int32 정수 1~64칸 · 추가 키 거부.
+ * - **구조만 본다** — gateway = 서버 키 형식(`ServerKeySchema`) · fire ∈ q16 | n0930 | g0830(08:30 KRX G2 · shared `LAUNCH_FIRE_KEYS`) · market ∈ K|Q · offsets_us 는 int32 정수 1~64칸 · 추가 키 거부.
  * - 순서 · 범위(D-34)는 웹 편집 칸(D-26 · shared `validateLaunchPlanDraft`)과 gh-trade 서버(code 1 문구)가 말한다 — server 가 막으면
  *   서버 거부 문구 경로가 죽는다.
- * - KB121 은 계획 대상이 아니다(gh-trade 43 D-02) — 대상 = shared 발사 서버 한 벌(KB120 · KYOBO119 · KYOBO112 ·
- *   quick-261107-iep). `ServerKeySchema` 대신 enum 으로 좁힌다.
+ * - gateway = 서버 키 형식만(`ServerKeySchema`) — 미등록 · 꺼진 서버는 relay 가 skipped 로 답한다(quick-261203-che ·
+ *   이전 enum 고정 해제). 대상 목록은 서버 레지스트리(`readLaunchServerKeys`)가 정한다.
  */
 export const LaunchPlanParams = z.object({
-  gateway: z.enum(LAUNCH_PLAN_GATEWAYS),
+  gateway: ServerKeySchema,
   fire: z.enum(LAUNCH_FIRE_KEYS),
   market: z.enum(["K", "Q"]),
 });
@@ -45,13 +45,13 @@ export type LaunchPlanParamsT = z.infer<typeof LaunchPlanParams>;
 
 /**
  * quick-261125-lju — `PUT /api/admin/launch/tail-probe/:gateway/:fire` 입력. 어긋나면 400 · relay 0회 · RPC 0회.
- * **구조만** — gateway ∈ `LAUNCH_PLAN_GATEWAYS` · fire ∈ q16 | n0930(shared `LAUNCH_TAIL_PROBE_FIRES` — G2 는 탐침 대상 아님 ·
+ * **구조만** — gateway = 서버 키 형식만(`ServerKeySchema` — 미등록 · 꺼진 서버는 relay 가 skipped · quick-261203-che) · fire ∈ q16 | n0930(shared `LAUNCH_TAIL_PROBE_FIRES` — G2 는 탐침 대상 아님 ·
  * 인박스 261125-sigan-ttaeng-g2 ⓑ · g0830 은 400) · 바디 { market: K|Q, offsets_us: int32[0..64] }(옛 count · step_us · 추가 키 거부).
  * 범위 · 발 수 10 · 순서는 웹 편집 칸(shared `validateLaunchTailProbeDraft`)과 gh-trade 86 code 1 이 말한다 — server 가 막으면
  * 서버 거부 문구 경로가 죽는다. 교보 N 공통은 웹이 K 로 1건 보낸다(gh-trade 가 두 행을 맞춘다).
  */
 export const LaunchTailProbeParams = z.object({
-  gateway: z.enum(LAUNCH_PLAN_GATEWAYS),
+  gateway: ServerKeySchema,
   fire: z.enum(LAUNCH_TAIL_PROBE_FIRES),
 });
 export type LaunchTailProbeParamsT = z.infer<typeof LaunchTailProbeParams>;

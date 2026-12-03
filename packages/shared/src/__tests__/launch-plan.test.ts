@@ -10,10 +10,9 @@ import { fileURLToPath } from "node:url";
 
 import { describe, expect, it } from "vitest";
 
-import { LAUNCH_ORDER, LAUNCH_SERVERS, launchDaysOf, launchRibbonAt, type LaunchCalcPiece } from "../launch";
+import { launchDaysOf, launchRibbonAt, type LaunchCalcPiece } from "../launch";
 import {
   LAUNCH_PLAN_CHANGE_COLUMNS,
-  LAUNCH_PLAN_GATEWAYS,
   LAUNCH_PLAN_LIMITS,
   LAUNCH_PLAN_SERVER_MAX_PIECES,
   LAUNCH_TAIL_PROBE_CHANGE_COLUMNS,
@@ -95,11 +94,6 @@ describe("launch-plan 계약", () => {
     expect([...LAUNCH_PLAN_PROFILES]).toEqual(["Q16", "N", "G2"]);
   });
 
-  it("LAUNCH_PLAN_GATEWAYS = 발사 서버 한 벌(KB120 · KYOBO119 · KYOBO112) = LAUNCH_ORDER 서버 키 중복 제거", () => {
-    expect([...LAUNCH_PLAN_GATEWAYS]).toEqual(["KB120", "KYOBO119", "KYOBO112"]);
-    expect([...LAUNCH_PLAN_GATEWAYS]).toEqual([...LAUNCH_SERVERS]);
-    expect([...LAUNCH_PLAN_GATEWAYS]).toEqual([...new Set(LAUNCH_ORDER.map(([g]) => g))]);
-  });
 });
 
 // ─────────────────────────────────────────────────────────────────────────────

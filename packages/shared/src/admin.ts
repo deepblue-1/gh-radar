@@ -676,6 +676,22 @@ export function interpretAdminResult(op: 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10,
 const ROLE_ORDER: Readonly<Record<AppRole, number>> = { admin: 0, trader: 1, viewer: 2 };
 const BROKER_ORDER: readonly DmaBroker[] = ["KB", "KYOBO"];
 
+/**
+ * 서버 레지스트리 정렬 한 벌 — 증권사(KB → KYOBO · 목록 밖 증권사는 맨 뒤) → `sortOrder` 오름차순 → `key` 사전순.
+ * 서버 관리 화면(`deriveAdminServersOverview`)과 발사 서버 목록(`launchServerKeysOf` · quick-261203-che)이 함께 쓴다 —
+ * 두 화면의 서버 순서가 갈라지지 않게 정렬 규칙을 두 벌 두지 않는다.
+ */
+export function compareRegistryServers(
+  a: { key: string; broker: DmaBroker; sortOrder: number },
+  b: { key: string; broker: DmaBroker; sortOrder: number },
+): number {
+  const rank = (broker: DmaBroker): number => {
+    const i = BROKER_ORDER.indexOf(broker);
+    return i === -1 ? BROKER_ORDER.length : i;
+  };
+  return rank(a.broker) - rank(b.broker) || a.sortOrder - b.sortOrder || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0);
+}
+
 function pairKey(dmaUserId: string, serverKey: string): string {
   return `${dmaUserId}\u0000${serverKey}`;
 }
@@ -1128,7 +1144,7 @@ export function deriveAdminServersOverview(
       broker,
       servers: views
         .filter((v) => v.broker === broker)
-        .sort((a, b) => a.sortOrder - b.sortOrder || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0)),
+        .sort(compareRegistryServers),
     })),
   };
 }

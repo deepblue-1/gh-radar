@@ -1,11 +1,12 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import {
-  LAUNCH_PLAN_GATEWAYS,
   LAUNCH_RANGE_DAYS,
   LAUNCH_TAIL_PROBE_PROFILES,
   launchPlanProfileOf,
+  launchServerKeysOf,
   launchTailProbeProfileOf,
   type AdminServerResult,
+  type DmaBroker,
   type LaunchFire,
   type LaunchMarket,
   type LaunchMapResponse,
@@ -111,6 +112,41 @@ export async function getLaunchMap(
 // 범위 7 (35-13) — 발사 계획 · 변경 이력(D-25 · D-27 · D-29 · D-30)
 // ─────────────────────────────────────────────────────────────────────────────
 
+/**
+ * 발사 서버 목록 상한 — relay `LAUNCH_PLAN_MAX_SERVERS` 와 같은 값(넘으면 relay 가 계획 조회 요청 전체를 400 으로 거절한다).
+ * 목록 라우트와 계획 조회가 같은 목록을 쓰므로 여기서 자른다.
+ */
+const LAUNCH_SERVERS_MAX = 8;
+
+const SERVERS_FAIL = "발사 서버 목록 조회에 실패했습니다.";
+
+/**
+ * 발사 서버 목록(quick-261203-che) — 서버 레지스트리 `dma_servers` 를 1회 읽어 켜진 서버 키를 서버 관리 화면 순으로
+ * (켜짐 판정 · 순서 = shared `launchServerKeysOf` 한 곳). 필터 없이 읽는다(표는 몇 행 · 판정은 shared 한 벌).
+ * GET /launch/servers(칩)와 GET /launch/plan(relay 계획 조회 대상)이 이 함수 하나를 써서 칩과 계획 키가 언제나 같다.
+ * - 조회 오류 · 배열 아님 → 500 DB_ERROR. 정적 목록으로 대신하지 않는다(조용한 대체 금지).
+ * - 8대를 넘으면 앞 8대 + warn 1줄(키 수만 · 표 원문 금지).
+ */
+export async function readLaunchServerKeys(supabase: SupabaseClient): Promise<string[]> {
+  const { data, error } = await supabase.from("dma_servers").select("key, broker, enabled, sort_order");
+  if (error) throw DbError(SERVERS_FAIL, causeOf(error));
+  if (!Array.isArray(data)) throw DbError(SERVERS_FAIL, shapeCause("dma_servers", data));
+  const keys = launchServerKeysOf(
+    (data as { key: string; broker: DmaBroker; enabled: boolean; sort_order: number }[]).map((r) => ({
+      key: r.key,
+      broker: r.broker,
+      enabled: r.enabled,
+      sortOrder: r.sort_order,
+    })),
+  );
+  if (keys.length <= LAUNCH_SERVERS_MAX) return keys;
+  logger.warn(
+    { launch: { op: "servers", total: keys.length, kept: LAUNCH_SERVERS_MAX } },
+    "[admin-launch] 켜진 발사 서버가 상한을 넘어 앞 서버만 씀",
+  );
+  return keys.slice(0, LAUNCH_SERVERS_MAX);
+}
+
 /** relay 클라이언트가 없을 때(env 미설정 · 로컬) 서버 칸 문구. */
 export const RELAY_NOT_CONFIGURED_MESSAGE = "relay 연결이 설정되지 않았어요";
 
@@ -184,29 +220,32 @@ function isLaunchPlanServer(v: unknown): v is LaunchPlanServer {
   }
 }
 
-const allServers = (v: LaunchPlanServer): Record<string, LaunchPlanServer> =>
-  Object.fromEntries(LAUNCH_PLAN_GATEWAYS.map((k) => [k, v]));
+const allServers = (keys: readonly string[], v: LaunchPlanServer): Record<string, LaunchPlanServer> =>
+  Object.fromEntries(keys.map((k) => [k, v]));
 
 /**
  * 서버별 현재 계획(D-25) — relay `launchPlans` 1회. **실패해도 throw 하지 않는다**: relay 없음 · 못 닿음(0) · 비200 · 모양 위반 ·
  * relay 가 빠뜨린 서버는 `{ status: "offline", message }` — 웹이 대신 값(최신 머리)으로 그리고 「계획 고치기」 를 끈다.
- * 반환 키 = `LAUNCH_PLAN_GATEWAYS` 순서. 로그에는 relay status 와 offline 으로 접은 서버 키만(바디 원문 금지).
+ * 반환 키 = 레지스트리 켜진 서버 순서(`keys` = `readLaunchServerKeys`). `keys` 가 비면 relay 를 부르지 않고 `{}`.
+ * 로그에는 relay status 와 offline 으로 접은 서버 키만(바디 원문 금지).
  */
 export async function readLaunchPlanServers(
   relay: RelayAdminClient | undefined,
   adminEmail: string,
+  keys: readonly string[],
 ): Promise<Record<string, LaunchPlanServer>> {
-  if (!relay) return allServers({ status: "offline", message: RELAY_NOT_CONFIGURED_MESSAGE });
+  if (keys.length === 0) return {};
+  if (!relay) return allServers(keys, { status: "offline", message: RELAY_NOT_CONFIGURED_MESSAGE });
   const offline: LaunchPlanServer = { status: "offline", message: RELAY_FAILED_MESSAGE };
   let status = 0;
   try {
-    const r = await relay.launchPlans(LAUNCH_PLAN_GATEWAYS, adminEmail);
+    const r = await relay.launchPlans(keys, adminEmail);
     status = r.status;
     const servers: unknown = r.status === 200 && isObject(r.data) ? r.data.servers : undefined;
     if (isObject(servers)) {
       const out: Record<string, LaunchPlanServer> = {};
       const folded: string[] = [];
-      for (const k of LAUNCH_PLAN_GATEWAYS) {
+      for (const k of keys) {
         const v = servers[k];
         if (isLaunchPlanServer(v)) out[k] = v;
         else {
@@ -226,7 +265,7 @@ export async function readLaunchPlanServers(
     // 닿지 못함과 같게 본다(status 0).
   }
   logger.warn({ relay: { op: "launch-plan-get", status } }, "[admin-launch] 발사 계획 조회 실패 → offline");
-  return allServers(offline);
+  return allServers(keys, offline);
 }
 
 const RECORD_FAIL = "발사 계획 이력 기록에 실패했습니다.";

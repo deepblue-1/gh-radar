@@ -136,10 +136,38 @@ const map: LaunchMapResponse = {
 const roleLookups = (rec: ReturnType<typeof makeAdminSupabase>["rec"]) =>
   rec.ops.filter((o) => o.table === "app_users" && o.kind === "select").length;
 
-function makeApp(rpc: Record<string, RpcHandler> = {}, relayAdmin?: RelayAdminClient) {
+/** quick-261203-che — 서버 레지스트리 `dma_servers` 행(열 key · broker · enabled · sort_order). */
+type DmaServerRow = { key: string; broker: "KB" | "KYOBO"; enabled: boolean; sort_order: number };
+
+/** 기본 레지스트리 — KB117 추가 이전 운영 꼴(KB120 켜짐 · KB121 꺼짐 · KYOBO119 · KYOBO112 켜짐). */
+const BASE_DMA_SERVERS: DmaServerRow[] = [
+  { key: "KB120", broker: "KB", enabled: true, sort_order: 1 },
+  { key: "KB121", broker: "KB", enabled: false, sort_order: 2 },
+  { key: "KYOBO119", broker: "KYOBO", enabled: true, sort_order: 3 },
+  { key: "KYOBO112", broker: "KYOBO", enabled: true, sort_order: 4 },
+];
+/** 지금 운영 꼴 — KB117(sort 3) 이 켜져 있다. 입력 순서는 일부러 섞는다. */
+const DMA_SERVERS_WITH_KB117: DmaServerRow[] = [
+  { key: "KYOBO112", broker: "KYOBO", enabled: true, sort_order: 5 },
+  { key: "KB117", broker: "KB", enabled: true, sort_order: 3 },
+  { key: "KB121", broker: "KB", enabled: false, sort_order: 2 },
+  { key: "KYOBO119", broker: "KYOBO", enabled: true, sort_order: 4 },
+  { key: "KB120", broker: "KB", enabled: true, sort_order: 1 },
+];
+
+/**
+ * `dmaServers` — 레지스트리 행(기본 `BASE_DMA_SERVERS`). `null` = 표를 빼 픽스처의 「unexpected table」 조회 오류를 낸다
+ * (`dbError` 는 표 구분 없이 걸려 관문의 app_users 조회까지 깨므로 쓰지 않는다).
+ */
+function makeApp(
+  rpc: Record<string, RpcHandler> = {},
+  relayAdmin?: RelayAdminClient,
+  dmaServers: DmaServerRow[] | null = BASE_DMA_SERVERS,
+) {
   const sb = makeAdminSupabase({
     users: baseUsers,
     appUsers: baseAppUsers(),
+    tables: dmaServers === null ? {} : { dma_servers: dmaServers },
     rpc: {
       launch_orders_for_admin: () => ({ data: orders, error: null }),
       launch_map_for_admin: () => ({ data: map, error: null }),
@@ -891,7 +919,8 @@ describe("P35 발사 계획 PUT — /api/admin/launch/plan/:gateway/:fire/:marke
   });
 
   it.each([
-    ["gateway KB121", "/api/admin/launch/plan/KB121/q16/Q", { offsets_us: [-340] }],
+    // quick-261203-che — 형식 밖 키(소문자)만 400. KB121 · KB117 처럼 형식이 맞는 키는 relay 까지 간다(미등록 · 꺼짐 = relay skipped).
+    ["gateway kb117(형식 밖)", "/api/admin/launch/plan/kb117/q16/Q", { offsets_us: [-340] }],
     ["fire q17", "/api/admin/launch/plan/KB120/q17/Q", { offsets_us: [-340] }],
     ["market X", "/api/admin/launch/plan/KB120/q16/X", { offsets_us: [-340] }],
     ["빈 배열", PUT_PATH, { offsets_us: [] }],
@@ -1009,7 +1038,7 @@ describe("quick-261125-lju 탐침 저장 PUT", () => {
   });
 
   it.each([
-    ["KB121 경로", "/api/admin/launch/tail-probe/KB121/q16", TP_BODY],
+    ["kb117 경로(형식 밖)", "/api/admin/launch/tail-probe/kb117/q16", TP_BODY],
     ["fire x", "/api/admin/launch/tail-probe/KB120/x", TP_BODY],
     // quick-261125-c2i — G2(08:30)는 탐침 대상 아님(인박스 ⓑ).
     ["fire g0830", "/api/admin/launch/tail-probe/KB120/g0830", TP_BODY],
@@ -1091,6 +1120,143 @@ describe("quick-261125-lju 탐침 저장 PUT", () => {
     const { app, rec } = makeApp({}, relay.client);
     const res = await auth(request(app).put(TP_PUT_PATH), TRADER_TOKEN).send(TP_BODY);
     expect(res.status).toBe(403);
+    expect(relay.calls).toHaveLength(0);
+    expect(rec.rpcCalls).toEqual([]);
+  });
+});
+
+// ─────────────────────────────────────────────────────────────────────────────
+// quick-261203-che — 발사 서버 목록을 서버 레지스트리에서(GET /launch/servers · 계획 조회 · PUT 서버 키)
+// ─────────────────────────────────────────────────────────────────────────────
+
+/** 레지스트리 목록 경고만 — op "servers". */
+const serversWarns = (warn: ReturnType<typeof vi.spyOn>) =>
+  warn.mock.calls.filter((args) => (args[0] as { launch?: { op?: string } })?.launch?.op === "servers");
+
+describe("quick-261203-che 발사 서버 목록 — 레지스트리 켜진 서버", () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  it("C-a GET /launch/servers — KB117 포함 · KB121(꺼짐) 제외 · 서버 관리 화면 순 · relay 0회 · 역할 조회 1회", async () => {
+    const relay = makeFakeRelay();
+    const { app, rec } = makeApp({}, relay.client, DMA_SERVERS_WITH_KB117);
+    const res = await auth(request(app).get("/api/admin/launch/servers"));
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ servers: ["KB120", "KB117", "KYOBO119", "KYOBO112"] });
+    expect(relay.calls).toHaveLength(0);
+    expect(rec.ops.filter((o) => o.table === "dma_servers")).toHaveLength(1);
+    expect(roleLookups(rec)).toBe(1);
+  });
+
+  it("C-a 무토큰 401 · trader 403 — 레지스트리 조회 0회", async () => {
+    const { app, rec } = makeApp({}, undefined, DMA_SERVERS_WITH_KB117);
+    expect((await request(app).get("/api/admin/launch/servers")).status).toBe(401);
+    const res = await auth(request(app).get("/api/admin/launch/servers"), TRADER_TOKEN);
+    expect(res.status).toBe(403);
+    expect(rec.ops.filter((o) => o.table === "dma_servers")).toHaveLength(0);
+  });
+
+  it("C-b GET /launch/plan — 같은 목록으로 relay 조회(servers=KB120,KB117,KYOBO119,KYOBO112) · 응답 키 순서 같음", async () => {
+    const kb117Plan: LaunchPlanServer = { ...kb120Plan, plan_rev: 1 };
+    const relay = makeFakeRelay((c) =>
+      c.method === "GET" && c.path.startsWith("/internal/admin/launch-plan")
+        ? {
+            status: 200,
+            data: { servers: { KYOBO112: kyobo112Plan, KB117: kb117Plan, KB120: kb120Plan, KYOBO119: kyoboFailed } },
+          }
+        : undefined,
+    );
+    const { app } = makeApp({}, relay.client, DMA_SERVERS_WITH_KB117);
+    const res = await auth(request(app).get("/api/admin/launch/plan"));
+    expect(res.status).toBe(200);
+    expect(relay.calls).toEqual([
+      {
+        method: "GET",
+        path: "/internal/admin/launch-plan?servers=KB120,KB117,KYOBO119,KYOBO112",
+        adminEmail: ADMIN_EMAIL,
+      },
+    ]);
+    expect(Object.keys(res.body.servers)).toEqual(["KB120", "KB117", "KYOBO119", "KYOBO112"]);
+    expect(res.body.servers.KB117).toEqual(kb117Plan);
+  });
+
+  it("C-c 레지스트리 조회 실패 → GET /launch/servers 500 DB_ERROR (정적 목록 대체 없음)", async () => {
+    const relay = makeFakeRelay();
+    const { app } = makeApp({}, relay.client, null);
+    const res = await auth(request(app).get("/api/admin/launch/servers"));
+    expect(res.status).toBe(500);
+    expect(res.body.error.code).toBe("DB_ERROR");
+    expect(relay.calls).toHaveLength(0);
+  });
+
+  it("C-c 레지스트리 조회 실패 → GET /launch/plan 500 · relay 0회", async () => {
+    const relay = makeFakeRelay();
+    const { app } = makeApp({}, relay.client, null);
+    const res = await auth(request(app).get("/api/admin/launch/plan"));
+    expect(res.status).toBe(500);
+    expect(res.body.error.code).toBe("DB_ERROR");
+    expect(relay.calls).toHaveLength(0);
+  });
+
+  it("C-d 켜진 서버 0대 → servers [] · plan servers {} · relay 0회", async () => {
+    const relay = makeFakeRelay();
+    const off = BASE_DMA_SERVERS.map((r) => ({ ...r, enabled: false }));
+    const { app } = makeApp({}, relay.client, off);
+    const list = await auth(request(app).get("/api/admin/launch/servers"));
+    expect(list.status).toBe(200);
+    expect(list.body).toEqual({ servers: [] });
+    const plan = await auth(request(app).get("/api/admin/launch/plan"));
+    expect(plan.status).toBe(200);
+    expect(plan.body.servers).toEqual({});
+    expect(plan.body.changes).toEqual([]);
+    expect(relay.calls).toHaveLength(0);
+  });
+
+  it("C-e 켜진 서버 9대 → 앞 8대 · warn 1줄(total 9 · kept 8) · relay 조회도 8대", async () => {
+    const warn = vi.spyOn(logger, "warn");
+    const nine: DmaServerRow[] = Array.from({ length: 9 }, (_, i) => ({
+      key: `KB${130 + i}`,
+      broker: "KB",
+      enabled: true,
+      sort_order: i + 1,
+    }));
+    const keys8 = nine.slice(0, 8).map((r) => r.key);
+    const list = await auth(request(makeApp({}, undefined, nine).app).get("/api/admin/launch/servers"));
+    expect(list.status).toBe(200);
+    expect(list.body.servers).toEqual(keys8);
+    const w = serversWarns(warn);
+    expect(w).toHaveLength(1);
+    expect(w[0]![0]).toEqual({ launch: { op: "servers", total: 9, kept: 8 } });
+
+    const relay = makeFakeRelay((c) => (c.method === "GET" ? { status: 200, data: { servers: {} } } : undefined));
+    await auth(request(makeApp({}, relay.client, nine).app).get("/api/admin/launch/plan"));
+    expect(relay.calls[0]!.path).toBe(`/internal/admin/launch-plan?servers=${keys8.join(",")}`);
+  });
+
+  it("C-f PUT /launch/plan/KB117/q16/Q → 400 아님 · relay PUT 경로 KB117", async () => {
+    const relay = makeFakeRelay();
+    const { app } = makeApp({}, relay.client, DMA_SERVERS_WITH_KB117);
+    const res = await auth(request(app).put("/api/admin/launch/plan/KB117/q16/Q")).send({ offsets_us: [-340] });
+    expect(res.status).toBe(200);
+    expect(relay.calls).toHaveLength(1);
+    expect(relay.calls[0]).toMatchObject({ method: "PUT", path: "/internal/admin/launch-plan/KB117" });
+    expect(res.body.result).toMatchObject({ server: "KB117" });
+  });
+
+  it("C-f PUT /launch/tail-probe/KB117/q16 → 400 아님 · relay PUT 경로 KB117", async () => {
+    const relay = makeFakeRelay();
+    const { app } = makeApp({}, relay.client, DMA_SERVERS_WITH_KB117);
+    const res = await auth(request(app).put("/api/admin/launch/tail-probe/KB117/q16")).send(TP_BODY);
+    expect(res.status).toBe(200);
+    expect(relay.calls).toHaveLength(1);
+    expect(relay.calls[0]).toMatchObject({ method: "PUT", path: "/internal/admin/launch-tail-probe/KB117" });
+  });
+
+  it("C-g PUT /launch/plan/kb117/q16/Q(형식 밖) → 400 · relay 0회 · RPC 0회", async () => {
+    const relay = makeFakeRelay();
+    const { app, rec } = makeApp({}, relay.client, DMA_SERVERS_WITH_KB117);
+    const res = await auth(request(app).put("/api/admin/launch/plan/kb117/q16/Q")).send({ offsets_us: [-340] });
+    expect(res.status).toBe(400);
+    expect(res.body.error.code).toBe("VALIDATION_FAILED");
     expect(relay.calls).toHaveLength(0);
     expect(rec.rpcCalls).toEqual([]);
   });
