@@ -1,6 +1,11 @@
 import { test, expect, type Locator, type Page } from '@playwright/test';
 
-import { SETTLEMENT_NOW, mockSettlementApi } from '../fixtures/settlement';
+import {
+  SETTLEMENT_FIXTURE_SYNC_BUSY,
+  SETTLEMENT_NOW,
+  SYNC_BUSY_ROW_ID,
+  mockSettlementApi,
+} from '../fixtures/settlement';
 
 /**
  * Phase 44 (44-12) — 웹 Admin `/admin/settlement` 어드민 정산 E2E.
@@ -15,6 +20,8 @@ import { SETTLEMENT_NOW, mockSettlementApi } from '../fixtures/settlement';
  *
  * 사람 카드 큰 숫자는 `totalKrw`(totalKrw 유지 — 사용자 결정 2026-11-21 · 44-13-SUMMARY) — 값은 잠그지 않는다(잘림만 본다).
  * ⑤ P44-F4 — 시트 첫 포커스 · 금액 상한 안내 · 터치 히트 44(quick 261121-gdx · 44-UI-REVIEW 5 ~ 8).
+ * ⑥ P45-S1(45-13 · D-06 · D-07) — 체결 중이라 반영하지 못한 거래 줄(사유 · 다시 반영 안내 줄) · 다시 반영이 또 거절됨.
+ *   새 픽스처 `SETTLEMENT_FIXTURE_SYNC_BUSY` 는 이 시험만 쓴다(P44 시험의 픽스처 숫자 · 줄 수는 그대로).
  */
 
 async function horizontalOverflow(page: Page): Promise<{ doc: number; main: number }> {
@@ -298,5 +305,38 @@ test.describe('어드민 정산', () => {
     await amount.fill('99999999');
     await expect(amount).toHaveValue('');
     await expect(sheet.locator('[data-slot="ledger-error-amount"]')).toHaveText('금액은 만원 단위로 9,999,999만원까지 적을 수 있어요');
+  });
+
+  test('P45-S1 1440 — 체결 중 미반영 사유 · 안내 줄 · 다시 반영 거절', async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    const api = await mockSettlementApi(page, { fixture: SETTLEMENT_FIXTURE_SYNC_BUSY, retrySyncBusy: true });
+    await open(page);
+
+    // 시드 9줄 그대로 — 게이트 거절 미반영 줄은 9번 하나.
+    await expect(activity(page).locator('[data-slot="settlement-ledger-item"]')).toHaveCount(9);
+    const item = activity(page).locator(`[data-slot="settlement-ledger-item"][data-id="${SYNC_BUSY_ROW_ID}"]`);
+    await item.locator('[data-slot="settlement-ledger-row"]').click();
+    const sub = item.locator('[data-slot="settlement-ledger-sub"]');
+    await expect(sub).toBeVisible();
+
+    // ⑥ 사유 줄(UI-SPEC 문구 정본 ⑥ · D-06) + 줄 끝 「다시 반영」 · 안내 줄(D-07 · 계좌 하나 · 빼는 거래)
+    const lines = sub.locator('[data-slot="settlement-pend-line"]');
+    await expect(lines).toHaveCount(1);
+    await expect(lines.first()).toHaveText(/^KB 정근형 미반영 — 체결 중이라 반영하지 못했어요\s*다시 반영$/);
+    await expect(sub.locator('[data-slot="settlement-pend-guide"]')).toHaveText(
+      '다시 반영은 누른 순간의 예수금에서 1,000만을 빼서 보내요.',
+    );
+    await expect(sub.locator('[data-slot="settlement-retry-error"]')).toHaveCount(0);
+
+    // 「다시 반영」 → POST 1건 → 응답 syncBusy → 거절 문장 그대로(접두 · 서버 원문 없음)
+    const retries = () =>
+      api.requests.filter((r) => r.method === 'POST' && new URL(r.url).pathname.endsWith(`/ledger/${SYNC_BUSY_ROW_ID}/retry`));
+    await sub.getByRole('button', { name: '다시 반영', exact: true }).click();
+    await expect.poll(() => retries().length).toBe(1);
+    await expect(sub.locator('[data-slot="settlement-retry-error"]')).toHaveText(
+      '방금 체결이 있어 지금은 반영할 수 없어요 — 체결이 멈춘 뒤 다시 눌러 주세요',
+    );
+    // 다시 불러온 뒤에도 같은 미반영 줄(상태는 바뀌지 않았다).
+    await expect(lines.first()).toHaveText(/^KB 정근형 미반영 — 체결 중이라 반영하지 못했어요\s*다시 반영$/);
   });
 });

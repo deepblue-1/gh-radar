@@ -136,6 +136,21 @@ export const SETTLEMENT_FIXTURE_AFTER_SETTLE: SettlementView = view(
   [SETTLE_ROW],
 );
 
+/**
+ * Phase 45(45-13 · D-06 · D-07) — 체결 중이라 반영하지 못한 거래 한 줄. 시드 9번 줄(KB 정근형 → 교보 정근형)의 `pend` 만
+ * KB 정근형 게이트 거절(`sync_busy` · 목표값 없음 · 1,000만 빼기)로 바꾼 뷰. 기존 `SETTLEMENT_FIXTURE` · 시드 배열은 건드리지 않는다
+ * (`view()` 가 시드 행 객체를 공유하므로 복사본만 바꾼다 — P44 시험 숫자 · 줄 수 그대로).
+ */
+export const SYNC_BUSY_ROW_ID = 9;
+export const SETTLEMENT_SYNC_BUSY_PEND: SettlementLedgerRow['pend'] = {
+  kbG: { deltaKrw: -10_000_000, targetKrw: null, reason: 'sync_busy' },
+};
+export const SETTLEMENT_FIXTURE_SYNC_BUSY: SettlementView = view(
+  BUDGETS,
+  SETTLEMENT_SEED.map((r) => (r.id === SYNC_BUSY_ROW_ID ? { ...r, reflect: true, pend: { ...SETTLEMENT_SYNC_BUSY_PEND } } : r)),
+  [],
+);
+
 export interface SettlementRequestRecord {
   method: string;
   url: string;
@@ -145,6 +160,13 @@ export interface SettlementRequestRecord {
 export interface MockSettlementApiOptions {
   /** true 면 처음부터 정산 뒤 상태. */
   afterSettle?: boolean;
+  /** 첫 상태를 통째로 준다(Phase 45 — `SETTLEMENT_FIXTURE_SYNC_BUSY` 등). `afterSettle` 보다 앞선다. */
+  fixture?: SettlementView;
+  /**
+   * true 면 `POST …/ledger/:id/retry`(다시 반영)가 그 줄의 같은 pend + `syncBusy: true` 를 돌려준다(또 게이트에 거절됨 · 45-09 응답 칸).
+   * 상태는 바꾸지 않는다(다시 불러와도 같은 미반영 줄).
+   */
+  retrySyncBusy?: boolean;
 }
 
 /** `**\/api/admin/settlement**` 만 가로챈다 — GET 은 지금 상태 · 쓰기는 바디를 기록하고 성공 응답. */
@@ -153,7 +175,7 @@ export async function mockSettlementApi(
   opts: MockSettlementApiOptions = {},
 ): Promise<{ requests: SettlementRequestRecord[] }> {
   const requests: SettlementRequestRecord[] = [];
-  let current: SettlementView = opts.afterSettle ? SETTLEMENT_FIXTURE_AFTER_SETTLE : SETTLEMENT_FIXTURE;
+  let current: SettlementView = opts.fixture ?? (opts.afterSettle ? SETTLEMENT_FIXTURE_AFTER_SETTLE : SETTLEMENT_FIXTURE);
 
   await page.route('**/api/admin/settlement**', async (route: Route) => {
     const request = route.request();
@@ -177,6 +199,11 @@ export async function mockSettlementApi(
     } else if (method === 'POST' && path.endsWith('/api/admin/settlement/settles')) {
       current = SETTLEMENT_FIXTURE_AFTER_SETTLE;
       res = { ok: true, id: SETTLE_ID, pend: {} };
+    } else if (opts.retrySyncBusy && method === 'POST' && /\/api\/admin\/settlement\/ledger\/\d+\/retry$/.test(path)) {
+      // 다시 반영도 게이트에 거절됨 — 그 줄의 pend 그대로 + syncBusy(45-09 · 참일 때만 실림).
+      const id = Number(/\/ledger\/(\d+)\/retry$/.exec(path)![1]);
+      const row = current.ledger.find((r) => r.id === id);
+      res = { ok: true, id, pend: row?.pend ?? {}, syncBusy: true };
     } else if ((method === 'POST' || method === 'PUT') && /\/api\/admin\/settlement\/ledger(\/\d+)?$/.test(path)) {
       res = { ok: true, id: 99, pend: {} };
     } else {
