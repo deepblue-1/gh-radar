@@ -29,8 +29,8 @@
  * 멈춤 쓰기 비대칭(의도): 멈춤은 표 쓰기가 실패해도 메모리 덮개(`#autoStopped`)로 멈춘 채 둔다(더 안전한 쪽) — 켬은 45-16 이 표 쓰기
  * 성공 뒤에만 한다.
  */
-import { budgetSyncKey } from "@gh-radar/shared";
-import type { AdminBudgetSyncAccount, AdminBudgetSyncMode, AdminBudgetSyncStopReason } from "@gh-radar/shared";
+import { ADMIN_BUDGET_SYNC_BUSY, ADMIN_BUDGET_SYNC_NOT_READY, budgetSyncKey, interpretAdminResult } from "@gh-radar/shared";
+import type { AdminBudgetSyncAccount, AdminBudgetSyncMode, AdminBudgetSyncStopReason, AdminServerResult } from "@gh-radar/shared";
 
 import { maskAccountNo } from "../dma/envelope.js";
 import type { JournalCommitted, JournalCommittedPosition } from "../journal/writer.js";
@@ -113,6 +113,92 @@ export type BudgetSyncCounters = {
   /** 켜진 서버 중 기록기 seq 역행 계수가 0 보다 큰 서버 수(계약 요지 5 · D-16). */
   seqRegressionSources: number;
 };
+
+// ============================================================
+// 45-16 절차 — 오류 · 결과 형
+// ============================================================
+
+/**
+ * 게이트 거절 사유(D-05 · D-12 · 검토 Warning 3) — 두 무리로 갈린다. 체결 · 전달 중(`recent_fill` · `lagging` · `basis_changed`)은
+ * 「방금 체결이 있어 …」 문구가 참인 경우, 체결 기록을 아직 확인 못 함(`booting` · `journal`)은 「확인 전」. 기계 code 는
+ * `budgetSyncGateCodeOf` 한 함수가 정한다(화면은 code 로만 가른다 — 메시지 문장 대조 금지).
+ */
+export type BudgetSyncBusyReason = "booting" | "recent_fill" | "journal" | "lagging" | "basis_changed";
+
+const BUSY_REASON_TEXT: Record<BudgetSyncBusyReason, string> = {
+  booting: "relay 시작 직후 또는 상태 표 확인 전",
+  recent_fill: "방금 체결",
+  journal: "체결 기록 확인 전",
+  lagging: "체결 증감 전달 중",
+  basis_changed: "기준값이 바뀜",
+};
+
+/** 게이트 거절 — 아무 서버에도 보내지 않았다. 메시지는 로그용(화면에 쓰지 않는다 · 경로는 `reason` 으로 code 를 정한다). */
+export class BudgetSyncBusyError extends Error {
+  readonly reason: BudgetSyncBusyReason;
+  constructor(reason: BudgetSyncBusyReason) {
+    super(`[budget-sync] 예수금 쓰기 게이트 거절 — ${BUSY_REASON_TEXT[reason]}(${reason})`);
+    this.name = "BudgetSyncBusyError";
+    this.reason = reason;
+  }
+}
+
+/** 멈출 동기화 행이 없다(시작 전 계좌) — 경로 409 `BUDGET_SYNC_NOT_ON`(45-17). */
+export class BudgetSyncNotOnError extends Error {
+  constructor() {
+    super("[budget-sync] 멈출 동기화 행이 없다 — 시작 전 계좌");
+    this.name = "BudgetSyncNotOnError";
+  }
+}
+
+/** 켬 · 사람 멈춤의 상태 표 쓰기 실패(원인은 `cause`) — 메모리는 바꾸지 않았다. 경로 503 `BUDGET_SYNC_STORE_FAILED`(45-17). */
+export class BudgetSyncStoreError extends Error {
+  constructor(message: string, options?: { cause?: unknown }) {
+    super(message, options);
+    this.name = "BudgetSyncStoreError";
+  }
+}
+
+/** 거절 사유 → 기계 code(shared 상수 값). 경로(45-17) · 시험이 같은 함수를 쓴다. */
+export function budgetSyncGateCodeOf(
+  reason: BudgetSyncBusyReason,
+): typeof ADMIN_BUDGET_SYNC_BUSY | typeof ADMIN_BUDGET_SYNC_NOT_READY {
+  return reason === "booting" || reason === "journal" ? ADMIN_BUDGET_SYNC_NOT_READY : ADMIN_BUDGET_SYNC_BUSY;
+}
+
+/** 게이트 결과 — 게이트 없음(켜지지 않은 계좌 · 방금 멈춘 계좌) 또는 허락(붙은 쓰기 대상 · 끊긴 서버 — D-09). */
+export type BudgetSyncGateResult = { gated: false } | { gated: true; targets: string[]; offline: string[] };
+
+/** 기준값 대조(재량 A-3 (가)) — 그 서버의 지금 87 예수금이 이 값과 같아야 한다. */
+export type BudgetSyncBasis = { serverKey: string; budgetKrw: number };
+
+/**
+ * `/healthz` 용 진단 계수(D-16 · 사실 13) — 계좌 · 사용자 식별자 없이 계수와 서버 키 목록 하나만(서버 키는 `/healthz` 가 이미
+ * `adminConns.<서버 키>` 로 싣는 운영 이름).
+ */
+export type BudgetSyncHealth = {
+  accountsOn: number;
+  accountsPaused: number;
+  /** 덮개 멈춤 포함. */
+  accountsStopped: number;
+  inFlight: number;
+  /** 마지막 op 11 송신 뒤 흐른 초(보낸 적 없으면 null). */
+  lastSentAgeSec: number | null;
+  codeCounts: Record<string, number>;
+  /** 켜진 계좌의 참여 쌍 중 알려진 마지막 체결(같은 epoch) > 아는 대상 위치인 쌍 수(마지막 체결을 모르면 세지 않는다). */
+  laggingPairs: number;
+  seqRegressionSources: number;
+  /** 켜진 서버 중 기록기 확정 위치 epoch 가 `BUDGET_SYNC_EPOCH_RE` 밖인 서버 수(부를 때 잰다). */
+  epochInvalidSources: number;
+  /** 켜져 붙어 지금 세대 87 을 받은 서버 중 87 에 `journal_epoch` 칸이 없는(옛 빌드) 서버 수 · 키(레지스트리 순). */
+  legacyServers: number;
+  legacyServerKeys: string[];
+  /** 상태 표를 읽었는가. */
+  storeReady: boolean;
+};
+
+/** 상태 표를 이만큼 넘게 못 읽으면 `health()` 가 error 로그 1줄(한 번만 · 적재되면 다시 무장). */
+export const BUDGET_SYNC_STORE_ALARM_MS = 60_000;
 
 /** 대상 서버 87 의 계좌 하나(같은 account_no 의 첫 행 — 노트 「같은 account_no 전 행 같은 값」). */
 type TargetAccount = {
@@ -404,6 +490,169 @@ export class BudgetSync {
     await Promise.all(waits);
   }
 
+  // ----------------------------------------------------------
+  // 45-16 절차 — 게이트 · 기준점 맞추기 · 멈춤
+  // ----------------------------------------------------------
+
+  /**
+   * 예수금 쓰기 게이트(D-04 · Pattern 4 · 검토 Warning 3) — 거절이면 아무 서버에도 보내지 않고 `BudgetSyncBusyError(reason)`.
+   * 모드는 `modeOf` 한 함수로 본다: off · paused · stopped → 게이트 없음 · unknown(상태 표 미적재 · 위치 있음) → `booting`.
+   * on 이면 ① 붙은 **참여** 서버의 저널(관찰자 live · 출처 확정 위치 쌍 · 기록기 큐) ② relay 시작 · 마지막 체결 뒤 조용함
+   * ③ 붙은 참여 대상(예수금 > 0) × 다른 참여 출처 쌍의 합산 따라잡음 ④ `basis` 가 있으면 그 서버의 새 87 예수금 대조(켜진 계좌에만).
+   * ③ 이 「위치 없음 · epoch 변경 대기도 아님」 을 만나면 45-05 와 같은 멈춤을 기록하고 `{ gated: false }` — 쓰기 없는 사전 확인에서도
+   * 같다(위치가 없으면 전달이 이미 불가능해 멈춤이 맞는 상태다 · 의도).
+   */
+  async gate(
+    broker: DmaBroker,
+    accountNo: string,
+    opts: { registered: readonly string[]; basis?: BudgetSyncBasis },
+  ): Promise<BudgetSyncGateResult> {
+    const mode = this.modeOf(broker, accountNo);
+    if (mode === "unknown") throw new BudgetSyncBusyError("booting");
+    if (mode !== "on") return { gated: false };
+    const row = this.#deps.store.get(broker, accountNo);
+    if (row === undefined) return { gated: false };
+    const open = await this.#gateOn(row, opts.registered);
+    if (open === null) return { gated: false };
+    if (opts.basis !== undefined) await this.#checkBasis(broker, accountNo, opts.basis);
+    return { gated: true, targets: open.attached, offline: open.offline };
+  }
+
+  /**
+   * 기준점 맞추기(D-10 ~ D-13 · D-21 · A-8 · 검토 Blocker 2 · pass-2 Warning 2 · 3). 대상 = `registered` ∪ 그 계좌가 87 에 있는 켜진
+   * 같은 증권사 서버. 순서: (1) 상태 표 미적재 → `booting`(켬을 표에 못 쓰면 끝나지 않는 절차) (2) 붙은 서버 중 구 서버가 있으면
+   * op 0건 · 구 서버마다 `legacy_server` 멈춤 · `{ results: [] }`(45-04 구 서버 규칙 ② (가) · 끊긴 서버는 빌드를 모르니 ③)
+   * (3) 붙은 서버 전부(새 참여 서버가 될 서버)의 게이트 ① ②(③ 따라잡음은 보지 않는다 — 위치 없는 시작 전 계좌도 켤 수 있어야
+   * 한다 · 확정 위치 쌍 null 은 `journal` — 옛 epoch 의 seq 를 새 epoch 위치로 찍지 않는다) (4) 서버마다 op 6 → op 6 ok 서버끼리
+   * 서로의 확정 위치 쌍(한 번 읽음)으로 위치 설정(`#sendAdjust` 로만 · 증감 0) (5) ok(op 6 · 받은 위치 설정 모두 ok) 서버 = members.
+   *
+   * 켬 표 쓰기에 실패하면 켜지지 않은 것이다(메모리 · 덮개 그대로 · `BudgetSyncStoreError`). 이미 나간 op 6 · 위치 설정은 해가 없다 —
+   * 시작 모드가 off · paused · stopped 면 값만 같아지고 위치만 찍힌 채 모드가 그대로라 전달 0 이고, 다시 누르면 위치를 덮어쓴다.
+   * 단 이미 on 이던 계좌는 옛 members 로 전달을 이으면 이번에 op 6 이 실패한 옛 참여 서버에서 밀린 증감이 고른 값 위에 한 번 더
+   * 들어갈 수 있어 `relay_error` 로 멈춘다(덮개 · 표에도 써 본다).
+   */
+  async baseline(
+    broker: DmaBroker,
+    accountNo: string,
+    opts: { budgetKrw: number; registered: readonly string[]; by: string },
+  ): Promise<{ results: AdminServerResult[] }> {
+    if (!Number.isSafeInteger(opts.budgetKrw) || opts.budgetKrw < 1) throw new RangeError("[budget-sync] 기준점 값은 1 이상 정수다");
+    if (!this.#deps.store.ready) throw new BudgetSyncBusyError("booting");
+    const key = budgetSyncKey(broker, accountNo);
+    const account = maskAccountNo(accountNo);
+    const startRow = this.#effectiveRow(broker, accountNo) ?? null;
+    const wasOn = this.modeOf(broker, accountNo) === "on";
+    const set = this.#writeSet(broker, key, opts.registered);
+
+    // (2) 구 서버 규칙 ② (가) — 아무 데도 보내지 않고 구 서버마다 이유 하나(레지스트리 순)로 멈춤 기록
+    const legacyServers = set.attached.filter((k) => this.#live(k)?.journalEpoch === null);
+    if (legacyServers.length > 0) {
+      for (const k of legacyServers) {
+        await this.#stop(broker, accountNo, this.#effectiveRow(broker, accountNo) ?? null, { kind: "legacy_server", servers: [k] });
+      }
+      logger.warn({ broker, account, servers: legacyServers }, "[budget-sync] 기준점 맞추기 — 옛 빌드 서버가 그 계좌를 가져 켜지 않고 멈춤");
+      return { results: [] };
+    }
+
+    // (3) 게이트 ① ② — 이번 대상의 붙은 서버 전부
+    this.#checkJournals(set.attached);
+    this.#checkQuiet(broker, accountNo);
+
+    // (4) op 6 → 위치 설정. 대상 세대는 op 6 전에 잡는다(op 6 의 87 이 같은 세대 대상 상태를 바꿔도 세대는 같다).
+    const generations = new Map<string, number>();
+    for (const k of set.attached) generations.set(k, this.#live(k)?.generation ?? -1);
+    const budgetKrw = BigInt(opts.budgetKrw);
+    const op6 = new Map<string, AdminServerResult>();
+    await Promise.all(
+      set.attached.map(async (k) => {
+        op6.set(k, await this.#sendBudget(k, broker, accountNo, budgetKrw));
+      }),
+    );
+    const okOp6 = set.attached.filter((k) => op6.get(k)?.outcome === "ok");
+    // 출처 확정 위치 쌍 — 서버마다 한 번만 읽는다(검토 Blocker 2 · 같은 쌍으로 모든 대상에 찍는다)
+    const pairs = new Map<string, { epoch: string; seq: number } | null>();
+    for (const k of okOp6) pairs.set(k, this.#deps.pipelines.get(k)?.writer.committedPosition() ?? null);
+    const setFailed = new Map<string, AdminServerResult>();
+    await Promise.all(
+      okOp6.map(async (target) => {
+        for (const source of okOp6) {
+          if (source === target) continue;
+          const failure = await this.#sendPositionSet(target, source, broker, accountNo, generations.get(target) ?? -1, pairs.get(source) ?? null);
+          if (failure !== null) {
+            setFailed.set(target, failure);
+            return;
+          }
+        }
+      }),
+    );
+    const results: AdminServerResult[] = set.all.map(
+      (k) => setFailed.get(k) ?? op6.get(k) ?? { server: k, outcome: "offline" },
+    );
+
+    // (5) members = ok 서버. 0 이면 모드를 바꾸지 않는다.
+    const members = okOp6.filter((k) => !setFailed.has(k));
+    if (members.length === 0) {
+      logger.warn({ broker, account }, "[budget-sync] 기준점 맞추기 — ok 서버 0 · 모드 그대로");
+      return { results };
+    }
+    const next: BudgetSyncRow = {
+      broker,
+      accountNo: startRow?.accountNo ?? accountNo,
+      mode: "on",
+      members,
+      stopReasons: [],
+      enabledAt: new Date(this.#now()).toISOString(),
+      pausedAt: null,
+      stoppedAt: null,
+      updatedBy: opts.by,
+    };
+    try {
+      await this.#deps.store.upsert(next);
+    } catch (err) {
+      if (wasOn && startRow !== null) {
+        const servers = startRow.members.length > 0 ? this.#registryOrder(startRow.members) : members;
+        await this.#stop(broker, accountNo, startRow, { kind: "relay_error", servers });
+      }
+      logger.error(
+        { broker, account, wasOn, members, err: String(err) },
+        "[budget-sync] 기준점 맞추기 — 켬 표 쓰기 실패 · 켜지 않는다",
+      );
+      throw new BudgetSyncStoreError("[budget-sync] 기준점 맞추기 켬 표 쓰기 실패", { cause: err });
+    }
+    // 쓰기 성공 뒤에만 — 메모리(저장소 행)는 켜졌고, 그 계좌의 덮개 멈춤을 지운다(지우지 않으면 modeOf 가 stopped 로 남는다).
+    this.#autoStopped.delete(key);
+    logger.info({ broker, account, members }, "[budget-sync] 기준점 맞추기 — 켬");
+    return { results };
+  }
+
+  /**
+   * 사람 멈춤(D-21 · 검토 pass-2 참고 1) — 상태 표 미적재 `BudgetSyncBusyError(booting)` · 행 없음 `BudgetSyncNotOnError` · 표 쓰기
+   * 실패 `BudgetSyncStoreError`(메모리 그대로). 쓰기가 성공한 뒤에만 메모리가 바뀐다(덮개 멈춤도 지운다). 멈춘 계좌는 op 11 0건 ·
+   * 게이트 없음이고 relay 를 다시 띄워도 멈춘 채다 — 다시 켜는 길은 기준점 맞추기뿐이다.
+   */
+  async pause(broker: DmaBroker, accountNo: string, by: string): Promise<void> {
+    if (!this.#deps.store.ready) throw new BudgetSyncBusyError("booting");
+    const key = budgetSyncKey(broker, accountNo);
+    const row = this.#effectiveRow(broker, accountNo);
+    if (row === undefined) throw new BudgetSyncNotOnError();
+    const next: BudgetSyncRow = {
+      ...row,
+      members: [...row.members],
+      stopReasons: row.stopReasons.map((r) => ({ kind: r.kind, servers: [...r.servers] })),
+      mode: "paused",
+      pausedAt: new Date(this.#now()).toISOString(),
+      updatedBy: by,
+    };
+    try {
+      await this.#deps.store.upsert(next);
+    } catch (err) {
+      logger.error({ broker, account: maskAccountNo(row.accountNo), err: String(err) }, "[budget-sync] 멈춤 표 쓰기 실패 — 모드 그대로");
+      throw new BudgetSyncStoreError("[budget-sync] 멈춤 표 쓰기 실패", { cause: err });
+    }
+    this.#autoStopped.delete(key);
+    logger.info({ broker, account: maskAccountNo(row.accountNo) }, "[budget-sync] 사람 멈춤");
+  }
+
   close(): void {
     this.#closed = true;
     this.#targets.clear();
@@ -548,6 +797,218 @@ export class BudgetSync {
         );
       },
     );
+  }
+
+  // ----------------------------------------------------------
+  // 45-16 절차 — 판정 · 송신
+  // ----------------------------------------------------------
+
+  /**
+   * 쓰기 대상 집합 — 켜진 같은 증권사 서버 중 `registered` 에 있거나 붙은 87 에 그 계좌가 있는 서버(레지스트리 순). 붙음 = admin 이
+   * 87 을 갖고 그 세대가 지금 연결 세대와 같음(`#live`) · 아니면 끊김(D-09 — 결과 칩 「서버 연결 안 됨」).
+   */
+  #writeSet(broker: DmaBroker, key: string, registered: readonly string[]): { all: string[]; attached: string[]; offline: string[] } {
+    const all: string[] = [];
+    const attached: string[] = [];
+    const offline: string[] = [];
+    for (const s of this.#deps.registry.all()) {
+      if (!s.enabled || s.broker !== broker) continue;
+      const t = this.#live(s.key);
+      if (!registered.includes(s.key) && t?.accounts.has(key) !== true) continue;
+      all.push(s.key);
+      (t === undefined ? offline : attached).push(s.key);
+    }
+    return { all, attached, offline };
+  }
+
+  /**
+   * 게이트 ① — 서버마다 저널 관찰자 live · 출처 확정 위치 쌍 있음(아니면 `journal` — 빈 epoch 도 「아직 모름」) · 기록기 큐 빔
+   * (아니면 `lagging` — 기록이 아직 DB 로 넘어가는 중). 「확인 전」 을 먼저 다 본 뒤 큐를 본다.
+   */
+  #checkJournals(servers: readonly string[]): void {
+    let queued = false;
+    for (const k of servers) {
+      const pipe = this.#deps.pipelines.get(k);
+      const pos = pipe?.writer.committedPosition() ?? null;
+      if (pipe === undefined || pipe.observer.state !== "live" || pos === null || pos.epoch === "") {
+        throw new BudgetSyncBusyError("journal");
+      }
+      if (pipe.writer.queueDepth > 0) queued = true;
+    }
+    if (queued) throw new BudgetSyncBusyError("lagging");
+  }
+
+  /** 게이트 ② — relay 시작 뒤 조용함 안이면 `booting` · 그 계좌 마지막 체결(어느 출처든) 뒤 조용함 안이면 `recent_fill`. */
+  #checkQuiet(broker: DmaBroker, accountNo: string): void {
+    if (this.#now() - this.#bootAtMs < BUDGET_SYNC_QUIET_MS) throw new BudgetSyncBusyError("booting");
+    if (this.msSinceLastFill(broker, accountNo) < BUDGET_SYNC_QUIET_MS) throw new BudgetSyncBusyError("recent_fill");
+  }
+
+  /**
+   * 켜진 계좌의 게이트 ① ~ ③ — 거절은 throw · ③ 이 멈춤을 기록했으면 null · 열리면 쓰기 대상 집합. 저널 판정 ① 은 붙은 서버 ∩
+   * members 만 본다(참여 밖 서버의 저널은 보지 않는다 · 검토 Warning 3).
+   */
+  async #gateOn(row: BudgetSyncRow, registered: readonly string[]): Promise<{ attached: string[]; offline: string[] } | null> {
+    const key = budgetSyncKey(row.broker, row.accountNo);
+    const set = this.#writeSet(row.broker, key, registered);
+    this.#checkJournals(set.attached.filter((k) => row.members.includes(k)));
+    this.#checkQuiet(row.broker, row.accountNo);
+    if ((await this.#checkCaughtUp(row)) === "stopped") return null;
+    return { attached: set.attached, offline: set.offline };
+  }
+
+  /**
+   * 게이트 ③ — 붙은 참여 대상(예수금 > 0 · 87 에 그 계좌) × 다른 참여 출처 쌍마다 출처 확정 위치 쌍과 `previousEpoch()` 를 같은
+   * 동기 구간에서 한 번 읽어 (대상 위치, 쌍 seq] 합산 — 체결 ≥ 1 이면 `lagging`. 대상에 쌍 epoch 위치가 없으면 45-06
+   * `#epochSwitchOf` 한 함수로: `switch` 면 `lagging`(epoch 변경 전달 대기 — 곧 보낸다 · 멈춤 아님 · 재시작 뒤에도 기록기 이름표로
+   * 같다) · `none` 이면 45-05 와 같은 멈춤(no_position)을 기록하고 "stopped". 끊긴 출처의 확정 위치 쌍이 null(재시작 뒤 아직 안
+   * 붙음 등)이면 그 쌍은 보지 않는다(D-02 · D-09 — 「붙어 있는 서버가 모두 따라잡음」). 합산 실패는 `journal`(체결 기록 확인 못 함).
+   */
+  async #checkCaughtUp(row: BudgetSyncRow): Promise<"ok" | "stopped"> {
+    const key = budgetSyncKey(row.broker, row.accountNo);
+    const members = this.#registryOrder(row.members.filter((m) => this.#isEnabled(m)));
+    for (const target of members) {
+      const t = this.#live(target);
+      const acct = t?.accounts.get(key);
+      if (t === undefined || acct === undefined || t.dropped.has(key)) continue;
+      if (this.#budgetOf(target, t, key, acct) <= 0) continue;
+      for (const source of members) {
+        if (source === target) continue;
+        const writer = this.#deps.pipelines.get(source)?.writer;
+        const pos = writer?.committedPosition() ?? null;
+        const prev = writer?.previousEpoch() ?? null;
+        if (pos === null || pos.epoch === "") {
+          if (this.#live(source) !== undefined) throw new BudgetSyncBusyError("journal");
+          continue;
+        }
+        if (!BUDGET_SYNC_EPOCH_RE.test(pos.epoch)) throw new BudgetSyncBusyError("journal");
+        const p = acct.positions.get(pos.epoch);
+        if (p === undefined) {
+          if (this.#epochSwitchOf(target, key, acct, pos, prev).kind === "switch") throw new BudgetSyncBusyError("lagging");
+          await this.#stop(row.broker, row.accountNo, row, { kind: "no_position", servers: [target] });
+          return "stopped";
+        }
+        const upto = BigInt(pos.seq);
+        if (upto <= p) continue;
+        const ctx: JobCtx = { target, source, broker: row.broker, accountNo: row.accountNo, key };
+        let s: Awaited<ReturnType<BudgetSyncSum>>;
+        try {
+          s = await this.#deps.sum({
+            gateway: source,
+            epoch: pos.epoch,
+            accountNo: this.#sources.get(source)?.journalAccountNo.get(key) ?? acct.accountNo,
+            afterSeq: p,
+            uptoSeq: upto,
+          });
+        } catch (err) {
+          logger.error(
+            { target, source, account: maskAccountNo(row.accountNo), err: this.#scrub(err, ctx) },
+            "[budget-sync] 게이트 합산 실패 — 체결 기록 확인 전으로 거절",
+          );
+          throw new BudgetSyncBusyError("journal");
+        }
+        if (s.fills > 0) throw new BudgetSyncBusyError("lagging");
+      }
+    }
+    return "ok";
+  }
+
+  /**
+   * 게이트 ④ 기준값 대조(재량 A-3 (가) — 정산의 「지금 값」 이 최대 15초 묵을 수 있어서) — 그 서버에 op 5 로 새 87 을 받아 그 계좌
+   * 예수금이 `basis.budgetKrw` 와 같아야 한다. 결과 없음 · 87 없음 · 계좌 없음이면 `basis_changed`(모르는 값으로 덮지 않는다).
+   */
+  async #checkBasis(broker: DmaBroker, accountNo: string, basis: BudgetSyncBasis): Promise<void> {
+    const admin = this.#deps.pipelines.get(basis.serverKey)?.admin;
+    if (admin === undefined || this.#brokerOf(basis.serverKey) !== broker) throw new BudgetSyncBusyError("basis_changed");
+    const out = await admin.command({ op: ADMIN_OP.ListUsers, userId: "" });
+    if (out.kind !== "result" || out.result.code !== ADMIN_CODE.Ok || out.snapshot === undefined) {
+      throw new BudgetSyncBusyError("basis_changed");
+    }
+    const key = budgetSyncKey(broker, accountNo);
+    const a = out.snapshot.users
+      .flatMap((u) => u.accounts)
+      .find((x) => x.accountNo !== "" && budgetSyncKey(broker, x.accountNo) === key);
+    if (a === undefined || a.budgetKrw !== basis.budgetKrw) throw new BudgetSyncBusyError("basis_changed");
+  }
+
+  /** 서버 1대에 op 6(그 서버 87 원문 계좌번호 · 44 계좌 칸은 번호만) — 결과 칩 꼴(dispatcher `#applyCost` 와 같은 해석). */
+  async #sendBudget(serverKey: string, broker: DmaBroker, accountNo: string, budgetKrw: bigint): Promise<AdminServerResult> {
+    const admin = this.#deps.pipelines.get(serverKey)?.admin;
+    const t = this.#live(serverKey);
+    const account = maskAccountNo(accountNo);
+    if (admin === undefined || t === undefined) return { server: serverKey, outcome: "offline" };
+    const raw = t.accounts.get(budgetSyncKey(broker, accountNo))?.accountNo ?? accountNo;
+    const outcome = await admin.command({
+      op: ADMIN_OP.SetAccountBudget,
+      userId: "",
+      account: { accountNo: raw, name: "", branchNo: "", traderId: "", priority: 0 },
+      budgetKrw,
+    });
+    if (outcome.kind !== "result") {
+      logger.warn({ server: serverKey, account, kind: outcome.kind }, "[budget-sync] 기준점 op 6 결과 없음");
+      return { server: serverKey, outcome: outcome.kind };
+    }
+    const r = outcome.result;
+    const usersRev = r.usersRev.toString();
+    if (interpretAdminResult(ADMIN_OP.SetAccountBudget, r.code) === "failed") {
+      logger.warn({ server: serverKey, account, code: r.code, message: r.message }, "[budget-sync] 기준점 op 6 실패");
+      return { server: serverKey, outcome: "failed", code: r.code, message: r.message, usersRev };
+    }
+    return { server: serverKey, outcome: "ok", usersRev };
+  }
+
+  /**
+   * 대상 1대에 위치 설정 1건(기준점 · 계좌 추가 복사 — `#sendAdjust` 로만 · 증감 0 · seq = 출처 확정 위치 쌍). 성공이면 null, 실패면
+   * 결과 칩(op 11 message 원문은 싣지 않는다 — UI-SPEC 재량 12). code 0 이면 같은 세대일 때 대상 위치를 기억한다(다음 전달의 시작).
+   * 여기서는 86 code 로 계좌를 멈추지 않는다 — 실패는 그 서버 결과 실패일 뿐이다(`#applyResult` 를 쓰지 않는 까닭). 성공하면 「그 출처
+   * 그 epoch 의 마지막 체결은 쌍 seq 이하」 를 추정으로 남긴다(합산 0 과 같은 뜻 · 따라잡음 판정 바탕 — 체결이 아니다).
+   */
+  async #sendPositionSet(
+    target: string,
+    source: string,
+    broker: DmaBroker,
+    accountNo: string,
+    generation: number,
+    pair: { epoch: string; seq: number } | null,
+  ): Promise<AdminServerResult | null> {
+    const key = budgetSyncKey(broker, accountNo);
+    const account = maskAccountNo(accountNo);
+    if (pair === null || pair.epoch === "" || !BUDGET_SYNC_EPOCH_RE.test(pair.epoch)) {
+      logger.warn({ target, account }, "[budget-sync] 위치 설정 — 출처 확정 위치 쌍을 모름 · 보내지 않는다");
+      return { server: target, outcome: "failed" };
+    }
+    const sent = await this.#sendAdjust(target, broker, accountNo, generation, {
+      budgetDeltaKrw: 0n,
+      budgetSyncEpoch: pair.epoch,
+      budgetSyncSeq: BigInt(pair.seq),
+      budgetSyncPrevSeq: 0n,
+      budgetSyncSet: true,
+    });
+    if (sent.kind === "skipped") return { server: target, outcome: "offline" };
+    if (sent.kind === "legacy") return { server: target, outcome: "failed" };
+    const o = sent.outcome;
+    if (o.kind !== "result") {
+      logger.warn({ target, account, kind: o.kind }, "[budget-sync] 위치 설정 결과 없음");
+      return { server: target, outcome: o.kind };
+    }
+    const r = o.result;
+    const codeKey = String(r.code);
+    this.#codeCounts[codeKey] = (this.#codeCounts[codeKey] ?? 0) + 1;
+    if (r.code !== ADMIN_CODE.Ok) {
+      logger.warn(
+        { target, account, code: r.code, codeName: ADMIN_CODE_NAME[r.code] ?? "UNKNOWN", message: r.message },
+        "[budget-sync] 위치 설정 거부",
+      );
+      return { server: target, outcome: "failed", code: r.code };
+    }
+    const t = this.#live(target);
+    if (t !== undefined && t.generation === generation) {
+      if (r.budgetSync !== undefined) this.#remember86(target, t, key, r.budgetSync);
+      else t.accounts.get(key)?.positions.set(pair.epoch, BigInt(pair.seq));
+    }
+    this.#heldOf(target, key).add(pair.epoch);
+    this.#learnFills(source, key, pair.epoch, BigInt(pair.seq), null);
+    return null;
   }
 
   // ----------------------------------------------------------

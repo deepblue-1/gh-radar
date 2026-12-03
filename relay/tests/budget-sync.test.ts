@@ -2000,15 +2000,18 @@ describe("BudgetSync — P45 게이트 · 기준점 · 멈춤(45-16)", () => {
 
   it("검토 pass-2 Warning 1 — 같은 상태를 relay 메모리가 빈 새 BudgetSync(E1 이벤트를 받은 적 없음)로 → 역시 lagging · 멈춤 0", async () => {
     const h = await board({ kb117: { accountNo: ACCT, budgetKrw: BASE_KRW, budgetSync: [{ epoch: E1, seq: 300n }] } });
-    h.pipe("KB120").writer.pos = { epoch: E2, seq: 3 };
-    h.pipe("KB120").writer.prev = E1;
-    const fresh = new BudgetSync({ ...h.deps, now: () => h.clock.t + 20_000 });
+    // 새 BudgetSync 가 87 을 받는 동안은 확정 위치 null(접속 직후 작업은 쉰다) — 그 뒤 E2 쌍 · 이름표 E1
+    h.pipe("KB120").writer.pos = null;
+    const fresh = new BudgetSync(h.deps);
     syncs.push(fresh);
     for (const key of ["KB120", "KB117"]) {
       const admin = h.pipe(key).admin;
       fresh.onSnapshot(key, { generation: admin.generation, snapshot: admin.snapshot as AdminUsersSnapshot });
     }
     await flush();
+    h.pipe("KB120").writer.pos = { epoch: E2, seq: 3 };
+    h.pipe("KB120").writer.prev = E1;
+    h.clock.t += 20_000;
     expect(await busyReason(fresh.gate("KB", ACCT, { registered: REG }))).toBe("lagging");
     expect(h.store.upsert).not.toHaveBeenCalled();
   });
