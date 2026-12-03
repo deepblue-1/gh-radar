@@ -69,6 +69,16 @@ D-20 선행 조건. 결과는 맨 아래 「켜기 전 확인 결과 (D-20)」 �
 2. **계좌 메뉴.** `https://trade.jx1.io/admin/accounts` — 대상 계좌 행에 칩이 없고, 시트를 열면 「서버 간 동기화」 블록이 「꺼짐」 · 서버별 값이 보인다. 「확인 전」 이면 relay 가 상태를 못 읽는 것이다(닫았다가 다시 연다 · 계속이면 relay 로그).
 3. **server 버전 · 프런트.** server Cloud Run 새 revision 이 트래픽 100% · 프런트가 새 배포(블록이 보이면 된다).
 
+### 배포 기록 (45-15 Task 2 · 메인 세션 · 2026-12-04 새벽)
+
+- 배포 전 게이트(Task 1): shared 1,552 · relay 2,278 · server 1,281 · webapp 6,770 · pgTAP 3종 PASS · e2e 18 passed · 생성물 커밋 하나(`chore(45-01)`) · 마이그레이션 불변 · 플랜별 커밋 있음. `OUT-OF-SCOPE efa50c23` 한 줄은 플랜 작성 커밋이 `tasks/lessons.md`(교훈 파일)를 함께 고친 것이라 코드 범위 밖이 아님 — 오탐으로 판정. server 라우트 시험 흔들림은 원인(supertest 연결 주소 ↔ 다른 프로그램의 127.0.0.1 포트)을 고쳐(`0412d43b`) 4회 연속 1,281/1,281.
+- SCHEMA-PUSHED 2026-12-04 01:55 — `20261203100000_budget_sync` · `20261204010000_budget_sync_index` 두 버전 Local · Remote.
+- REMOTE-SCHEMA-OK 2026-12-04 01:55 — 원격 덤프에 `dma_budget_sync_sum` · `dma_budget_sync_accounts` · `idx_dma_journal_events_budget_sync`.
+- 합산 RPC 걸린 시간: KB120 · 대상 계좌 …2101 · 현재 epoch · `after 0` · `upto 최댓값`(체결 38,373행) — 3회 89 ~ 96ms(REST 왕복 포함).
+- relay `2c4b9644`(직전 운영 `12f3f21f` 은 조상) — `/healthz` 200 · `budgetSync` `{accountsOn 0 · accountsPaused 0 · accountsStopped 0 · legacyServers 0 · legacyServerKeys [] · epochInvalidSources 0 · storeReady true}` · adminConns KB120 · KB117 · KYOBO119 · KYOBO112 모두 ready · uptime 체크 · 알림 정책 갱신.
+- SERVER-LIVE 2c4b9644 — Cloud Run `APP_VERSION=2c4b9644`(직전 `e8e9ee5b` 은 조상) · 스모크 15/15 PASS.
+- PUSHED 130 — `git push origin 2c4b9644:master`(efa50c23..2c4b9644). 그 사이 옆 세션(gh-radar-72)이 master 에 얹은 `c269bbd1 fix(settlement)` 는 그 세션 몫이라 같이 밀지 않았다.
+
 ## 계좌마다 켜기
 
 장 마감(`20:00`) 뒤, 「켜기 전 확인」 에서 막히지 않은 KB · 교보 대상 계좌 **전부**를 하나씩(D-20). 첫날 기준점은 주문 서버 값이다 — 12-03 `10:38` 실측에서 갈림은 전부 KB120 체결이 KB117 에 가지 않은 몫이라 KB120 값이 맞다(45-CONTEXT specifics · 화면 기본 선택과 같다).
