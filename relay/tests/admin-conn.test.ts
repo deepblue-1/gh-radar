@@ -35,7 +35,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ADMIN_CLIENT_NAME, AdminConn, type AdminSnapshotEvent } from "../src/admin/admin-conn.js";
-import { ADMIN_OP } from "../src/admin/types.js";
+import { ADMIN_CODE, ADMIN_OP } from "../src/admin/types.js";
 import { MSG } from "../src/dma/msg-type.js";
 import { resetDroppedEnvelopeCount } from "../src/dma/envelope.js";
 import { defaultAdminHandler, startFakeGateway, type FakeAdminState, type FakeGateway } from "./helpers/fake-gateway.js";
@@ -771,6 +771,97 @@ describe("AdminConn 실 TCP — 가짜 게이트웨이 admin 모드 · 실 DmaCl
     expect((await p10).kind).toBe("result");
     await sleep(200);
     expect(gateway.adminCommandRequests().map((r) => r.op)).toEqual([ADMIN_OP.ListUsers, 10]);
+  });
+
+  // ----------------------------------------------------------
+  // P45 — op 11 AdjustAccountBudget(gh-trade 53 · 인박스 261203 relay 규칙 4)
+  // ----------------------------------------------------------
+
+  const P45_EPOCH = `20260925-${"b".repeat(32)}`;
+  const p45Account = { accountNo: "1111111101", name: "", branchNo: "", traderId: "", priority: 0 };
+  const op11 = { op: ADMIN_OP.AdjustAccountBudget, userId: "", account: p45Account, budgetSyncEpoch: P45_EPOCH, budgetSyncSeq: 45n, budgetSyncPrevSeq: 30n };
+
+  it("P45-C1 op 11 결과(이전 rev 앎 · rev 같음) → result · snapshot 키 없음 · 보정 op 5 없음", async () => {
+    const { c } = await readyConn({ snapshotWaitMs: 50 });
+    gateway.onAdminCommand(null);
+    const sock = await gateway.waitForAdminConnection();
+    const p = c.command(op11);
+    await waitFor(() => commands().length === 1, "op 11");
+    gateway.respondAdminCommand(sock, {
+      requestId: commands()[0]!.requestId,
+      code: 0,
+      message: "예수금 동기화 반영",
+      usersRev: 3n,
+      budgetSyncEpoch: P45_EPOCH,
+      budgetSyncSeq: 45n,
+      budgetKrw: 99_995_000n,
+    });
+    const out = await p;
+    expect(out.kind).toBe("result");
+    expect("snapshot" in out).toBe(false);
+    await sleep(200);
+    expect(gateway.adminCommandRequests().map((r) => r.op).join(",")).toBe("5,11");
+  });
+
+  it("P45-C2 op 11 결과(같은 세대 rev 를 아직 모름 · prevRev null) → 87 기다리지 않고 풀림 · 보정 op 5 없음", async () => {
+    gateway.respondAdminLogin({});
+    gateway.onAdminCommand(null);
+    const c = startConn({ snapshotWaitMs: 50 });
+    await waitFor(() => c.state === "ready" && gateway.adminCommandRequests().length === 1, "ready · op 5");
+    const sock = await gateway.waitForAdminConnection();
+    expect(c.health().usersRev).toBeNull();
+    const p = c.command(op11);
+    await waitFor(() => commands().length === 1, "op 11");
+    gateway.respondAdminCommand(sock, { requestId: commands()[0]!.requestId, code: 0, message: "예수금 동기화 이미 반영", usersRev: 3n, budgetSyncEpoch: P45_EPOCH });
+    const out = await p;
+    expect(out.kind).toBe("result");
+    expect("snapshot" in out).toBe(false);
+    await sleep(200);
+    expect(gateway.adminCommandRequests().map((r) => r.op).join(",")).toBe("5,11");
+  });
+
+  it("P45-G generation 게터 — 첫 접속 뒤 1 이상 · 재접속 뒤 1 오르고 그 세대 87 snapshot 이벤트 generation 과 같다", async () => {
+    const { c } = await readyConn();
+    const g1 = c.generation;
+    expect(g1).toBeGreaterThanOrEqual(1);
+    expect(snapshots[0]?.generation).toBe(g1);
+
+    const sock = await gateway.waitForAdminConnection();
+    gateway.hardClose(sock);
+    await waitFor(() => snapshots.length === 2, "재접속 뒤 87", 4000);
+    expect(c.generation).toBe(g1 + 1);
+    expect(snapshots[1]?.generation).toBe(c.generation);
+  });
+
+  it("P45-L op 11 의 86 로그 — code 0 은 debug · code 17 은 info(다른 op 는 그대로 info)", async () => {
+    const { c } = await readyConn();
+    gateway.onAdminCommand(null);
+    const sock = await gateway.waitForAdminConnection();
+    const respLogs = (op: number) =>
+      logs.filter((l) => l.args[1] === "[ADMIN] 명령 결과(86)" && (l.args[0] as { op?: number }).op === op).map((l) => l.level);
+
+    const p0 = c.command(op11);
+    await waitFor(() => commands().length === 1, "op 11 첫째");
+    gateway.respondAdminCommand(sock, { requestId: commands()[0]!.requestId, code: 0, usersRev: 3n, budgetSyncEpoch: P45_EPOCH, budgetSyncSeq: 45n });
+    await p0;
+    const p17 = c.command(op11);
+    await waitFor(() => commands().length === 2, "op 11 둘째");
+    gateway.respondAdminCommand(sock, {
+      requestId: commands()[1]!.requestId,
+      ok: false,
+      code: ADMIN_CODE.BudgetSyncPosMismatch,
+      usersRev: 3n,
+      budgetSyncEpoch: P45_EPOCH,
+      budgetSyncSeq: 40n,
+    });
+    await p17;
+    expect(respLogs(11).join(",")).toBe("debug,info");
+
+    const p6 = c.command({ op: ADMIN_OP.SetAccountBudget, userId: "", account: p45Account, budgetKrw: 1n });
+    await waitFor(() => commands().length === 3, "op 6");
+    gateway.respondAdminCommand(sock, { requestId: commands()[2]!.requestId, code: 0, message: "변경 없음", usersRev: 3n });
+    await p6;
+    expect(respLogs(6).join(",")).toBe("info");
   });
 
   it("P35-D op 9 비행 중 끊김 → offline", async () => {

@@ -2914,6 +2914,136 @@ describe("P36 admin op 6 SetAccountBudget — 44 budget_krw (slot 5 · ulong)", 
   });
 });
 
+describe("P45 admin op 11 AdjustAccountBudget · 86/87 새 칸 (gh-trade 53 · fbs b80f3117)", () => {
+  const ACCOUNT = { accountNo: SAMPLE_ACCOUNT_NO, name: "위탁", branchNo: "00001", traderId: "000001", priority: 3 };
+  const EPOCH = `20261203-${"0123456789abcdef".repeat(2)}`;
+  const INT64_MAX = 2n ** 63n - 1n;
+  const build11 = (over: Partial<Parameters<typeof buildAdminCommandReq>[0]> = {}): Uint8Array =>
+    buildAdminCommandReq({ requestId: 31n, op: ADMIN_OP.AdjustAccountBudget, userId: "", account: ACCOUNT, budgetSyncEpoch: EPOCH, ...over });
+  const req11 = (bytes: Uint8Array): AdminCommandReq => readBack(bytes).adminCommandReq(new AdminCommandReq())!;
+  function envOf(bytes: Uint8Array): Envelope {
+    const parsed = tryParseEnvelope(Buffer.from(bytes));
+    if (parsed === null) throw new Error("화이트리스트 드롭");
+    return parsed.env;
+  }
+
+  it("op 11 다섯 칸 왕복(생성 accessor 로 되읽기) · 계좌는 account_no 만", () => {
+    const r = req11(build11({ budgetDeltaKrw: -5_000n, budgetSyncSeq: 45n, budgetSyncPrevSeq: 30n }));
+    expect(r.op()).toBe(11);
+    expect(r.budgetDeltaKrw()).toBe(-5_000n);
+    expect(r.budgetSyncEpoch()).toBe(EPOCH);
+    expect(r.budgetSyncSeq()).toBe(45n);
+    expect(r.budgetSyncPrevSeq()).toBe(30n);
+    expect(r.budgetSyncSet()).toBe(false);
+    const a = r.account()!;
+    expect([a.accountNo(), a.name(), a.branchNo(), a.traderId(), a.priority()]).toEqual([SAMPLE_ACCOUNT_NO, "", "", "", 0]);
+    expect(r.budgetKrw()).toBe(0n);
+
+    const set = req11(build11({ budgetSyncSet: true, budgetSyncSeq: 30n, budgetDeltaKrw: 0n }));
+    expect([set.budgetSyncSet(), set.budgetSyncSeq(), set.budgetDeltaKrw()]).toEqual([true, 30n, 0n]);
+  });
+
+  it("다른 op(6 · 7 · 10)에는 다섯 칸이 실리지 않는다(넘겨도)", () => {
+    const extra = { budgetDeltaKrw: -1n, budgetSyncEpoch: EPOCH, budgetSyncSeq: 9n, budgetSyncPrevSeq: 8n, budgetSyncSet: true };
+    for (const op of [ADMIN_OP.SetAccountBudget, ADMIN_OP.SetAccountFee, ADMIN_OP.SetLaunchTailProbe]) {
+      const r = req11(buildAdminCommandReq({ requestId: 32n, op, userId: "", account: ACCOUNT, launchProfile: "N", ...extra }));
+      expect([r.budgetDeltaKrw(), r.budgetSyncEpoch(), r.budgetSyncSeq(), r.budgetSyncPrevSeq(), r.budgetSyncSet()], `op ${op}`).toEqual([
+        0n,
+        null,
+        0n,
+        0n,
+        false,
+      ]);
+    }
+  });
+
+  it("증감 경계 −2^63 · 2^63−1 통과 · 밖은 RangeError", () => {
+    for (const delta of [-(2n ** 63n), INT64_MAX]) {
+      expect(req11(build11({ budgetDeltaKrw: delta, budgetSyncSeq: 2n, budgetSyncPrevSeq: 1n })).budgetDeltaKrw()).toBe(delta);
+    }
+    for (const delta of [-(2n ** 63n) - 1n, 2n ** 63n]) {
+      expect(() => build11({ budgetDeltaKrw: delta, budgetSyncSeq: 2n }), `delta ${delta}`).toThrow(/budget_delta_krw/);
+    }
+  });
+
+  it("seq · prev_seq 2^63−1 통과 · 2^63 · 음수는 RangeError", () => {
+    const r = req11(build11({ budgetSyncSeq: INT64_MAX, budgetSyncPrevSeq: INT64_MAX }));
+    expect([r.budgetSyncSeq(), r.budgetSyncPrevSeq()]).toEqual([INT64_MAX, INT64_MAX]);
+    for (const bad of [2n ** 63n, -1n]) {
+      expect(() => build11({ budgetSyncSeq: bad }), `seq ${bad}`).toThrow(/budget_sync_seq/);
+      expect(() => build11({ budgetSyncPrevSeq: bad }), `prev ${bad}`).toThrow(/budget_sync_prev_seq/);
+    }
+  });
+
+  it("위치 설정 + 증감 1 → RangeError", () => {
+    expect(() => build11({ budgetSyncSet: true, budgetSyncSeq: 30n, budgetDeltaKrw: 1n })).toThrow(RangeError);
+  });
+
+  it("epoch 대문자 16진 · 빈 문자열 · 생략 · 길이 틀림 → RangeError", () => {
+    for (const epoch of [`20261203-${"ABCDEF0123456789".repeat(2)}`, "", `20261203-${"a".repeat(31)}`, `2026120-${"a".repeat(32)}`]) {
+      expect(() => build11({ budgetSyncEpoch: epoch }), `epoch ${JSON.stringify(epoch)}`).toThrow(RangeError);
+    }
+    expect(() => buildAdminCommandReq({ requestId: 33n, op: ADMIN_OP.AdjustAccountBudget, userId: "", account: ACCOUNT })).toThrow(RangeError);
+  });
+
+  it("86 — epoch 칸 없음 → budgetSync 키 없음 / 칸 있음 + seq 0 · budget 0 → { epoch, 0n, 0n } / 값 그대로 bigint", () => {
+    const none = parseAdminCommandResp(envOf(buildAdminCommandRespFrame({ requestId: 1n, code: ADMIN_CODE.BudgetSyncNoPosition })));
+    expect(none).not.toBeNull();
+    expect("budgetSync" in none!).toBe(false);
+
+    const zero = parseAdminCommandResp(envOf(buildAdminCommandRespFrame({ requestId: 2n, budgetSyncEpoch: EPOCH, budgetSyncSeq: 0, budgetKrw: 0 })));
+    expect(zero?.budgetSync).toEqual({ epoch: EPOCH, seq: 0n, budgetKrw: 0n });
+
+    const val = parseAdminCommandResp(
+      envOf(buildAdminCommandRespFrame({ requestId: 3n, code: ADMIN_CODE.BudgetSyncPosMismatch, budgetSyncEpoch: EPOCH, budgetSyncSeq: 45n, budgetKrw: 99_995_000n })),
+    );
+    expect(val).toMatchObject({ code: 17, ok: false, budgetSync: { epoch: EPOCH, seq: 45n, budgetKrw: 99_995_000n } });
+  });
+
+  it("87 — journal_epoch 칸 없음 → null / \"\" → \"\" / 값 → 값", () => {
+    const of = (journalEpoch: string | null | undefined) =>
+      parseAdminUsersSnapshot(envOf(buildAdminUsersSnapshotFrame({ ...(journalEpoch !== undefined ? { journalEpoch } : {}) })))!.journalEpoch;
+    expect(of(undefined)).toBeNull();
+    expect(of(null)).toBeNull();
+    expect(of("")).toBe("");
+    expect(of(EPOCH)).toBe(EPOCH);
+  });
+
+  it("87 — 계좌 budget_sync 길이 0 → [] · 칸 없음 → [] · 길이 2 → 두 원소 bigint", () => {
+    const snap = parseAdminUsersSnapshot(
+      envOf(
+        buildAdminUsersSnapshotFrame({
+          journalEpoch: EPOCH,
+          users: [
+            {
+              userId: "kb-user",
+              accounts: [
+                { accountNo: SAMPLE_ACCOUNT_NO, budgetSync: [] },
+                { accountNo: "1234567802" },
+                {
+                  accountNo: "1234567803",
+                  budgetSync: [
+                    { epoch: `20260925-${"b".repeat(32)}`, seq: 30 },
+                    { epoch: `20261001-${"c".repeat(32)}`, seq: INT64_MAX },
+                  ],
+                },
+              ],
+            },
+          ],
+        }),
+      ),
+    )!;
+    const [empty, legacy, two] = snap.users[0]!.accounts;
+    expect(empty!.budgetSync).toEqual([]);
+    expect(legacy!.budgetSync).toEqual([]);
+    expect(two!.budgetSync).toEqual([
+      { epoch: `20260925-${"b".repeat(32)}`, seq: 30n },
+      { epoch: `20261001-${"c".repeat(32)}`, seq: INT64_MAX },
+    ]);
+    expect(typeof two!.budgetSync![0]!.seq).toBe("bigint");
+  });
+});
+
 describe("P36 admin op 7 SetAccountFee — 44 fee_ppm · sell_tax_ppm (slot 6 · 7 · uint32)", () => {
   const ACCOUNT = { accountNo: SAMPLE_ACCOUNT_NO, name: "", branchNo: "", traderId: "", priority: 0 };
   const build = (feePpm: number, sellTaxPpm: number): Uint8Array =>

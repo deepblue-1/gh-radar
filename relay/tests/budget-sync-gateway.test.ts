@@ -166,6 +166,10 @@ describe("P45 트레이서 — op 11 왕복(실 AdminConn ↔ 가짜 게이트�
 
     // op 11 은 users_rev 를 올리지 않는다(어느 갈래든).
     expect(state.usersRev).toBe(7n);
+
+    // op 11 뒤 보정 op 5 없음 — 요청 목록은 접속 op 5 · 명시 op 5 와 op 11 네 건뿐이다(노트 relay 규칙 4).
+    await new Promise<void>((resolve) => setTimeout(resolve, 200));
+    expect(gateway.adminCommandRequests().map((r) => r.op)).toEqual([ADMIN_OP.ListUsers, 11, ADMIN_OP.ListUsers, 11, 11, 11]);
   });
 
   it("T2 구 서버(87 journal_epoch 칸 없음) → journalEpoch null · op 11 → code 1 · budgetSync 키 없음", async () => {
