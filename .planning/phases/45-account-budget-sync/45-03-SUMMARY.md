@@ -90,7 +90,7 @@ coverage:
         status: pass
     human_judgment: false
 
-duration: 약 30분
+duration: 6min
 completed: 2026-12-03
 status: complete
 ---
@@ -101,7 +101,7 @@ status: complete
 
 ## Performance
 
-- **Duration:** 약 30분(시작 시각 기록은 부트스트랩 뒤라 실제보다 짧게 잡힘)
+- **Duration:** 6min(측정값 · 시작 시각은 부트스트랩과 읽기 뒤에 기록했다)
 - **Started:** 2026-12-03T13:26:34Z
 - **Completed:** 2026-12-03T13:32:45Z
 - **Tasks:** 2
@@ -129,6 +129,7 @@ status: complete
 - **Task 2 RED:** 새 시험 13건이 단언 실패(`expected [] to deeply equal ['kbG']` · `isGateRejectedPend is not a function` 등). 기존 동작과 같은 회귀 보호 시험(sources 생략 · sync_busy · failed/timeout)은 통과.
 - **Task 2 GREEN:** 199/199 통과(세 파일).
 - REFACTOR 없음.
+- `gsd_run check tdd-red-evidence` 분류기는 돌리지 않았다 — RED 판정은 vitest 출력(대상 시험 이름 · 실패 단언 · 기존 시험 통과)을 보고 사람이 했다.
 
 ## Verification
 
@@ -175,6 +176,7 @@ frontmatter `key-decisions` 참고. 요점: 계좌 키의 하이픈 처리, 주�
 
 ## Issues Encountered
 
+- **기존 실패(이 플랜과 무관):** `pnpm --filter @gh-radar/relay run typecheck:tests` 가 `relay/tests/admin-dispatcher.test.ts(179,33)` TS2345(`AdminCommandRequest` 에 넘기는 객체 모양 — relay 자체 타입 · shared import 없음)로 실패한다. 이 플랜은 relay 를 건드리지 않았으므로 base 부터 있던 실패로 보고 고치지 않았다(relay src typecheck 는 통과).
 - 플랜 커밋 대장 파일(`gsd-plan-head-before-45-03`)은 worktree 격리 정책이 git-dir 쓰기를 막아 만들지 못했다 — base `49aeccb5` 로 직접 측정(`git rev-list --count 49aeccb5..HEAD` = 4).
 
 ## User Setup Required
