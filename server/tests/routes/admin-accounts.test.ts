@@ -1,8 +1,9 @@
-import { describe, it, expect } from "vitest";
+import { afterEach, describe, it, expect, vi } from "vitest";
 import request from "supertest";
 import type { AdminAccountsOverview } from "@gh-radar/shared";
 
 import { createApp } from "../../src/app";
+import { logger } from "../../src/logger";
 import type { RelayAdminClient } from "../../src/services/relay-admin-client";
 import {
   ADMIN_EMAIL,
@@ -59,6 +60,29 @@ const overview: AdminAccountsOverview = {
         },
         { dmaUserId: "lee01", emails: [], priority: 4, servers: [{ serverKey: "KB120", state: "active" }] },
         { dmaUserId: "park01", emails: [], priority: 2, servers: [{ serverKey: "KB121", state: "removing" }] },
+      ],
+    },
+    // Phase 45 (45-08) — 계좌 단위 예수금 저장: tr01 = KB120 · tr02 = KB120 · KB117(active) · tr03 = KB119 removing 만.
+    //   registered = active 합집합 · 중복 없음 · RPC 순(["KB120", "KB117"]) — KB119 는 removing 이라 빠진다.
+    {
+      broker: "KB",
+      accountNo: "8800000003",
+      name: "동기화",
+      branchNo: "00123",
+      traderId: "T00001",
+      updatedAt: "2026-12-03T00:00:00+00:00",
+      users: [
+        { dmaUserId: "tr01", emails: [], priority: 1, servers: [{ serverKey: "KB120", state: "active" }] },
+        {
+          dmaUserId: "tr02",
+          emails: [],
+          priority: 2,
+          servers: [
+            { serverKey: "KB120", state: "active" },
+            { serverKey: "KB117", state: "active" },
+          ],
+        },
+        { dmaUserId: "tr03", emails: [], priority: 3, servers: [{ serverKey: "KB119", state: "removing" }] },
       ],
     },
     {
@@ -417,17 +441,11 @@ describe("DELETE /api/admin/accounts/:broker/:accountNo — 삭제 (D-08 · 연�
   });
 });
 
-/** quick 261106-ntl N-01 — 예수금(op 6) · 수수료(op 7) 계좌 단위 팬아웃. 대상 = admin_accounts_raw 의 active 링크 사용자. */
+/**
+ * quick 261106-ntl N-01 — 수수료(op 7) 계좌 단위 팬아웃. 대상 = admin_accounts_raw 의 active 링크 사용자.
+ * 예수금(op 6)은 Phase 45(45-08)부터 relay 계좌 단위 경로 1회 — 아래 「PUT …/budget — 계좌 단위 1회」 묶음.
+ */
 describe.each([
-  {
-    op: "budget",
-    good: { budgetKrw: 15000000 },
-    bad: [
-      ["음수", { budgetKrw: -1 }],
-      ["소수", { budgetKrw: 1.5 }],
-      ["추가 키", { budgetKrw: 1, x: 1 }],
-    ],
-  },
   {
     op: "fee",
     good: { feePpm: 500, sellTaxPpm: 2000 },
@@ -540,6 +558,371 @@ describe("PUT …/fee 범위 (N-01)", () => {
     expect(relay.calls.map((c) => c.body)).toEqual([
       { feePpm: 20000, sellTaxPpm: 0 },
       { feePpm: 20000, sellTaxPpm: 0 },
+    ]);
+  });
+});
+
+// ============================================================
+// Phase 45 (45-08) — 계좌 메뉴 예수금 저장 계좌 단위 1회 · 게이트 409 통과 · 기준점 맞추기 · 멈춤
+//   relay 계좌 단위 경로(45-17 계약)는 가짜 relay 로 시험한다 — 경로 · 바디는 운영 클라이언트가 보낼 문자열 그대로.
+// ============================================================
+
+const SYNC_ACCOUNT = "/api/admin/accounts/KB/008800000003";
+const RELAY_ACCOUNT = "/internal/admin/accounts/KB/8800000003";
+const SYNC_RESULTS = [
+  { server: "KB120", outcome: "ok" },
+  { server: "KB117", outcome: "timeout" },
+];
+
+type AuditLine = { audit?: string; op?: string; target?: string } & Record<string, unknown>;
+
+/** 감사 1줄(`audit: "admin"`) 중 그 op 만. */
+const auditLines = (info: { mock: { calls: unknown[][] } }, op: string): AuditLine[] =>
+  info.mock.calls.map((args) => args[0] as AuditLine).filter((o) => o?.audit === "admin" && o.op === op);
+
+describe("PUT /api/admin/accounts/:broker/:accountNo/budget — 계좌 단위 1회 (Phase 45 · D-04 · D-05)", () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  it("사용자 2명(tr01 KB120 · tr02 KB120 · KB117) → relay 계좌 경로 정확히 1회 · registered 합집합(중복 없음 · RPC 순 · removing 제외) · 사용자 경로 0회", async () => {
+    const relay = makeFakeRelay((c) =>
+      c.path === `${RELAY_ACCOUNT}/budget` ? { status: 200, data: { results: SYNC_RESULTS } } : undefined,
+    );
+    const { app, rec } = makeApp({}, relay.client);
+    const res = await auth(request(app).put(`${SYNC_ACCOUNT}/budget`)).send({ budgetKrw: 15000000 });
+    expect(res.status).toBe(200);
+    expect(rec.rpcCalls.map((c) => c.fn)).toEqual(["admin_accounts_raw"]);
+    expect(relay.calls).toEqual([
+      {
+        method: "PUT",
+        path: `${RELAY_ACCOUNT}/budget`,
+        adminEmail: ADMIN_EMAIL,
+        body: { budgetKrw: 15000000, registered: ["KB120", "KB117"] },
+      },
+    ]);
+    expect(relay.calls.some((c) => c.path.includes("/dma-users/"))).toBe(false);
+    // 서버 결과 → 그 서버가 active 인 사용자마다 되접는다(응답 모양은 지금 그대로 · 칩 「<DMA id> · <서버>」).
+    expect(res.body).toEqual({
+      ok: true,
+      fanout: [
+        { dmaUserId: "tr01", results: [{ server: "KB120", outcome: "ok" }], error: null },
+        {
+          dmaUserId: "tr02",
+          results: [
+            { server: "KB120", outcome: "ok" },
+            { server: "KB117", outcome: "timeout" },
+          ],
+          error: null,
+        },
+      ],
+    });
+  });
+
+  it("공유 계좌 8800000002(kim01 KB120 · KB121 · lee01 KB120 · park01 removing) → 1회 · registered [KB120, KB121]", async () => {
+    const relay = makeFakeRelay();
+    const { app } = makeApp({}, relay.client);
+    const res = await auth(request(app).put("/api/admin/accounts/KB/008800000002/budget")).send({ budgetKrw: 1 });
+    expect(res.status).toBe(200);
+    expect(relay.calls.map((c) => [c.path, c.body])).toEqual([
+      ["/internal/admin/accounts/KB/8800000002/budget", { budgetKrw: 1, registered: ["KB120", "KB121"] }],
+    ]);
+    // 기본 relay 결과(KB120 ok) → 두 사용자 모두 KB120 만.
+    expect(res.body.fanout).toEqual([
+      { dmaUserId: "kim01", results: OK_RESULTS, error: null },
+      { dmaUserId: "lee01", results: OK_RESULTS, error: null },
+    ]);
+  });
+
+  it("relay 409 BUDGET_SYNC_BUSY → 409 { error: { code: BUDGET_SYNC_BUSY } } · fanout 없음 · 감사 rejected", async () => {
+    const info = vi.spyOn(logger, "info");
+    const relay = makeFakeRelay(() => relayReject(409, "BUDGET_SYNC_BUSY", "방금 체결이 있어요"));
+    const { app } = makeApp({}, relay.client);
+    const res = await auth(request(app).put(`${SYNC_ACCOUNT}/budget`)).send({ budgetKrw: 15000000 });
+    expect(res.status).toBe(409);
+    expect(res.body.error.code).toBe("BUDGET_SYNC_BUSY");
+    expect(typeof res.body.error.message).toBe("string");
+    expect(res.body.fanout).toBeUndefined();
+    expect(relay.calls).toHaveLength(1);
+    const lines = auditLines(info, "account-budget");
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toMatchObject({ target: "KB", rejected: "BUDGET_SYNC_BUSY" });
+    expect(JSON.stringify(lines)).not.toContain("8800000003");
+  });
+
+  it("relay 409 BUDGET_SYNC_NOT_READY → 409 그대로(200 fanout 으로 접지 않음 · 검토 Warning 3)", async () => {
+    const relay = makeFakeRelay(() => relayReject(409, "BUDGET_SYNC_NOT_READY", "체결 기록을 아직 확인 못 했어요"));
+    const { app } = makeApp({}, relay.client);
+    const res = await auth(request(app).put(`${SYNC_ACCOUNT}/budget`)).send({ budgetKrw: 15000000 });
+    expect(res.status).toBe(409);
+    expect(res.body.error.code).toBe("BUDGET_SYNC_NOT_READY");
+    expect(res.body.fanout).toBeUndefined();
+  });
+
+  it("relay 409 다른 code(CONFLICT) → 200 · 사용자 항목마다 그 error 로 접음", async () => {
+    const relay = makeFakeRelay(() => relayReject(409, "CONFLICT", "충돌"));
+    const { app } = makeApp({}, relay.client);
+    const res = await auth(request(app).put(`${SYNC_ACCOUNT}/budget`)).send({ budgetKrw: 15000000 });
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({
+      ok: true,
+      fanout: [
+        { dmaUserId: "tr01", results: [], error: { code: "CONFLICT", message: "충돌" } },
+        { dmaUserId: "tr02", results: [], error: { code: "CONFLICT", message: "충돌" } },
+      ],
+    });
+  });
+
+  it.each([
+    ["relay 500", { status: 500, data: null }],
+    ["relay 못 닿음(0)", { status: 0, data: null }],
+    ["200 인데 results 배열 아님", { status: 200, data: { ok: true } }],
+  ])("%s → 200 · 사용자 항목 error RELAY_FAILED", async (_l, r) => {
+    const relay = makeFakeRelay(() => r);
+    const { app } = makeApp({}, relay.client);
+    const res = await auth(request(app).put(`${SYNC_ACCOUNT}/budget`)).send({ budgetKrw: 15000000 });
+    expect(res.status).toBe(200);
+    expect(res.body.fanout).toEqual([
+      { dmaUserId: "tr01", results: [], error: { code: "RELAY_FAILED", message: expect.any(String) } },
+      { dmaUserId: "tr02", results: [], error: { code: "RELAY_FAILED", message: expect.any(String) } },
+    ]);
+  });
+
+  it("relay 클라이언트 없음 + active 링크 → 200 · 각 항목 error RELAY_UNAVAILABLE", async () => {
+    const { app } = makeApp();
+    const res = await auth(request(app).put(`${SYNC_ACCOUNT}/budget`)).send({ budgetKrw: 15000000 });
+    expect(res.status).toBe(200);
+    expect(res.body.fanout.map((f: { dmaUserId: string; error: { code: string } }) => `${f.dmaUserId}:${f.error.code}`)).toEqual([
+      "tr01:RELAY_UNAVAILABLE",
+      "tr02:RELAY_UNAVAILABLE",
+    ]);
+  });
+
+  it("active 사용자 0 → relay 0 · fanout []", async () => {
+    const relay = makeFakeRelay();
+    const { app } = makeApp({}, relay.client);
+    const res = await auth(request(app).put("/api/admin/accounts/KYOBO/777/budget")).send({ budgetKrw: 1 });
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ ok: true, fanout: [] });
+    expect(relay.calls).toHaveLength(0);
+  });
+
+  it("목록에 없는 계좌 → 404 NOT_FOUND · relay 0", async () => {
+    const relay = makeFakeRelay();
+    const { app } = makeApp({}, relay.client);
+    const res = await auth(request(app).put("/api/admin/accounts/KB/999/budget")).send({ budgetKrw: 1 });
+    expect(res.status).toBe(404);
+    expect(relay.calls).toHaveLength(0);
+  });
+
+  it.each([
+    ["음수", { budgetKrw: -1 }],
+    ["소수", { budgetKrw: 1.5 }],
+    ["추가 키", { budgetKrw: 1, x: 1 }],
+  ])("바디 %s → 400 · RPC 0 · relay 0", async (_l, b) => {
+    const relay = makeFakeRelay();
+    const { app, rec } = makeApp({}, relay.client);
+    const res = await auth(request(app).put(`${SYNC_ACCOUNT}/budget`)).send(b);
+    expect(res.status).toBe(400);
+    expect(rec.rpcCalls).toHaveLength(0);
+    expect(relay.calls).toHaveLength(0);
+  });
+});
+
+describe("POST /api/admin/accounts/:broker/:accountNo/budget-sync/baseline — 기준점 맞추기 (D-10 · D-11 · D-21)", () => {
+  const url = `${SYNC_ACCOUNT}/budget-sync/baseline`;
+  afterEach(() => vi.restoreAllMocks());
+
+  it("{ budgetKrw } → relay baseline 1회 · 바디 { budgetKrw, registered } → 200 { ok, results }(서버 키 라벨 그대로) · 감사 1줄", async () => {
+    const info = vi.spyOn(logger, "info");
+    const relay = makeFakeRelay((c) =>
+      c.path === `${RELAY_ACCOUNT}/budget-sync/baseline` ? { status: 200, data: { ok: true, results: SYNC_RESULTS } } : undefined,
+    );
+    const { app, rec } = makeApp({}, relay.client);
+    const res = await auth(request(app).post(url)).send({ budgetKrw: 387401657 });
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ ok: true, results: SYNC_RESULTS });
+    expect(rec.rpcCalls.map((c) => c.fn)).toEqual(["admin_accounts_raw"]);
+    expect(relay.calls).toEqual([
+      {
+        method: "POST",
+        path: `${RELAY_ACCOUNT}/budget-sync/baseline`,
+        adminEmail: ADMIN_EMAIL,
+        body: { budgetKrw: 387401657, registered: ["KB120", "KB117"] },
+      },
+    ]);
+    const lines = auditLines(info, "account-budget-sync-baseline");
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toMatchObject({ target: "KB" });
+    expect(JSON.stringify(lines)).not.toContain("8800000003");
+  });
+
+  it("relay 200 { ok, results: [] }(옛 빌드 서버로 켜지지 않음) → 200 { ok, results: [] } 그대로", async () => {
+    const relay = makeFakeRelay(() => ({ status: 200, data: { ok: true, results: [] } }));
+    const { app } = makeApp({}, relay.client);
+    const res = await auth(request(app).post(url)).send({ budgetKrw: 1 });
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ ok: true, results: [] });
+  });
+
+  it("relay 409 BUDGET_SYNC_BUSY → 409 BUDGET_SYNC_BUSY", async () => {
+    const relay = makeFakeRelay(() => relayReject(409, "BUDGET_SYNC_BUSY"));
+    const { app } = makeApp({}, relay.client);
+    const res = await auth(request(app).post(url)).send({ budgetKrw: 1 });
+    expect(res.status).toBe(409);
+    expect(res.body.error.code).toBe("BUDGET_SYNC_BUSY");
+  });
+
+  it("relay 409 BUDGET_SYNC_NOT_READY → 409 BUDGET_SYNC_NOT_READY", async () => {
+    const relay = makeFakeRelay(() => relayReject(409, "BUDGET_SYNC_NOT_READY"));
+    const { app } = makeApp({}, relay.client);
+    const res = await auth(request(app).post(url)).send({ budgetKrw: 1 });
+    expect(res.status).toBe(409);
+    expect(res.body.error.code).toBe("BUDGET_SYNC_NOT_READY");
+  });
+
+  it.each([
+    ["relay 500", { status: 500, data: null }],
+    ["relay 503 BUDGET_SYNC_STORE_FAILED", relayReject(503, "BUDGET_SYNC_STORE_FAILED")],
+    ["relay 못 닿음(0)", { status: 0, data: null }],
+    ["200 인데 results 배열 아님", { status: 200, data: { ok: true } }],
+  ])("%s → 502 RELAY_FAILED", async (_l, r) => {
+    const relay = makeFakeRelay(() => r);
+    const { app } = makeApp({}, relay.client);
+    const res = await auth(request(app).post(url)).send({ budgetKrw: 1 });
+    expect(res.status).toBe(502);
+    expect(res.body.error.code).toBe("RELAY_FAILED");
+  });
+
+  it.each([
+    ["0", { budgetKrw: 0 }],
+    ["빈 객체", {}],
+    ["문자열", { budgetKrw: "387401657" }],
+    ["추가 키", { budgetKrw: 1, x: 1 }],
+    ["14자리", { budgetKrw: 10_000_000_000_000 }],
+    ["소수", { budgetKrw: 1.5 }],
+  ])("바디 %s → 400 · RPC 0 · relay 0", async (_l, b) => {
+    const relay = makeFakeRelay();
+    const { app, rec } = makeApp({}, relay.client);
+    const res = await auth(request(app).post(url)).send(b);
+    expect(res.status).toBe(400);
+    expect(rec.rpcCalls).toHaveLength(0);
+    expect(relay.calls).toHaveLength(0);
+  });
+
+  it("13자리 상한(9,999,999,999,999) 은 통과", async () => {
+    const relay = makeFakeRelay();
+    const { app } = makeApp({}, relay.client);
+    const res = await auth(request(app).post(url)).send({ budgetKrw: 9_999_999_999_999 });
+    expect(res.status).toBe(200);
+  });
+
+  it("목록에 없는 계좌 → 404 · relay 0", async () => {
+    const relay = makeFakeRelay();
+    const { app } = makeApp({}, relay.client);
+    const res = await auth(request(app).post("/api/admin/accounts/KB/999/budget-sync/baseline")).send({ budgetKrw: 1 });
+    expect(res.status).toBe(404);
+    expect(relay.calls).toHaveLength(0);
+  });
+
+  it("active 사용자 0 → relay 에 registered [] 로 넘긴다(relay 가 87 기준을 더한다)", async () => {
+    const relay = makeFakeRelay();
+    const { app } = makeApp({}, relay.client);
+    const res = await auth(request(app).post("/api/admin/accounts/KYOBO/777/budget-sync/baseline")).send({ budgetKrw: 1 });
+    expect(res.status).toBe(200);
+    expect(relay.calls.map((c) => c.body)).toEqual([{ budgetKrw: 1, registered: [] }]);
+  });
+
+  it("relay 클라이언트 없음 → 503 RELAY_UNAVAILABLE", async () => {
+    const { app } = makeApp();
+    const res = await auth(request(app).post(url)).send({ budgetKrw: 1 });
+    expect(res.status).toBe(503);
+    expect(res.body.error.code).toBe("RELAY_UNAVAILABLE");
+  });
+});
+
+describe("POST /api/admin/accounts/:broker/:accountNo/budget-sync/pause — 멈춤", () => {
+  const url = `${SYNC_ACCOUNT}/budget-sync/pause`;
+  afterEach(() => vi.restoreAllMocks());
+
+  it("relay pause 1회(바디 {}) → 200 { ok: true } · RPC 0 · 감사 1줄", async () => {
+    const info = vi.spyOn(logger, "info");
+    const relay = makeFakeRelay();
+    const { app, rec } = makeApp({}, relay.client);
+    const res = await auth(request(app).post(url)).send({});
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ ok: true });
+    expect(rec.rpcCalls).toHaveLength(0);
+    expect(relay.calls).toEqual([
+      { method: "POST", path: `${RELAY_ACCOUNT}/budget-sync/pause`, adminEmail: ADMIN_EMAIL, body: {} },
+    ]);
+    const lines = auditLines(info, "account-budget-sync-pause");
+    expect(lines).toHaveLength(1);
+    expect(JSON.stringify(lines)).not.toContain("8800000003");
+  });
+
+  it("relay 409 BUDGET_SYNC_NOT_ON → 409 그대로", async () => {
+    const relay = makeFakeRelay(() => relayReject(409, "BUDGET_SYNC_NOT_ON"));
+    const { app } = makeApp({}, relay.client);
+    const res = await auth(request(app).post(url)).send({});
+    expect(res.status).toBe(409);
+    expect(res.body.error.code).toBe("BUDGET_SYNC_NOT_ON");
+  });
+
+  it("relay 500 → 502 RELAY_FAILED", async () => {
+    const relay = makeFakeRelay(() => ({ status: 500, data: null }));
+    const { app } = makeApp({}, relay.client);
+    const res = await auth(request(app).post(url)).send({});
+    expect(res.status).toBe(502);
+    expect(res.body.error.code).toBe("RELAY_FAILED");
+  });
+
+  it("바디 추가 키 → 400 · relay 0", async () => {
+    const relay = makeFakeRelay();
+    const { app } = makeApp({}, relay.client);
+    const res = await auth(request(app).post(url)).send({ x: 1 });
+    expect(res.status).toBe(400);
+    expect(relay.calls).toHaveLength(0);
+  });
+});
+
+describe("계좌 예수금 · 동기화 경로 — 비관리자 403 · relay 0 (Phase 45)", () => {
+  it.each([
+    ["PUT", "budget", { budgetKrw: 1 }],
+    ["POST", "budget-sync/baseline", { budgetKrw: 1 }],
+    ["POST", "budget-sync/pause", {}],
+  ] as const)("%s …/%s → 403 · RPC 0 · relay 0", async (method, path, body) => {
+    const relay = makeFakeRelay();
+    const { app, rec } = makeApp({}, relay.client);
+    const url = `${SYNC_ACCOUNT}/${path}`;
+    const r = method === "PUT" ? request(app).put(url) : request(app).post(url);
+    const res = await r.set("Authorization", `Bearer ${TRADER_TOKEN}`).send(body);
+    expect(res.status).toBe(403);
+    expect(rec.rpcCalls).toHaveLength(0);
+    expect(relay.calls).toHaveLength(0);
+  });
+});
+
+describe("RelayAdminClient 계좌 단위 메서드 (45-08 · relay 45-17 경로 이름)", () => {
+  it("checkAccountBudgetGate → POST …/budget-gate 바디 { registered } · relay 응답 그대로", async () => {
+    const relay = makeFakeRelay();
+    const r = await relay.client.checkAccountBudgetGate("KB", "8800000003", { registered: ["KB120"] }, ADMIN_EMAIL);
+    expect(r).toEqual({ status: 200, data: { ok: true } });
+    expect(relay.calls).toEqual([
+      { method: "POST", path: `${RELAY_ACCOUNT}/budget-gate`, adminEmail: ADMIN_EMAIL, body: { registered: ["KB120"] } },
+    ]);
+    const rejected = makeFakeRelay(() => relayReject(409, "BUDGET_SYNC_NOT_READY"));
+    const r2 = await rejected.client.checkAccountBudgetGate("KB", "8800000003", { registered: [] }, ADMIN_EMAIL);
+    expect(r2).toEqual(relayReject(409, "BUDGET_SYNC_NOT_READY"));
+  });
+
+  it("경로 값은 한 세그먼트로 인코딩 · setAccountBudgetByAccount PUT · budgetSyncPause 바디 {}", async () => {
+    const relay = makeFakeRelay();
+    await relay.client.setAccountBudgetByAccount("KB", "88/1", { budgetKrw: 1, registered: ["KB120"] }, ADMIN_EMAIL);
+    await relay.client.budgetSyncBaseline("KB", "88/1", { budgetKrw: 1, registered: ["KB120"] }, ADMIN_EMAIL);
+    await relay.client.budgetSyncPause("KB", "88/1", ADMIN_EMAIL);
+    expect(relay.calls.map((c) => [c.method, c.path, c.body])).toEqual([
+      ["PUT", "/internal/admin/accounts/KB/88%2F1/budget", { budgetKrw: 1, registered: ["KB120"] }],
+      ["POST", "/internal/admin/accounts/KB/88%2F1/budget-sync/baseline", { budgetKrw: 1, registered: ["KB120"] }],
+      ["POST", "/internal/admin/accounts/KB/88%2F1/budget-sync/pause", {}],
     ]);
   });
 });

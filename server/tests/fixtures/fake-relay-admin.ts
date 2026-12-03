@@ -22,6 +22,8 @@ import {
  *                    tail_probes(보낸 profile · market 행만 바디 목록) }`(quick-261125-lju — relay 가 목록 모드 와이어를 붙인 뒤의 모양 ·
  *                    대기 503 은 handler 로 주입)
  *   PUT launch-plan/:server → 200 `{ result: { server, outcome: "ok" }, before_us: [-350,-345,-325], plan: 그 서버 기본 계획 }`
+ *   (45-08) PUT accounts/:broker/:accountNo/budget → 200 `{ results: [KB120 ok] }` · POST …/budget-gate → 200 `{ ok: true }` ·
+ *           POST …/budget-sync/baseline → 200 `{ ok: true, results: [KB120 ok] }` · POST …/budget-sync/pause → 200 `{ ok: true }`
  */
 
 export type FakeRelayCall = {
@@ -117,6 +119,17 @@ function defaultResponse(call: FakeRelayCall, opts: FakeRelayOpts = {}): RelayAd
               },
       },
     };
+  }
+  // Phase 45 (45-08) — 계좌 단위 경로 넷(relay 45-17 계약 · 이름 그대로). budget-gate · pause 는 `{ results }` 가 아니다.
+  if (/^\/internal\/admin\/accounts\/[^/]+\/[^/]+\/budget-gate$/.test(call.path)) return { status: 200, data: { ok: true } };
+  if (/^\/internal\/admin\/accounts\/[^/]+\/[^/]+\/budget-sync\/pause$/.test(call.path)) {
+    return { status: 200, data: { ok: true } };
+  }
+  if (/^\/internal\/admin\/accounts\/[^/]+\/[^/]+\/budget-sync\/baseline$/.test(call.path)) {
+    return { status: 200, data: { ok: true, results: OK_RESULTS } };
+  }
+  if (call.method === "PUT" && /^\/internal\/admin\/accounts\/[^/]+\/[^/]+\/budget$/.test(call.path)) {
+    return { status: 200, data: { results: OK_RESULTS } };
   }
   if (call.method === "DELETE" && /^\/internal\/admin\/dma-users\/[^/]+$/.test(call.path)) {
     return { status: 200, data: { results: OK_RESULTS, deleted: true } };
