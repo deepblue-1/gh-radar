@@ -1,7 +1,13 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { AdminAccountMaster, AdminAccountsOverview, AdminUsersOverview, DmaBroker } from "@gh-radar/shared";
+import {
+  budgetSyncRowChipOf,
+  type AdminAccountMaster,
+  type AdminAccountsOverview,
+  type AdminUsersOverview,
+  type DmaBroker,
+} from "@gh-radar/shared";
 import { ChevronRight } from "lucide-react";
 
 import { CARD, ROW_DIVIDER, SECTION_COUNT, SECTION_TITLE } from "@/components/layout/page-layout";
@@ -13,6 +19,7 @@ import { fetchAdminAccounts, fetchAdminUsers } from "@/lib/admin-api";
 import { ApiClientError } from "@/lib/api";
 import { cn } from "@/lib/utils";
 
+import { accountBudgetSyncView } from "./account-budget-sync";
 import { AccountMasterSheet, AccountMasterTitle } from "./account-master-sheet";
 import { AdminPanelPage } from "./admin-sheet";
 import { ADMIN_BUTTON_SECONDARY, ADMIN_CHIP_BASE, ADMIN_TONE_CLASS } from "./reflect-chip";
@@ -31,6 +38,9 @@ import { ROLE_CHIP_CLASS } from "./user-row";
  *   (`${broker}|${accountNo}`)의 최신 행을 받는다(삭제로 사라졌으면 닫힌다). 시트는 그 키를 React key 로 둔다.
  * - quick 261106-ntl — 사용자 개요(`GET /api/admin/users`)를 계좌 목록과 **병렬로** 읽어 수정 시트에 내려 보낸다(쓰는 사용자 · 서버별
  *   예수금 · 수수료 · 매도세 · IP/MAC 표시). 개요 실패는 null 로 접는다 — 목록은 그대로 뜨고 시트의 그 값들만 「확인 전」. 재조회도 둘 다.
+ * - Phase 45 ④ — 개요의 동기화 상태로 행마다 문제가 있을 때만 칩 하나(「예수금이 달라요」 warn · 「동기화 멈춤」 dim/err · 판정은
+ *   계좌 시트 블록과 같은 `accountBudgetSyncView` + shared `budgetSyncRowChipOf`). 칩 값은 목록 응답과 함께 와 따로 불러오지 않는다.
+ *   행을 눌러 시트를 열 때 목록 · 개요를 한 번 다시 읽는다(상시 폴링 없음 · 재량 19).
  */
 
 type LoadState =
@@ -57,6 +67,9 @@ export const ADMIN_ACCOUNTS_TEXT = {
   forbidden: "관리자만 사용할 수 있어요.",
   loadFailed: "불러오지 못했어요",
   retry: "다시 시도",
+  // ── Phase 45 ④ 목록 행 칩(UI-SPEC 문구 정본 ④) — 문제가 있을 때만 ──
+  syncDiverged: "예수금이 달라요",
+  syncPaused: "동기화 멈춤",
 } as const;
 
 export const accountMasterKey = (a: Pick<AdminAccountMaster, "broker" | "accountNo">) => `${a.broker}|${a.accountNo}`;
@@ -66,17 +79,32 @@ const ROW_BOX = "flex w-full items-center gap-2.5 px-4 py-3 text-left sm:px-5";
 const ROW_HOVER = "transition-colors hover:bg-[color-mix(in_oklab,var(--muted)_55%,transparent)]";
 const META = "mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-1 text-[12.5px] text-[var(--muted-fg)]";
 
+/**
+ * ④ 행 칩 톤 — 값이 다름 warn · 사람이 멈춤 dim(점선 칩 + `--muted-fg` 글자 · UI-SPEC 재량 23) · 저절로 멈춤 err.
+ * 자리는 글자 묶음과 셰브론 사이 `flex-none` — 글자 묶음(`min-w-0 flex-1`)이 줄바꿈해 칩과 겹치지 않는다.
+ */
+const SYNC_CHIP: Readonly<Record<"diverged" | "paused" | "stopped", string>> = {
+  diverged: cn(ADMIN_CHIP_BASE, ADMIN_TONE_CLASS.warn, "flex-none"),
+  paused: cn(ADMIN_CHIP_BASE, ADMIN_TONE_CLASS.only, "text-[var(--muted-fg)]", "flex-none"),
+  stopped: cn(ADMIN_CHIP_BASE, ADMIN_TONE_CLASS.err, "flex-none"),
+};
+
 function AccountRow({
   account,
+  overview,
   selected,
   onOpen,
 }: {
   account: AdminAccountMaster;
+  /** 사용자 개요 — ④ 동기화 칩 판정(계좌 시트 블록과 같은 `accountBudgetSyncView` 한 벌). null = 못 읽음 → 칩 없음. */
+  overview: AdminUsersOverview | null;
   selected: boolean;
   onOpen: (key: string) => void;
 }) {
   const T = ADMIN_ACCOUNTS_TEXT;
   const key = accountMasterKey(account);
+  // 문제가 있을 때만 칩 하나(값이 다름 · 멈춤 두 가지) — 시작 전 · 켜짐 · 확인 전 · 대상 아님은 지금 목록과 같다.
+  const syncChip = budgetSyncRowChipOf(accountBudgetSyncView(account, overview));
   return (
     <button
       type="button"
@@ -127,6 +155,11 @@ function AccountRow({
           )}
         </span>
       </span>
+      {syncChip !== null && (
+        <span data-slot="admin-account-sync-chip" data-kind={syncChip} className={SYNC_CHIP[syncChip]}>
+          {syncChip === "diverged" ? T.syncDiverged : T.syncPaused}
+        </span>
+      )}
       <ChevronRight aria-hidden="true" className="size-4 flex-none text-[var(--faint)]" />
     </button>
   );
@@ -176,6 +209,9 @@ export function AccountsClient() {
   const openAccount = (key: string) => {
     setCreating(false);
     setSelected(key);
+    // Phase 45 재량 19 — 시트를 열 때 목록 · 개요를 한 번 다시 읽는다(동기화 상태 · 서버 값 최신). 로딩으로 바꾸지 않아 목록 ·
+    // 시트는 이전 값을 유지하고, 늦은 응답은 seq 가드가 버린다.
+    void load();
   };
 
   const retry = () => {
@@ -291,7 +327,12 @@ export function AccountsClient() {
               <ul className={cn(CARD, "m-0 list-none overflow-hidden p-0")}>
                 {shown.map((a) => (
                   <li key={accountMasterKey(a)} className={ROW_DIVIDER}>
-                    <AccountRow account={a} selected={selected === accountMasterKey(a)} onOpen={openAccount} />
+                    <AccountRow
+                      account={a}
+                      overview={state.overview}
+                      selected={selected === accountMasterKey(a)}
+                      onOpen={openAccount}
+                    />
                   </li>
                 ))}
               </ul>

@@ -2,6 +2,8 @@
 
 import { useId, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import {
+  ADMIN_BUDGET_SYNC_BUSY,
+  ADMIN_BUDGET_SYNC_NOT_READY,
   formatOrderIp,
   formatOrderMac,
   normalizeAccountNo,
@@ -201,6 +203,11 @@ export const ACCOUNT_EDITOR_TEXT = {
   costUnsupported: "서버 미지원",
   costUnsupportedLine: (serverKey: string, message: string) =>
     `${serverKey} 실패: 서버 미지원${message ? ` · ${message}` : ""} — 서버 업데이트 뒤 다시 저장`,
+  // ── Phase 45 (45-UI-SPEC 문구 정본 ③) — 동기화가 켜진 계좌의 예수금 저장이 게이트에 거절됨(code 로만 고른다 · 서버 원문 없음) ──
+  /** D-05 — 409 `BUDGET_SYNC_BUSY`. */
+  costSyncBusy: "방금 체결이 있어 지금은 고칠 수 없어요 — 체결이 멈춘 뒤 다시 저장해 주세요(장 마감 뒤 권장).",
+  /** UI-SPEC 보충 N1(45-12 objective 표) — 409 `BUDGET_SYNC_NOT_READY`(체결 기록 확인 전). */
+  costSyncNotReady: "체결 기록을 아직 확인하지 못해 지금은 고칠 수 없어요 — 잠시 뒤 다시 저장해 주세요.",
   // ── quick 261107-moq — 「서버에만 있음」 계좌 카드(목업 B 원문 · 굵은 조각은 JSX <b>) ──
   /** 설명 줄 꼬리 — 앞에 굵은 서버 문구(「KYOBO112」 · 여러 대면 「 · 」 로 이음). */
   serverOnlyWhy: " 서버 설정에만 있고 이 사용자에 연결돼 있지 않아요. 그래서 여기서 연결 해제해도 그 서버에는 닿지 않아요.",
@@ -702,9 +709,19 @@ export interface AccountCostFieldsProps {
   /** 값을 둘 서버가 없음(연결 0명) — 세 칸 disabled · 칩 · 캡션 · 줄 없음 · 저장 함수 미호출. */
   disabled: boolean;
   onChanged: () => void;
+  /**
+   * Phase 45 D-15(재량 35) — 예수금 불일치 줄만 그리지 않는다(수수료 · 매도세 줄 · 그 밖 줄 그대로). 계좌 시트가 동기화 상태를 읽은
+   * 대상 계좌일 때 켠다 — 「서버 간 동기화」 블록의 서버 값 줄 · 상태 줄이 같은 내용을 말한다. 기본 false = 지금 동작.
+   */
+  hideBudgetMismatch?: boolean;
 }
 
 type CostOp = "budget" | "fee";
+
+/** 예수금 저장의 동기화 게이트 거절(409) — code 로만 판정한다(문장 대조 금지 · UI-SPEC ③). */
+type BudgetGate = "busy" | "not_ready";
+const budgetGateOf = (code: string | null): BudgetGate | null =>
+  code === ADMIN_BUDGET_SYNC_BUSY ? "busy" : code === ADMIN_BUDGET_SYNC_NOT_READY ? "not_ready" : null;
 
 /**
  * 「예수금 · 수수료 · 매도세」 세 칸(36-UI-SPEC ①). **quick 261106-ntl — 계좌 수정 시트 전용 · 칩 라벨과 저장 함수는 호출자가 준다
@@ -719,6 +736,10 @@ type CostOp = "budget" | "fee";
  *   보내지 않고 `aria-invalid` + 범위 줄. 비행 중엔 그 op 칸만 readOnly · `disabled`(연결 0명)면 세 칸 disabled · 저장 없음.
  * - 결과는 응답 자리마다 칩 1개(D-06 · 칩 자리 1벌 = 가장 최근에 끝난 저장) · 실패/미반영 줄은 op 별 · 그 op 칸을 다시 고치면 지운다.
  *   users.toml 반영 칩(서버 알약)은 바꾸지 않는다(D-04). 토스트 · alert · 확인창 없음.
+ * - **Phase 45 ③ 게이트 거절** — 동기화가 켜진 계좌의 예수금 저장이 409 `BUDGET_SYNC_BUSY` · `BUDGET_SYNC_NOT_READY` 로 돌아오면
+ *   (`useFieldSave.errorCode` 로만 판정) 서버 원문 오류 줄 대신 고정 문구 한 줄 + 예수금 칸 `aria-invalid` · 입력값은 칸에 남고 안
+ *   고친 Enter 가 같은 값을 다시 보낸다(이탈은 보내지 않음 · 재량 33) · 칸 고침 · 다음 저장 시작 · 시트 닫기에서 사라진다. 칸을 미리
+ *   잠그거나 기다렸다 보내지 않는다(D-05 기각). 수수료 · 매도세(op 7)는 해당 없음.
  */
 export function AccountCostFields({
   broker,
@@ -730,6 +751,7 @@ export function AccountCostFields({
   releaseOn,
   disabled,
   onChanged,
+  hideBudgetMismatch = false,
 }: AccountCostFieldsProps) {
   const T = ACCOUNT_EDITOR_TEXT;
   const budgetId = useId();
@@ -761,6 +783,13 @@ export function AccountCostFields({
       onChanged();
     },
   });
+  // ③ 게이트 거절(Phase 45 D-04 · D-05) — 예수금 저장 실패의 `errorCode` 로만 판정한다. 칸을 고치면 지우고(`gateCleared`), 다음
+  // 저장이 시작되면 state 가 saving 이라 저절로 사라진다 · 시트를 닫으면 컴포넌트와 함께 사라진다.
+  // `gateKind` = 마지막 실패가 게이트 거절인가(서버 원문 오류 줄을 끝까지 누른다 — 칸을 고친 뒤에도 원문이 다시 나오지 않게) ·
+  // `budgetGate` = 거절 줄이 보이는가(줄 · aria-invalid · 안 고친 Enter 재전송 · 이탈 때 값 유지).
+  const [gateCleared, setGateCleared] = useState(false);
+  const gateKind = budget.state === "error" ? budgetGateOf(budget.errorCode) : null;
+  const budgetGate = gateCleared ? null : gateKind;
   const cost = useFieldSave<{ feePpm: number; sellTaxPpm: number }>(sendFee, {
     releaseOn,
     onSuccess: (_v, res) => {
@@ -793,7 +822,8 @@ export function AccountCostFields({
     if (budgetLocked) return;
     // 안 고친 칸 Enter = 요청 없음(WR-01 R2). 불일치여도 보내지 않는다 — 칸 값은 시트를 연 시점의 값이라, 보내면 그 뒤 체결로 주문
     // 서버가 조정한 현재 예수금을 옛 값으로 되감는다. 맞추기는 값을 직접 쳐서 한다(같은 숫자를 다시 쳐도 된다).
-    if (!budgetField.dirty) {
+    // 예외 — 게이트 거절(③) 뒤에는 칸이 거절된 값을 쥐고 있어 고치지 않고 Enter 만 쳐도 같은 값을 다시 보낸다(D-05).
+    if (!budgetField.dirty && budgetGate === null) {
       if (budgetKnown) markUnchanged("budget");
       budgetField.settle(false);
       return;
@@ -813,11 +843,15 @@ export function AccountCostFields({
     setUnchanged((u) => (u === "budget" ? null : u));
     // 서버 값과 같고 등록 서버 간 불일치가 없으면 요청 없이 「변경 없음」(불일치면 직접 친 같은 값도 보낸다 — 맞추기 · 원 값 그대로).
     if (known && parsed.krw === summary.budgetKrw && !budgetMismatched) {
+      setGateCleared(true);
       markUnchanged("budget");
       budgetField.settle(false);
       return;
     }
     setLines((prev) => ({ ...prev, budget: [] }));
+    // 칩 자리는 이번 저장의 결과만 — 요청 자체가 실패하면(게이트 거절 · HTTP 오류) 서버별 결과가 없으니 쉬는 칩으로 돌아간다(UI-SPEC ③).
+    setLastChips(null);
+    setGateCleared(false);
     budgetField.markSent();
     budget.run(parsed.krw);
   };
@@ -925,6 +959,7 @@ export function AccountCostFields({
             inputMode="numeric"
             autoComplete="off"
             aria-label={label(T.budgetLabel, T.budgetUnit)}
+            aria-invalid={budgetGate !== null || undefined}
             placeholder="—"
             disabled={disabled}
             readOnly={budgetLocked}
@@ -934,11 +969,13 @@ export function AccountCostFields({
             onChange={(e) => {
               budgetField.onChange(formatBudgetInput(e.target.value));
               touched("budget");
+              setGateCleared(true);
             }}
             onKeyDown={onEnter(saveBudget)}
             onBlur={() => {
               const willSave = budgetField.edited && !budgetLocked;
-              budgetField.onBlur(willSave);
+              // 게이트 거절(③) 뒤 이탈은 다시 보내지 않고(재량 33 — Enter 만) 거절된 값을 칸에 남긴다.
+              budgetField.onBlur(willSave || budgetGate !== null);
               if (willSave) saveBudget();
             }}
           />
@@ -1031,14 +1068,20 @@ export function AccountCostFields({
           unchanged={unchanged !== null}
           invalid={invalid.fee || invalid.tax}
           errorLines={errorLines}
-          errors={[budget.error, cost.error]}
+          // 게이트 거절이면 서버 원문 오류 줄 대신 고정 문구 한 줄(③) — 그 밖의 실패는 기존 오류 줄 그대로.
+          errors={[gateKind !== null ? null : budget.error, cost.error]}
+          gate={budgetGate}
+          hideBudgetMismatch={hideBudgetMismatch}
         />
       )}
     </div>
   );
 }
 
-/** 세 칸 아래 줄들 — 캡션 · 불일치(시트 꼬리) · 변경 없음 · 범위 · 결과 줄 · HTTP 오류. 잠김이면 그리지 않는다. */
+/**
+ * 세 칸 아래 줄들 — (게이트 거절) · 캡션 · 불일치(시트 꼬리) · 변경 없음 · 범위 · 결과 줄 · HTTP 오류. 잠김이면 그리지 않는다.
+ * 게이트 거절 줄(Phase 45 ③)은 세 칸 줄 바로 아래 · 캡션 위(재량 20 · 목업 순서). `hideBudgetMismatch` 면 예수금 불일치 줄만 뺀다(D-15).
+ */
 function AccountCostFieldsLines({
   summary,
   unset,
@@ -1046,6 +1089,8 @@ function AccountCostFieldsLines({
   invalid,
   errorLines,
   errors,
+  gate,
+  hideBudgetMismatch,
 }: {
   summary: AccountCostSummary;
   unset: boolean;
@@ -1053,15 +1098,22 @@ function AccountCostFieldsLines({
   invalid: boolean;
   errorLines: readonly CostLine[];
   errors: readonly (string | null)[];
+  gate: BudgetGate | null;
+  hideBudgetMismatch: boolean;
 }) {
   const T = ACCOUNT_EDITOR_TEXT;
   return (
     <>
+      {gate && (
+        <p role="alert" data-slot="admin-account-cost-sync-busy" data-kind={gate} className={EDIT_ERROR_LINE}>
+          {gate === "busy" ? T.costSyncBusy : T.costSyncNotReady}
+        </p>
+      )}
       <p data-slot="admin-account-cost-caption" className={NOTE}>
         {T.costCaption}
         {unset ? T.costCaptionUnsetSuffix : null}
       </p>
-      {summary.budgetMismatches.map((m) => (
+      {!hideBudgetMismatch && summary.budgetMismatches.map((m) => (
         <p key={`b-${m.serverKey}`} data-slot="admin-account-cost-mismatch" data-server={m.serverKey} className={WARN_LINE}>
           {T.costMismatchBudget(m.serverKey, budgetMismatchText(m.budgetKrw), T.mismatchTailSheet)}
         </p>

@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import type { AdminAccountMaster, AdminAccountView, AdminUsersOverview } from '@gh-radar/shared';
+import { budgetSyncKey, type AdminAccountMaster, type AdminAccountView, type AdminBudgetSyncAccount, type AdminUsersOverview } from '@gh-radar/shared';
 
 import { ApiClientError } from '@/lib/api';
 
@@ -22,7 +22,12 @@ const deleteAdminAccountMock = vi.fn();
 const putDmaAccountMock = vi.fn();
 const setAdminAccountBudgetMock = vi.fn();
 const setAdminAccountFeeMock = vi.fn();
+const baselineMock = vi.fn();
+const pauseMock = vi.fn();
 vi.mock('@/lib/admin-api', () => ({
+  // Phase 45 (45-11) — 시트 안 「서버 간 동기화」 블록이 부르는 두 메서드(없으면 undefined 로 깨진다).
+  baselineAdminAccountBudgetSync: (...args: unknown[]) => baselineMock(...args),
+  pauseAdminAccountBudgetSync: (...args: unknown[]) => pauseMock(...args),
   createAdminAccount: (body: unknown) => createAdminAccountMock(body),
   saveAdminAccount: (...args: unknown[]) => saveAdminAccountMock(...args),
   deleteAdminAccount: (...args: unknown[]) => deleteAdminAccountMock(...args),
@@ -60,6 +65,8 @@ beforeEach(() => {
   putDmaAccountMock.mockReset();
   setAdminAccountBudgetMock.mockReset();
   setAdminAccountFeeMock.mockReset();
+  baselineMock.mockReset();
+  pauseMock.mockReset();
 });
 
 describe('등록 시트 (D-07)', () => {
@@ -512,5 +519,90 @@ describe('수정 시트 KB 주문자 IP/MAC (quick 261106-ntl N-02)', () => {
     expect(screen.queryByRole('textbox', { name: '주문자 IP' })).toBeNull();
     expect(screen.queryByRole('textbox', { name: 'MAC 주소' })).toBeNull();
     expect(screen.getByText(T.fanoutNote)).toBeInTheDocument();
+  });
+});
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Phase 45 (45-11) — 「서버 간 동기화」 블록 배치(① · D-14) · 기존 예수금 불일치 줄 감춤(D-15 · 재량 35)
+// ─────────────────────────────────────────────────────────────────────────────
+
+describe('수정 시트 「서버 간 동기화」 블록 (Phase 45 D-14 · D-15)', () => {
+  const sync = (o: Partial<AdminBudgetSyncAccount> = {}): AdminBudgetSyncAccount => ({
+    mode: 'on',
+    pausedAt: null,
+    stopReasons: [],
+    caughtUp: false,
+    ...o,
+  });
+  /** kimtr KB120 1천만 · KB121 9백만(서버 간 다름) / leetr KB120 5백만 · 수수료 0.05%(사용자 간 예수금 · 수수료 다름). */
+  const BASE = usersOverview(
+    { costs: { KB120: cost(10_000_000), KB121: cost(9_000_000) } },
+    { costs: { KB120: cost(5_000_000, 500) } },
+  );
+  /** undefined = 상태 맵 없음(확인 전) · null = 맵은 있는데 그 계좌 행 없음(시작 전). */
+  const withSync = (s: AdminBudgetSyncAccount | null | undefined): AdminUsersOverview =>
+    s === undefined ? BASE : { ...BASE, budgetSync: s === null ? {} : { [budgetSyncKey('KB', NO)]: s } };
+  const block = () => costsSection().querySelector<HTMLElement>('[data-slot="account-budget-sync"]');
+  const mismatchTexts = () =>
+    Array.from(costsSection().querySelectorAll('[data-slot="admin-account-cost-mismatch"]')).map((m) => m.textContent ?? '');
+  const budgetMismatches = () => mismatchTexts().filter((t) => !t.includes('%'));
+  const feeMismatches = () => mismatchTexts().filter((t) => t.includes('%'));
+  const FEE_LINE = 'leetr · KB120 은 0.05% · 0.2% — 저장하면 모두 같아져요';
+
+  it('서버 2대 · 상태 켜짐 → 「예수금 · 수수료」 구역 안 · 세 칸 다음 · 「쓰는 사용자」 구역 앞에 블록', () => {
+    renderSheet(LINKED, withSync(sync({ mode: 'on' })));
+    const b = block();
+    expect(b).not.toBeNull();
+    expect(b).toHaveAttribute('data-status', 'on');
+    const fields = costsSection().querySelector<HTMLElement>('[data-slot="admin-account-cost"]')!;
+    expect(fields.compareDocumentPosition(b!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    const users = document.querySelector<HTMLElement>('[data-slot="account-sheet-users"]')!;
+    expect(b!.compareDocumentPosition(users) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it('연결 0명(FREE) → 블록 없음', () => {
+    renderSheet(FREE, withSync(sync({ mode: 'on' })));
+    expect(block()).toBeNull();
+  });
+
+  it.each([
+    ['시작 전(행 없음)', null, 'off'],
+    ['켜짐', sync({ mode: 'on' }), 'on'],
+    ['값이 달라요', sync({ mode: 'on', caughtUp: true }), 'diverged'],
+    ['사람이 멈춤', sync({ mode: 'paused', pausedAt: '2026-12-04T01:12:00Z' }), 'paused'],
+    ['저절로 멈춤', sync({ mode: 'stopped', stopReasons: [{ kind: 'no_position', servers: ['KB121'] }] }), 'stopped'],
+  ] as const)('(D-15) 상태를 읽은 대상 계좌 — %s → 예수금 불일치 줄 0개 · 수수료 불일치 줄은 그대로', (_name, s, status) => {
+    renderSheet(LINKED, withSync(s));
+    expect(block()).toHaveAttribute('data-status', status);
+    expect(budgetMismatches()).toEqual([]);
+    expect(feeMismatches()).toEqual([FEE_LINE]);
+  });
+
+  it('(D-15 · 재량 5) 상태 못 읽음(개요에 상태 맵 없음) → 「확인 전」 블록 · 기존 예수금 불일치 줄 그대로', () => {
+    renderSheet(LINKED, withSync(undefined));
+    expect(block()).toHaveAttribute('data-status', 'unknown');
+    expect(budgetMismatches()).toContain('leetr · KB120 은 5,000,000원 — 저장하면 모두 같아져요');
+    expect(feeMismatches()).toEqual([FEE_LINE]);
+  });
+
+  it('(D-15) 대상 아님(등록 서버 1대) → 블록 없음 · 기존 예수금 불일치 줄 그대로', () => {
+    const oneServer: AdminAccountMaster = {
+      ...LINKED,
+      users: [
+        { ...LINKED.users[0]!, servers: [{ serverKey: 'KB120', state: 'active' }] },
+        LINKED.users[1]!,
+      ],
+    };
+    renderSheet(oneServer, withSync(sync({ mode: 'on' })));
+    expect(block()).toBeNull();
+    expect(budgetMismatches()).toEqual(['leetr · KB120 은 5,000,000원 — 저장하면 모두 같아져요']);
+  });
+
+  it('블록 「멈춤」 성공 → 시트 onSaved 1회(개요 재조회 경로)', async () => {
+    pauseMock.mockResolvedValue({ ok: true });
+    const { onSaved } = renderSheet(LINKED, withSync(sync({ mode: 'on' })));
+    fireEvent.click(within(block()!).getByRole('button', { name: '멈춤' }));
+    await waitFor(() => expect(onSaved).toHaveBeenCalledTimes(1));
+    expect(pauseMock).toHaveBeenCalledWith('KB', NO);
   });
 });

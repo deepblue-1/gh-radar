@@ -1549,3 +1549,143 @@ describe('quick-261107-moq 서버에만 있음 계좌 — 서버에서 빼기', 
     expect(doneLine()).toBeNull();
   });
 });
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Phase 45 (45-11) — ③ 예수금 저장 거절 줄(D-04 · D-05 · UI-SPEC ③ · 보충 N1 · 재량 20 · 33)
+// ─────────────────────────────────────────────────────────────────────────────
+
+describe('P45 ③ 예수금 저장 거절 줄 (동기화 게이트 409)', () => {
+  const NO = '12345678901';
+  const SAME = { KB120: cost(100_000_000), KB121: cost(100_000_000) };
+  const BUSY_TEXT = '방금 체결이 있어 지금은 고칠 수 없어요 — 체결이 멈춘 뒤 다시 저장해 주세요(장 마감 뒤 권장).';
+  const NOT_READY_TEXT = '체결 기록을 아직 확인하지 못해 지금은 고칠 수 없어요 — 잠시 뒤 다시 저장해 주세요.';
+  const RAW = 'relay 원문 — epoch e1 seq 42';
+  const gate = (code: string) => new ApiClientError({ code, message: RAW, status: 409 });
+  const syncLine = () => costRow(NO)!.querySelector('[data-slot="admin-account-cost-sync-busy"]') as HTMLElement | null;
+  const errorLine = () => costRow(NO)!.querySelector('[data-slot="admin-account-cost-error"]');
+  const typeAndEnter = (v: string) => {
+    fireEvent.focus(budgetInput());
+    fireEvent.change(budgetInput(), { target: { value: v } });
+    enter(budgetInput());
+  };
+
+  it('BUDGET_SYNC_BUSY → D-05 고정 문구 한 줄(role=alert · data-kind busy) · 세 칸 줄 바로 아래 · 캡션 위 · 원문 · 기존 오류 줄 없음 · 칸 aria-invalid · 입력값 그대로', async () => {
+    setAccountBudgetMock.mockRejectedValueOnce(gate('BUDGET_SYNC_BUSY'));
+    const { onChanged } = mountCost([withCosts(KB_TWO, SAME)]);
+    typeAndEnter('20000000');
+    await waitFor(() => expect(syncLine()).not.toBeNull());
+    const line = syncLine()!;
+    expect(line).toHaveTextContent(BUSY_TEXT);
+    expect(line).toHaveAttribute('role', 'alert');
+    expect(line).toHaveAttribute('data-kind', 'busy');
+    const fields = costRow(NO)!.querySelector('[data-slot="admin-account-cost-budget"]')!.parentElement!;
+    expect(line.previousElementSibling).toBe(fields);
+    expect(line.compareDocumentPosition(caption(NO)) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(errorLine()).toBeNull();
+    expect(costRow(NO)).not.toHaveTextContent(RAW);
+    expect(budgetInput()).toHaveAttribute('aria-invalid', 'true');
+    expect(budgetInput()).toHaveValue('20,000,000');
+    expect(onChanged).not.toHaveBeenCalled();
+  });
+
+  it('거절 뒤 포커스만 빠지면 다시 보내지 않는다 · 칸을 고치지 않고 Enter 만 치면 같은 값을 1회 더 · 보내는 동안 거절 줄이 사라진다', async () => {
+    setAccountBudgetMock.mockRejectedValueOnce(gate('BUDGET_SYNC_BUSY'));
+    mountCost([withCosts(KB_TWO, SAME)]);
+    typeAndEnter('20000000');
+    await waitFor(() => expect(syncLine()).not.toBeNull());
+    fireEvent.blur(budgetInput());
+    expect(setAccountBudgetMock).toHaveBeenCalledTimes(1);
+    expect(budgetInput()).toHaveValue('20,000,000');
+    expect(syncLine()).not.toBeNull();
+
+    let resolve!: (v: unknown) => void;
+    setAccountBudgetMock.mockReturnValueOnce(new Promise((r) => (resolve = r)));
+    fireEvent.focus(budgetInput());
+    enter(budgetInput());
+    expect(setAccountBudgetMock).toHaveBeenCalledTimes(2);
+    expect(setAccountBudgetMock).toHaveBeenLastCalledWith('kimtr', 'KB', NO, 20_000_000);
+    expect(syncLine()).toBeNull();
+    expect(budgetInput()).not.toHaveAttribute('aria-invalid');
+    await act(async () => resolve({ results: [{ server: 'KB120', outcome: 'ok' }, { server: 'KB121', outcome: 'ok' }] }));
+    expect(syncLine()).toBeNull();
+  });
+
+  it('칸을 고치면 거절 줄 · aria-invalid 가 사라진다 · 대신 서버 원문 오류 줄이 나오지 않는다', async () => {
+    setAccountBudgetMock.mockRejectedValueOnce(gate('BUDGET_SYNC_BUSY'));
+    mountCost([withCosts(KB_TWO, SAME)]);
+    typeAndEnter('20000000');
+    await waitFor(() => expect(syncLine()).not.toBeNull());
+    fireEvent.change(budgetInput(), { target: { value: '2000000' } });
+    expect(syncLine()).toBeNull();
+    expect(budgetInput()).not.toHaveAttribute('aria-invalid');
+    expect(errorLine()).toBeNull();
+    expect(costRow(NO)).not.toHaveTextContent(RAW);
+  });
+
+  it('거절 뒤 서버 값과 같은 값으로 고쳐 Enter(「변경 없음」)해도 서버 원문 오류 줄이 나오지 않는다', async () => {
+    setAccountBudgetMock.mockRejectedValueOnce(gate('BUDGET_SYNC_NOT_READY'));
+    mountCost([withCosts(KB_TWO, SAME)]);
+    typeAndEnter('20000000');
+    await waitFor(() => expect(syncLine()).not.toBeNull());
+    fireEvent.change(budgetInput(), { target: { value: '100000000' } });
+    enter(budgetInput());
+    expect(setAccountBudgetMock).toHaveBeenCalledTimes(1);
+    expect(costRow(NO)!.querySelector('[data-slot="admin-account-cost-unchanged"]')).toHaveTextContent('변경 없음');
+    expect(syncLine()).toBeNull();
+    expect(errorLine()).toBeNull();
+    expect(costRow(NO)).not.toHaveTextContent(RAW);
+  });
+
+  it('거절이면 결과 칩은 쉬는 칩으로 돌아간다(서버별 결과가 없는 전체 거절)', async () => {
+    setAccountBudgetMock.mockResolvedValueOnce({ results: [{ server: 'KB120', outcome: 'ok' }, { server: 'KB121', outcome: 'offline' }] });
+    mountCost([withCosts(KB_TWO, SAME)]);
+    typeAndEnter('20000000');
+    await waitFor(() => expect(chipTexts()).toEqual(['KB120', 'KB121 · 서버 연결 안 됨']));
+    setAccountBudgetMock.mockRejectedValueOnce(gate('BUDGET_SYNC_BUSY'));
+    fireEvent.change(budgetInput(), { target: { value: '30000000' } });
+    enter(budgetInput());
+    await waitFor(() => expect(syncLine()).not.toBeNull());
+    expect(chipTexts()).toEqual(['KB120', 'KB121']);
+    expect(costChips().map((c) => c.getAttribute('data-tone'))).toEqual(['ok', 'ok']);
+  });
+
+  it('(검토 Warning 3) BUDGET_SYNC_NOT_READY → 같은 자리 보충 N1 문구(data-kind not_ready) · 「방금 체결」 · 원문 없음 · aria-invalid · Enter 로 같은 값 1회 더', async () => {
+    setAccountBudgetMock.mockRejectedValueOnce(gate('BUDGET_SYNC_NOT_READY'));
+    mountCost([withCosts(KB_TWO, SAME)]);
+    typeAndEnter('20000000');
+    await waitFor(() => expect(syncLine()).not.toBeNull());
+    expect(syncLine()).toHaveTextContent(NOT_READY_TEXT);
+    expect(syncLine()).toHaveAttribute('data-kind', 'not_ready');
+    expect(syncLine()).toHaveAttribute('role', 'alert');
+    expect(costRow(NO)).not.toHaveTextContent('방금 체결');
+    expect(costRow(NO)).not.toHaveTextContent(RAW);
+    expect(errorLine()).toBeNull();
+    expect(budgetInput()).toHaveAttribute('aria-invalid', 'true');
+    setAccountBudgetMock.mockResolvedValueOnce({ results: [{ server: 'KB120', outcome: 'ok' }, { server: 'KB121', outcome: 'ok' }] });
+    enter(budgetInput());
+    expect(setAccountBudgetMock).toHaveBeenCalledTimes(2);
+    expect(setAccountBudgetMock).toHaveBeenLastCalledWith('kimtr', 'KB', NO, 20_000_000);
+    await act(async () => {});
+  });
+
+  it('다른 오류 code(RELAY_FAILED) → 기존 오류 줄(원문) 그대로 · 고정 문구 없음 · aria-invalid 없음', async () => {
+    setAccountBudgetMock.mockRejectedValueOnce(new ApiClientError({ code: 'RELAY_FAILED', message: 'relay 에 닿지 못했어요', status: 502 }));
+    mountCost([withCosts(KB_TWO, SAME)]);
+    typeAndEnter('20000000');
+    await waitFor(() => expect(errorLine()).toHaveTextContent('저장하지 못했어요 · relay 에 닿지 못했어요'));
+    expect(syncLine()).toBeNull();
+    expect(budgetInput()).not.toHaveAttribute('aria-invalid');
+  });
+
+  it('수수료 저장 실패에는 고정 문구가 뜨지 않는다(같은 code 여도 기존 오류 줄)', async () => {
+    setAccountFeeMock.mockRejectedValueOnce(gate('BUDGET_SYNC_BUSY'));
+    mountCost([withCosts(KB_TWO, SAME)]);
+    const fee = within(acctRow(NO)).getByRole('textbox', { name: `KB ${NO} 수수료(%)` }) as HTMLInputElement;
+    fireEvent.focus(fee);
+    fireEvent.change(fee, { target: { value: '0.05' } });
+    enter(fee);
+    await waitFor(() => expect(errorLine()).not.toBeNull());
+    expect(syncLine()).toBeNull();
+    expect(budgetInput()).not.toHaveAttribute('aria-invalid');
+  });
+});
