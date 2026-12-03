@@ -874,7 +874,7 @@ export class BudgetSync {
     const p = acct.positions.get(pos.epoch);
     if (p !== undefined) return p;
     const sw = this.#epochSwitchOf(ctx.target, ctx.key, acct, pos, prev);
-    if (sw.kind === "switch") return this.#epochSwitch(ctx, pos, sw.prev, sw.p, zero, generation);
+    if (sw.kind === "switch") return this.#epochSwitch(ctx, acct, pos, sw.prev, sw.p, zero, generation);
     if (!zero) void this.#stop(ctx.broker, ctx.accountNo, row, { kind: "no_position", servers: [ctx.target] });
     return null;
   }
@@ -906,6 +906,7 @@ export class BudgetSync {
    */
   async #epochSwitch(
     ctx: JobCtx,
+    acct: TargetAccount,
     pos: { epoch: string; seq: number },
     prev: string,
     p: bigint,
@@ -920,7 +921,8 @@ export class BudgetSync {
         s = await this.#deps.sum({
           gateway: source,
           epoch: prev,
-          accountNo: this.#sources.get(source)?.journalAccountNo.get(key) ?? accountNo,
+          // 평소 합산(⑩)과 같은 대체값 — 저널 원문을 모르면(relay 재시작 뒤) 대상 87 원문
+          accountNo: this.#sources.get(source)?.journalAccountNo.get(key) ?? acct.accountNo,
           afterSeq: p,
           uptoSeq: INT64_MAX_SEQ,
         });

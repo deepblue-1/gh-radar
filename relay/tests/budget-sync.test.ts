@@ -1340,6 +1340,19 @@ describe("BudgetSync — P45 epoch 변경(45-06)", () => {
     expect(h.sync.modeOf("KB", ACCT)).toBe("on");
   });
 
+  it("꼬리 합산의 계좌번호 — 저널 원문을 모르면(그 계좌 체결을 본 적 없음) 평소 합산과 같은 대상 87 원문을 쓴다", async () => {
+    const h = setup({ rows: [onRow({ accountNo: "3772850-2101" })] }); // 상태 표 행은 하이픈 모양 · 87 은 원문 ACCT
+    answerOk(h.pipe("KB117").admin);
+    sumBy(h, { [`${ACCT}|${E1}`]: { deltaKrw: -300n, fills: 1, lastFillSeq: 310n } });
+    firstE2Commit(h, 3, []); // 첫 E2 배치에 이 계좌 체결 없음 — position 신호로 깨어난다
+    await flush(80);
+    expect(h.sum.mock.calls.map((c) => [c[0].epoch, c[0].accountNo])).toEqual([
+      [E1, ACCT],
+      [E2, ACCT],
+    ]);
+    expect(adj(h.pipe("KB117").admin.command.mock.calls[0]?.[0])).toMatchObject({ epoch: E1, seq: 310n, prev: 300n, delta: -300n });
+  });
+
   it("앞 epoch 꼬리에 체결 0 → 꼬리 op 11 없이 위치 설정만 · 이어서 E2 평소", async () => {
     const h = setup();
     const admin = h.pipe("KB117").admin;
