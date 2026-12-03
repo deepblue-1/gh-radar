@@ -1,12 +1,17 @@
 import { test, expect, type Locator, type Page } from '@playwright/test';
+import { budgetSyncKey, type AdminBudgetSyncAccount } from '@gh-radar/shared';
 
 import {
+  ADMIN_BUDGET_SYNC_BUSY_MESSAGE,
   ADMIN_LONG_ACCOUNT_NAME,
   ADMIN_MISMATCH_ACCOUNT,
   ADMIN_ORDER_IP,
   ADMIN_ORDER_MAC,
   ADMIN_SHARED_ACCOUNT,
+  ADMIN_SYNC_DIVERGED_ACCOUNT,
+  ADMIN_SYNC_OFF_ACCOUNT,
   ADMIN_USERS_FIXTURE_P36,
+  ADMIN_USERS_FIXTURE_P45,
   mockAdminApi,
   type AdminApiMock,
 } from '../fixtures/admin';
@@ -25,6 +30,9 @@ import { leavesOverflowing, scrollOverflowing } from '../overflow';
  *
  * ③ 범위 — 목록 스모크(AC-1) + 사용자 카드에서 계좌 시트로 옮겨 간 동작만: 주문자 IP/MAC(AC-2 · N-02) · 예수금 · 수수료(AC-3 · AC-4 ·
  *   N-01). 사용자 화면의 카드 읽기 줄 · 계좌 연결 피커는 admin.spec.ts 몫이다.
+ *
+ * ④ Phase 45(45-13) 서버 간 예수금 동기화 — P45-A1 ~ A3. 목 옵션 `budgetSync`(개요 상태) · `budgetSaveReject`(예수금 저장 409) ·
+ *   픽스처 `ADMIN_USERS_FIXTURE_P45`(P36 복제 + alex KB 두 계좌 예수금만 바꿈). 화면 문구는 45-UI-SPEC 「문구 정본」 글자 그대로 단언한다.
  */
 
 const DERIVED_COUNT = 7; // 사용자 픽스처 P36 의 서로 다른 (증권사, 계좌번호) — alex 5 · kim 3 중 공유 1
@@ -332,4 +340,191 @@ test('AC-4 폰 390 — 계좌 시트 예수금 · IP/MAC 가로 잘림 0', async
 
   await settled(page);
   await page.screenshot({ path: testInfo.outputPath('admin-account-sheet-390.png') });
+});
+
+// ── Phase 45 서버 간 예수금 동기화(45-13 · D-05 · D-11 · D-14) ─────────────────────────────────────────
+
+/** 평일 KST 12/4(금) 14:32 — 패널 장중 줄이 보이는 시각(폰 390 최악 배치 · 시험 결과가 돌리는 시각에 따라 갈리지 않게). */
+const MARKET_NOW = '2026-12-04T05:32:00.000Z';
+const ON_CAUGHT_UP: AdminBudgetSyncAccount = { mode: 'on', pausedAt: null, stopReasons: [], caughtUp: true };
+
+const syncBlock = (sheet: Locator) => sheet.locator('[data-slot="account-budget-sync"]');
+const syncChip = (sheet: Locator) => syncBlock(sheet).locator('[data-slot="account-budget-sync-chip"]');
+const syncServers = (sheet: Locator) => syncBlock(sheet).locator('[data-slot="account-budget-sync-server"]');
+const syncValues = (sheet: Locator) => syncServers(sheet).locator('[data-slot="account-budget-sync-value"]');
+const syncStatusLines = (sheet: Locator) => syncBlock(sheet).locator('[data-slot="account-budget-sync-status"] p');
+const syncPanel = (sheet: Locator) => syncBlock(sheet).locator('[data-slot="account-budget-sync-panel"]');
+const syncOption = (sheet: Locator, id: string) =>
+  syncPanel(sheet).locator(`[data-slot="account-budget-sync-option"][data-option="${id}"]`);
+const rowSyncChips = (page: Page) => accountsRoot(page).locator('[data-slot="admin-account-sync-chip"]');
+const syncWrites = (api: AdminApiMock) => writes(api).filter((r) => r.path.includes('/budget-sync/'));
+
+const OFF_DIFFER_LINE =
+  'KB121 값이 달라요(383,602,554원) — 지금은 서버마다 따로 가요. 기준점을 맞추면 그때부터 체결이 서로 전달돼요.';
+const PANEL_DESC = '고른 값으로 두 서버의 예수금을 맞추고, 지금부터의 체결만 서로 전달해요.';
+const RUN_LABEL = '387,401,657원으로 맞추고 시작';
+const DIVERGED_LINE = '모든 서버가 다 받았는데도 KB121 이 5,000,000원 적어요 — 전달은 계속하고 있어요. 기준점을 맞추면 같아져요.';
+const SAVE_REJECT_LINE = '방금 체결이 있어 지금은 고칠 수 없어요 — 체결이 멈춘 뒤 다시 저장해 주세요(장 마감 뒤 권장).';
+const MARKET_LINE = '장 마감 뒤에 하는 것이 안전해요 — 맞추는 순간 체결이 겹치면 다시 어긋날 수 있어요.';
+
+test('P45-A1 1080 — 시작 전 블록 · 기준점 맞추기 → 켜짐', async ({ page }, testInfo) => {
+  await page.setViewportSize({ width: 1080, height: 800 });
+  // 빈 상태 맵 = 모든 계좌 「시작 전」(맵은 읽었는데 그 계좌 행이 없음).
+  const api = await mockAdminApi(page, { users: ADMIN_USERS_FIXTURE_P45, budgetSync: {} });
+  await page.goto('/admin/accounts');
+
+  // 목록 — 시작 전 계좌는 행 칩이 없다(④ 그 밖).
+  await expect(accountRow(page, 'KB', ADMIN_SYNC_OFF_ACCOUNT)).toBeVisible({ timeout: 30_000 });
+  await expect(rowSyncChips(page)).toHaveCount(0);
+
+  // ① 블록 — 「서버 간 동기화」 · 「꺼짐」 · 주문 서버 먼저 · 시작 전 · 값 다름 warn 줄 · 머리 단추 「기준점 맞추기」 만
+  const sheet = await openAccountSheet(page, 'KB', ADMIN_SYNC_OFF_ACCOUNT);
+  const block = syncBlock(sheet);
+  await expect(block).toBeVisible();
+  await expect(block).toHaveAttribute('data-status', 'off');
+  await expect(block).toContainText('서버 간 동기화');
+  await expect(syncChip(sheet)).toHaveText('꺼짐');
+  await expect(syncServers(sheet)).toHaveCount(2);
+  expect(await syncServers(sheet).evaluateAll((els) => els.map((el) => el.getAttribute('data-server')))).toEqual([
+    'KB120',
+    'KB121',
+  ]);
+  await expect(syncServers(sheet).first()).toContainText('주문');
+  await expect(syncValues(sheet)).toHaveText(['387,401,657원', '383,602,554원']);
+  await expect(syncStatusLines(sheet)).toHaveText([OFF_DIFFER_LINE]);
+  const head = block.locator('[data-slot="account-budget-sync-actions"]');
+  await expect(head.getByRole('button')).toHaveText(['기준점 맞추기']);
+  // D-15 — 상태를 읽은 대상 계좌는 세 칸의 예수금 불일치 줄을 감춘다(블록의 값 다름 줄이 대신 말한다).
+  await expect(costMismatch(sheet)).toHaveCount(0);
+
+  // ② 패널 — 주문 서버 KB120 미리 선택 · 실행 단추에 맞출 값 · 머리 단추 · 상태 줄 숨김
+  await head.getByRole('button', { name: '기준점 맞추기', exact: true }).click();
+  const panel = syncPanel(sheet);
+  await expect(panel).toBeVisible();
+  await expect(panel).toContainText('기준점 맞추기');
+  await expect(panel).toContainText(PANEL_DESC);
+  await expect(panel.getByRole('radiogroup', { name: '맞출 값', exact: true })).toBeVisible();
+  await expect(syncOption(sheet, 'KB120')).toHaveAttribute('aria-checked', 'true');
+  await expect(syncOption(sheet, 'KB120')).toContainText('주문 서버');
+  await expect(syncOption(sheet, 'KB120')).toContainText('387,401,657원');
+  await expect(syncOption(sheet, 'KB121')).toHaveAttribute('aria-checked', 'false');
+  await expect(syncOption(sheet, 'custom')).toHaveAttribute('aria-checked', 'false');
+  await expect(block.locator('[data-slot="account-budget-sync-actions"]')).toHaveCount(0);
+  await expect(block.locator('[data-slot="account-budget-sync-status"]')).toHaveCount(0);
+  const run = panel.getByRole('button', { name: RUN_LABEL, exact: true });
+  await expect(run).toBeEnabled();
+  expect(syncWrites(api)).toHaveLength(0);
+  await settled(page);
+  await page.screenshot({ path: testInfo.outputPath('admin-account-sync-panel-1080.png') });
+
+  // 실행 → 요청 1건(바디 = 고른 값 원) → 모두 ok → 패널 닫힘 → 다시 읽은 블록 「켜짐」 · 두 서버 같은 값 · 「멈춤」
+  const usersGetsBefore = gets(api, '/users').length;
+  await run.click();
+  await expect.poll(() => syncWrites(api).length).toBe(1);
+  expect(syncWrites(api)[0]).toEqual({
+    method: 'POST',
+    path: `/accounts/KB/${ADMIN_SYNC_OFF_ACCOUNT}/budget-sync/baseline`,
+    body: { budgetKrw: 387_401_657 },
+  });
+  await expect(panel).toHaveCount(0);
+  await expect.poll(() => gets(api, '/users').length).toBeGreaterThan(usersGetsBefore);
+  await expect(block).toHaveAttribute('data-status', 'on');
+  await expect(syncChip(sheet)).toHaveText('켜짐');
+  await expect(syncValues(sheet)).toHaveText(['387,401,657원', '387,401,657원']);
+  await expect(syncStatusLines(sheet)).toHaveCount(0);
+  await expect(block.locator('[data-slot="account-budget-sync-actions"]').getByRole('button')).toHaveText(['멈춤']);
+  expect(api.state.users.budgetSync?.[budgetSyncKey('KB', ADMIN_SYNC_OFF_ACCOUNT)]?.mode).toBe('on');
+  // 켜짐은 목록 행 칩이 없다.
+  await expect(rowSyncChips(page)).toHaveCount(0);
+
+  await settled(page);
+  await page.screenshot({ path: testInfo.outputPath('admin-account-sync-on-1080.png') });
+});
+
+test('P45-A2 1080 — 켜진 계좌 예수금 저장 거절 줄 · 목록 「예수금이 달라요」 칩', async ({ page }, testInfo) => {
+  await page.setViewportSize({ width: 1080, height: 800 });
+  const api = await mockAdminApi(page, {
+    users: ADMIN_USERS_FIXTURE_P45,
+    budgetSync: { [budgetSyncKey('KB', ADMIN_SYNC_DIVERGED_ACCOUNT)]: ON_CAUGHT_UP },
+    budgetSaveReject: true,
+  });
+  await page.goto('/admin/accounts');
+
+  // ④ 목록 — 켜짐 · 따라잡음 · 값 다름 계좌 행에만 「예수금이 달라요」(warn) 칩 하나
+  const diverged = accountRow(page, 'KB', ADMIN_SYNC_DIVERGED_ACCOUNT);
+  await expect(diverged).toBeVisible({ timeout: 30_000 });
+  await expect(rowSyncChips(page)).toHaveCount(1);
+  const chip = diverged.locator('[data-slot="admin-account-sync-chip"]');
+  await expect(chip).toHaveText('예수금이 달라요');
+  await expect(chip).toHaveAttribute('data-kind', 'diverged');
+  await expect(accountRow(page, 'KB', ADMIN_SYNC_OFF_ACCOUNT).locator('[data-slot="admin-account-sync-chip"]')).toHaveCount(0);
+
+  // ① 블록 — 「값이 달라요」 · 값이 다름 warn 줄 · 머리 단추 「기준점 맞추기」 + 「멈춤」
+  const sheet = await openAccountSheet(page, 'KB', ADMIN_SYNC_DIVERGED_ACCOUNT);
+  await expect(syncBlock(sheet)).toHaveAttribute('data-status', 'diverged');
+  await expect(syncChip(sheet)).toHaveText('값이 달라요');
+  await expect(syncStatusLines(sheet)).toHaveText([DIVERGED_LINE]);
+  await expect(syncBlock(sheet).locator('[data-slot="account-budget-sync-actions"]').getByRole('button')).toHaveText([
+    '기준점 맞추기',
+    '멈춤',
+  ]);
+
+  // ③ 예수금 저장 → 409 BUDGET_SYNC_BUSY → 고정 문구 한 줄 · 칸 aria-invalid · 입력값 유지 · 원문 · 기존 오류 줄 없음
+  const budget = costField(sheet, ADMIN_SYNC_DIVERGED_ACCOUNT, '예수금(원)');
+  await expect(budget).toHaveValue('200,000,000');
+  await budget.click();
+  await budget.fill('210000000');
+  await budget.press('Enter');
+  await expect.poll(() => costWrites(api, 'budget').length).toBe(1);
+  expect(costWrites(api, 'budget')[0]).toEqual({
+    method: 'PUT',
+    path: `/accounts/KB/${ADMIN_SYNC_DIVERGED_ACCOUNT}/budget`,
+    body: { budgetKrw: 210_000_000 },
+  });
+  const reject = costsOf(sheet).locator('[data-slot="admin-account-cost-sync-busy"]');
+  await expect(reject).toHaveText(SAVE_REJECT_LINE);
+  await expect(reject).toHaveAttribute('data-kind', 'busy');
+  await expect(reject).toHaveAttribute('role', 'alert');
+  await expect(budget).toHaveAttribute('aria-invalid', 'true');
+  await expect(budget).toHaveValue('210,000,000');
+  await expect(costsOf(sheet).locator('[data-slot="admin-account-cost-error"]')).toHaveCount(0);
+  await expect(sheet).not.toContainText(ADMIN_BUDGET_SYNC_BUSY_MESSAGE);
+  // 거절은 어느 서버에도 가지 않았다 — 목 상태 그대로.
+  const alex = api.state.users.users.find((u) => u.email === 'alex@example.invalid')!;
+  const acct = alex.accounts.find((a) => a.accountNo === ADMIN_SYNC_DIVERGED_ACCOUNT)!;
+  expect(acct.costs?.KB120?.budgetKrw).toBe(200_000_000);
+  expect(acct.costs?.KB121?.budgetKrw).toBe(195_000_000);
+
+  await settled(page);
+  await page.screenshot({ path: testInfo.outputPath('admin-account-sync-reject-1080.png') });
+});
+
+test('P45-A3 폰 390 — 블록 · 패널 가로 넘침 0', async ({ page }, testInfo) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.clock.setFixedTime(new Date(MARKET_NOW));
+  const api = await mockAdminApi(page, { users: ADMIN_USERS_FIXTURE_P45, budgetSync: {} });
+  await page.goto('/admin/accounts');
+
+  const sheet = await openAccountSheet(page, 'KB', ADMIN_SYNC_OFF_ACCOUNT);
+  await expect(sheet).toHaveAttribute('data-side', 'bottom');
+  const block = syncBlock(sheet);
+  await block.scrollIntoViewIfNeeded();
+  await expect(syncStatusLines(sheet)).toHaveText([OFF_DIFFER_LINE]);
+  await expectNoClip(page, sheet, ['account-sheet-costs', 'account-budget-sync']);
+
+  // 패널을 연 최악 배치(장중 줄 포함) — 옵션 줄 · 직접 입력 칸 · 실행 단추가 시트 안에 들어간다
+  await block.getByRole('button', { name: '기준점 맞추기', exact: true }).click();
+  const panel = syncPanel(sheet);
+  await expect(panel).toBeVisible();
+  await expect(panel.locator('[data-slot="account-budget-sync-market"]')).toHaveText(MARKET_LINE);
+  const run = panel.getByRole('button', { name: RUN_LABEL, exact: true });
+  await run.scrollIntoViewIfNeeded();
+  await expectNoClip(page, sheet, ['account-sheet-costs', 'account-budget-sync', 'account-budget-sync-panel']);
+  expect(await ownOverflow(run)).toBeLessThanOrEqual(0);
+  const custom = panel.getByRole('textbox', { name: '직접 입력 금액(원)', exact: true });
+  expect(await ownOverflow(custom)).toBeLessThanOrEqual(0);
+  expect(syncWrites(api)).toHaveLength(0);
+
+  await settled(page);
+  await page.screenshot({ path: testInfo.outputPath('admin-account-sync-panel-390.png') });
 });
