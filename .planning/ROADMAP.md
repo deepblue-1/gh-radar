@@ -796,7 +796,7 @@ Plans:
   - relay 쪽 약속: 위치 설정은 세 절차(기준점 맞추기 · op 3 뒤 값 + 위치 복사 · epoch 변경 seq 0)에서만 · 값은 그 출처 DB 커서 last_seq(관찰자 live + 기록기 큐 빔 + 조용함 10초) · 호출은 `applied` 가 깨울 때 + 접속 직후만(주기 타이머 없음) · 「증감 0 + 전진」 은 위치가 2,000 seq(잠정) 넘게 뒤처졌을 때 (계좌, 출처)당 많아야 1분에 1번 · 「따라잡음」 = 위치 뒤에 그 계좌 E 행 없음.
 **배포 순서**: gh-trade 서버 4대(120 · 117 · 119 · 112 같은 빌드) → gh-radar DB → relay → webapp push.
 **규모 예상**: relay(동기화 모듈 · 코덱 op 11 · 86/87 확장 · op 6 게이트 · /healthz) + DB(범위 합산 RPC 1 · 새 표 없음) + 웹(어드민 「기준점 맞추기」 · 동기화 상태 · 대조 경고) + mock 게이트웨이 2대 시나리오 — 플랜 5 ~ 8개.
-**Plans:** 12/18 plans executed
+**Plans:** 14/18 plans executed
 
 Plans:
 **Wave 1**
@@ -820,8 +820,8 @@ Plans:
 - [x] 45-18-PLAN.md — web 정산: 장중 줄 자리별 · 지우기/취소 거절 표시(45-12 에서 나눔) (W4)
 
 **Wave 5** *(blocked on Wave 4 completion)*
-- [ ] 45-16-PLAN.md — relay 동기화 절차: 게이트(참여 서버 · 미적재 정책 · 사유 두 code) · 기준점 맞추기(members = ok 서버) · 멈춤 · 계좌 추가 복사 · 진단 계수(45-06 에서 나눔) (W5)
-- [ ] 45-13-PLAN.md — e2e 2 spec · 첫날 켜는 런북 · UAT 대본(장중 / 20:00 뒤 재시작 분리) · 켜기 전 확인 스크립트 · 운영 규칙 (W5)
+- [x] 45-16-PLAN.md — relay 동기화 절차: 게이트(참여 서버 · 미적재 정책 · 사유 두 code) · 기준점 맞추기(members = ok 서버) · 멈춤 · 계좌 추가 복사 · 진단 계수(45-06 에서 나눔) (W5)
+- [x] 45-13-PLAN.md — e2e 2 spec · 첫날 켜는 런북 · UAT 대본(장중 / 20:00 뒤 재시작 분리) · 켜기 전 확인 스크립트 · 운영 규칙 (W5)
 
 **Wave 6** *(blocked on Wave 5 completion)*
 - [ ] 45-07-PLAN.md — relay dispatcher: 계좌 단위 쓰기 · 옛 경로 게이트 · op 3 뒤 copyOnAdd · 87 0 복구 같은 정책 · 운영 결선(index) (W6)
