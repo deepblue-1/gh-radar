@@ -37,8 +37,9 @@ import type { JournalCommitted, JournalCommittedPosition } from "../journal/writ
 import { logger } from "../logger.js";
 import type { DmaBroker } from "../registry/registry.js";
 import type { BudgetSyncRow, BudgetSyncStore } from "./budget-sync-store.js";
+import type { AdminCommandOutcome } from "./admin-conn.js";
 import type { AdminConnLike } from "./dispatcher.js";
-import type { AdminUsersSnapshot } from "./types.js";
+import { ADMIN_CODE, ADMIN_CODE_NAME, ADMIN_OP, BUDGET_SYNC_EPOCH_RE, type AdminCommandInput, type AdminUsersSnapshot } from "./types.js";
 
 // ============================================================
 // 상수 정본 (45-01 실행 환경 메모 15 — 바꾸면 그 표 · 45-VALIDATION · gh-trade 알림을 함께 고친다)
@@ -90,6 +91,26 @@ export type BudgetSyncDeps = {
   now?: () => number;
 };
 
+/** 전달 작업 하나 — (대상, 계좌, 출처). `accountNo` 는 상태 표 행 원문 · `key` 는 `budgetSyncKey`. */
+type JobCtx = { target: string; source: string; broker: DmaBroker; accountNo: string; key: string };
+
+/** op 11 칸(44 조립은 `#sendAdjust` 한 자리). */
+type AdjustFields = Required<
+  Pick<AdminCommandInput, "budgetDeltaKrw" | "budgetSyncEpoch" | "budgetSyncSeq" | "budgetSyncPrevSeq" | "budgetSyncSet">
+>;
+
+/** 진단 계수 — 45-16 `health()` · 45-17 `/healthz` 가 싣는다(계좌번호 없음). */
+export type BudgetSyncCounters = {
+  /** 86 을 기다리는 op 11 수. */
+  inFlight: number;
+  /** 마지막 op 11 송신 시각(ms) · 보낸 적 없으면 null. */
+  lastSentAtMs: number | null;
+  /** 86 code(문자열 키) → 횟수. */
+  codeCounts: Record<string, number>;
+  /** 켜진 서버 중 기록기 seq 역행 계수가 0 보다 큰 서버 수(계약 요지 5 · D-16). */
+  seqRegressionSources: number;
+};
+
 /** 대상 서버 87 의 계좌 하나(같은 account_no 의 첫 행 — 노트 「같은 account_no 전 행 같은 값」). */
 type TargetAccount = {
   /** 87 원문 계좌번호. */
@@ -108,12 +129,19 @@ type TargetState = {
   accounts: Map<string, TargetAccount>;
   /** 새 세대의 첫 87 인가 — 45-05 `#afterSnapshot` 이 그때만 작업을 만든다. */
   firstInGeneration: boolean;
+  /** 받은 차례(단조 증가) — 86 예수금 기억과 「더 최근」 을 가른다(시계 ms 는 같을 수 있다). */
+  order: number;
+  /** code 8(그 서버에 없는 계좌)을 받은 계좌 키 — 다음 87(새 상태 객체)까지 대상에서 뺀다. */
+  dropped: Set<string>;
 };
 
 /** 출처 서버 상태 — 이전 epoch 는 두지 않는다(기록기 `previousEpoch()` 가 정본 · 검토 pass-2 Warning 1). */
 type SourceState = {
-  /** budgetSyncKey → 그 계좌 마지막 체결 (epoch, seq) — 이벤트 자신의 쌍. */
-  lastFill: Map<string, { epoch: string; seq: bigint }>;
+  /**
+   * budgetSyncKey → 그 계좌 마지막 체결 (epoch, seq) — 이벤트 자신의 쌍(정확). `inferred` 는 합산이 알려 준 상한(「그 epoch 의 마지막
+   * 체결은 이 seq 이하」 · 45-05 — 체결을 본 적 없을 때만 채우고 더 낮은 추정으로만 내린다).
+   */
+  lastFill: Map<string, { epoch: string; seq: bigint; inferred?: boolean }>;
   /** budgetSyncKey → 저널 쪽 원문 계좌번호(합산 RPC 인자). */
   journalAccountNo: Map<string, string>;
 };
@@ -128,8 +156,15 @@ export class BudgetSync {
   readonly #sources = new Map<string, SourceState>();
   /** budgetSyncKey → 마지막 체결 시각(모든 계좌 · 켜지지 않은 계좌 포함). */
   readonly #lastFillAtMs = new Map<string, number>();
-  /** 서버 키 → (budgetSyncKey → 86 예수금 기억). 45-05 가 86 으로 채운다. */
-  readonly #lastBudget = new Map<string, Map<string, { krw: number; atMs: number }>>();
+  /** 서버 키 → (budgetSyncKey → 86 예수금 기억 · 받은 세대 · 받은 차례). 45-05 가 86 으로 채운다 — 같은 세대일 때만 쓴다. */
+  readonly #lastBudget = new Map<string, Map<string, { krw: number; atMs: number; generation: number; order: number }>>();
+  /** 87 · 86 받은 차례(단조 증가). */
+  #order = 0;
+  /** 전달 작업 — `대상|계좌 키|출처` → 비행 중 표시(1건 비행 · 다시 표시 하나로 접는다). */
+  readonly #jobs = new Map<string, { dirty: boolean }>();
+  #sendsInFlight = 0;
+  #lastSentAtMs: number | null = null;
+  readonly #codeCounts: Record<string, number> = {};
   /**
    * 멈춤 덮개 — budgetSyncKey → 멈춘 행. 표 쓰기 전에 동기로 세워(같은 87 이 쓰기 중에 또 와도 한 번만 쓰게) 쓰기가 성공하면 걷고,
    * 실패하면 남겨 멈춘 채 둔다(멈춤은 더 안전한 쪽).
@@ -182,11 +217,16 @@ export class BudgetSync {
           accounts.set(key, { accountNo: a.accountNo, budgetKrw: a.budgetKrw ?? 0, positions });
         }
       }
+      const firstInGeneration = prev === undefined || prev.generation !== generation;
+      // 세대가 바뀌면 앞 세대 86 예수금 기억을 버린다(노트 relay 규칙 1).
+      if (firstInGeneration) this.#lastBudget.delete(serverKey);
       this.#targets.set(serverKey, {
         generation,
         journalEpoch,
         accounts,
-        firstInGeneration: prev === undefined || prev.generation !== generation,
+        firstInGeneration,
+        order: ++this.#order,
+        dropped: new Set(),
       });
       this.#checkTargets(serverKey);
     } catch (err) {
@@ -261,11 +301,13 @@ export class BudgetSync {
     return this.#now() - at;
   }
 
-  /** 그 서버 · 계좌의 86 예수금 기억 — 45-05 가 채우기 전에는 undefined. */
+  /** 그 서버 · 계좌의 86 예수금 기억 — 지금 붙은 세대에서 받은 것만(아니면 undefined). */
   lastBudget(serverKey: string, accountNo: string): { krw: number; atMs: number } | undefined {
     const broker = this.#brokerOf(serverKey);
     if (broker === undefined) return undefined;
-    return this.#lastBudget.get(serverKey)?.get(budgetSyncKey(broker, accountNo));
+    const m = this.#lastBudget.get(serverKey)?.get(budgetSyncKey(broker, accountNo));
+    if (m === undefined || m.generation !== this.#live(serverKey)?.generation) return undefined;
+    return { krw: m.krw, atMs: m.atMs };
   }
 
   /**
@@ -305,6 +347,25 @@ export class BudgetSync {
     return this.#stop(broker, accountNo, this.#effectiveRow(broker, accountNo) ?? null, reason);
   }
 
+  /**
+   * 진단 계수(45-16 `health()` 가 쓴다). `seqRegressionSources` 는 레지스트리의 켜진 서버 중 그 서버 기록기의 실제 역행 계수가 0 보다
+   * 큰 수다(검토 Warning 7 — 다른 원천 · 대체값 없음).
+   */
+  counters(): BudgetSyncCounters {
+    let seqRegressionSources = 0;
+    for (const s of this.#deps.registry.all()) {
+      if (!s.enabled) continue;
+      const pipe = this.#deps.pipelines.get(s.key);
+      if (pipe !== undefined && pipe.writer.health().seqRegressions > 0) seqRegressionSources += 1;
+    }
+    return {
+      inFlight: this.#sendsInFlight,
+      lastSentAtMs: this.#lastSentAtMs,
+      codeCounts: { ...this.#codeCounts },
+      seqRegressionSources,
+    };
+  }
+
   close(): void {
     this.#closed = true;
     this.#targets.clear();
@@ -328,15 +389,20 @@ export class BudgetSync {
 
   /**
    * 저장소 첫 적재가 87 보다 늦으면(부팅 · 백오프 재적재) 그 사이 87 에는 켜진 계좌를 몰라 멈춤 판정을 못 했다 — 적재 직후 붙어 있는
-   * 서버마다 한 번 다시 본다(그 서버 다음 87 을 기다리면 참여 밖 구 서버는 끝내 잡히지 않는다). 작업 훅(`#afterSnapshot`)은 다시 부르지 않는다.
+   * 서버마다 한 번 다시 본다(그 서버 다음 87 을 기다리면 참여 밖 구 서버는 끝내 잡히지 않는다). 같은 까닭으로 그 87 의 「접속 직후 1회」
+   * 작업도 못 만들었으니, 멈춤 판정을 다 본 뒤 붙은 대상마다 그 1회를 여기서 한다(45-05 · 한 번뿐 — 타이머 아님).
    */
   #recheckAfterStoreReady(): void {
     if (this.#closed) return;
     try {
+      const live: string[] = [];
       for (const serverKey of [...this.#targets.keys()]) {
         const t = this.#live(serverKey);
-        if (t !== undefined) this.#checkStops(serverKey, t);
+        if (t === undefined) continue;
+        this.#checkStops(serverKey, t);
+        live.push(serverKey);
       }
+      for (const serverKey of live) this.#wakeTarget(serverKey);
     } catch (err) {
       logger.error({ err: String(err) }, "[budget-sync] 상태 표 적재 뒤 재판정 예외 — 무시하고 계속");
     }
@@ -489,23 +555,362 @@ export class BudgetSync {
   }
 
   // ----------------------------------------------------------
-  // 45-05 전달 · 45-06 경계 · 45-16 절차 — 훅(뒤 플랜이 채운다)
+  // 45-05 전달 — 깨움
   // ----------------------------------------------------------
 
-  /** 기록기 `committed` 뒤(45-05 — 체결 계좌의 대상마다 작업). */
+  /**
+   * 기록기 `committed` 뒤 — 체결 계좌마다 켜진 계좌 · 출처 S ∈ members 이면 다른 참여 대상 T 마다 작업. 이벤트의 (epoch, lastSeq) 는
+   * 상한으로 쓰지 않는다(깨움 · 체결 계좌 신호뿐 — 상한은 작업이 `committedPosition()` 으로 다시 읽는다 · 검토 Blocker 2).
+   */
   #afterCommitted(serverKey: string, e: JournalCommitted): void {
-    void serverKey;
-    void e;
+    const broker = this.#brokerOf(serverKey);
+    if (broker === undefined || !this.#deps.store.ready) return;
+    const seen = new Set<string>();
+    for (const f of e.fills) {
+      const key = budgetSyncKey(broker, f.accountNo);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const row = this.#deps.store.get(broker, f.accountNo);
+      if (row !== undefined) this.#wakeAsSource(row, serverKey);
+    }
   }
 
-  /** 출처 쌍이 생긴 뒤(45-05 — 「아직 모름」 으로 쉬던 작업 깨움). */
+  /** 출처 쌍이 생긴 뒤 — 그 출처가 참여한 켜진 계좌마다 1회(「아직 모름」 으로 쉬던 접속 직후 몫을 체결 없이 깨운다). */
   #afterSourcePosition(serverKey: string): void {
-    void serverKey;
+    const broker = this.#brokerOf(serverKey);
+    if (broker === undefined || !this.#deps.store.ready) return;
+    for (const row of this.#deps.store.all()) if (row.broker === broker) this.#wakeAsSource(row, serverKey);
   }
 
-  /** 대상 87 판정 뒤(45-05 — 새 세대의 첫 87 일 때만 작업). */
+  /** 대상 87 판정 뒤 — 새 세대의 첫 87 일 때만 접속 직후 1회(같은 세대의 뒤 87 은 위치 · 예수금만 갱신 · D-02 ①). */
   #afterSnapshot(serverKey: string): void {
-    void serverKey;
+    if (this.#targets.get(serverKey)?.firstInGeneration !== true) return;
+    this.#wakeTarget(serverKey);
+  }
+
+  /** 대상 T 가 참여한 켜진 계좌마다 다른 참여 출처 S 별 작업 1회(접속 직후 · 상태 표 적재 직후). */
+  #wakeTarget(serverKey: string): void {
+    const broker = this.#brokerOf(serverKey);
+    if (broker === undefined || !this.#deps.store.ready) return;
+    for (const row of this.#deps.store.all()) {
+      if (row.broker !== broker || !this.#isOnRow(row) || !row.members.includes(serverKey)) continue;
+      for (const source of row.members) this.#schedule(serverKey, row, source);
+    }
+  }
+
+  #wakeAsSource(row: BudgetSyncRow, source: string): void {
+    if (!this.#isOnRow(row) || !row.members.includes(source)) return;
+    for (const target of row.members) this.#schedule(target, row, source);
+  }
+
+  #isOnRow(row: BudgetSyncRow): boolean {
+    return row.mode === "on" && !this.#autoStopped.has(budgetSyncKey(row.broker, row.accountNo));
+  }
+
+  /**
+   * 작업 키 `T|계좌 키|S` — 비행 중이면 「다시」 표시 하나로 접고(쌓지 않는다 · FIFO 굶김 방지), 아니면 바로 돌린다. 끝났을 때 표시가
+   * 있으면 한 번 더. 대상 = 출처 · 레지스트리 밖 · 꺼진 서버는 작업을 만들지 않는다.
+   */
+  #schedule(target: string, row: BudgetSyncRow, source: string): void {
+    if (this.#closed || target === source || !this.#isEnabled(target) || !this.#isEnabled(source)) return;
+    const key = budgetSyncKey(row.broker, row.accountNo);
+    const jobKey = `${target}|${key}|${source}`;
+    const running = this.#jobs.get(jobKey);
+    if (running !== undefined) {
+      running.dirty = true;
+      return;
+    }
+    const job = { dirty: false };
+    this.#jobs.set(jobKey, job);
+    void this.#drive(jobKey, job, { target, source, broker: row.broker, accountNo: row.accountNo, key });
+  }
+
+  /** 한 작업 키의 실행 — 예외는 여기서 끝난다(reject 하지 않는다) · 끝나면 비행 표시를 걷는다. */
+  async #drive(jobKey: string, job: { dirty: boolean }, ctx: JobCtx): Promise<void> {
+    try {
+      do {
+        job.dirty = false;
+        try {
+          await this.#runJob(ctx);
+        } catch (err) {
+          logger.error(
+            { target: ctx.target, source: ctx.source, account: maskAccountNo(ctx.accountNo), err: this.#scrub(err, ctx) },
+            "[budget-sync] 전달 작업 예외 — 다음 깨움까지 쉰다",
+          );
+        }
+      } while (job.dirty && !this.#closed);
+    } finally {
+      this.#jobs.delete(jobKey);
+    }
+  }
+
+  // ----------------------------------------------------------
+  // 45-05 전달 — 작업
+  // ----------------------------------------------------------
+
+  /**
+   * (T, 계좌, S) 작업 1회. 전제는 이 순서다 — 「아직 모름」(쉼)은 늘 「형식 오류」(멈춤)보다 먼저 거른다(검토 Blocker 1).
+   * 한 작업 안에서 출처 확정 위치 `pos` 는 한 번만 읽는다(같은 쌍으로 합산 · 송신 — 검토 Blocker 2).
+   */
+  async #runJob(ctx: JobCtx): Promise<void> {
+    const { target, source, broker, accountNo, key } = ctx;
+    const account = maskAccountNo(accountNo);
+    // ① 모드 on · T, S ∈ members
+    const row = this.#jobRow(ctx);
+    if (row === null) return;
+    // ② T 가 붙어 있고 87 세대가 지금 연결 세대와 같다(아니면 쉼 — 돌아와 새 87 을 받은 뒤 자기 위치부터)
+    const t = this.#live(target);
+    if (t === undefined) return;
+    const generation = t.generation;
+    // ③ 구 서버면 45-04 멈춤 규칙 ② (나) · 저널 안 열림("")이면 쉼
+    if (t.journalEpoch === null) {
+      void this.#stop(broker, accountNo, row, { kind: "legacy_server", servers: [target] });
+      return;
+    }
+    if (t.journalEpoch === "") return;
+    // ④ 출처 확정 위치 한 쌍 — null(아직 모름)이면 쉼 · 멈춤 기록 0
+    const pos = this.#deps.pipelines.get(source)?.writer.committedPosition() ?? null;
+    if (pos === null || pos.epoch === "") {
+      logger.debug({ target, source, account }, "[budget-sync] 출처 확정 위치 아직 모름 — 쉰다");
+      return;
+    }
+    // ⑤ 비어 있지 않은 형식 밖 epoch — 서버 code 1 을 부르지 않고 멈춘다(A-10)
+    if (!BUDGET_SYNC_EPOCH_RE.test(pos.epoch)) {
+      logger.error(
+        { target, source, account, epochLength: pos.epoch.length },
+        "[budget-sync] 출처 저널 epoch 형식 밖 — 그 계좌 동기화 멈춤",
+      );
+      void this.#stop(broker, accountNo, row, { kind: "relay_error", servers: [source] });
+      return;
+    }
+    // ⑥ 같은 epoch(③ ④ 덕분에 두 값 모두 비어 있지 않다)
+    if (t.journalEpoch === pos.epoch) {
+      void this.#stop(broker, accountNo, row, { kind: "same_epoch", servers: this.#registryOrder([source, target]) });
+      return;
+    }
+    // ⑦ T 87 에 계좌가 없거나 code 8 로 뺐으면 쉼 · 예수금은 이 작업에서 한 번 읽는다
+    const acct = t.accounts.get(key);
+    if (acct === undefined || t.dropped.has(key)) return;
+    const budget = this.#budgetOf(target, t, key, acct);
+    // ⑧ 위치 판정(45-06 T1 이 epoch 변경 절차를 채운다)
+    let after = this.#positionOrEpochSwitch(ctx, row, acct, pos, budget === 0);
+    if (after === null) return;
+    // ⑨ 예수금 0(미설정) 대상에는 보내지 않는다 — 늘 ⑧ 뒤(노트 relay 규칙 5 · 45-06 T2 가 증감 0 전진을 여기 더한다)
+    if (budget === 0) return;
+    // ⑩ ~ ⑬ — code 17 이면 같은 pos 로 즉시 1회 더(작업당 1회)
+    const upto = BigInt(pos.seq);
+    for (let round = 0; round < 2; round += 1) {
+      if (upto <= after) {
+        this.#learnFills(source, key, pos.epoch, upto, null);
+        return;
+      }
+      let s: Awaited<ReturnType<BudgetSyncSum>>;
+      try {
+        s = await this.#deps.sum({
+          gateway: source,
+          epoch: pos.epoch,
+          accountNo: this.#sources.get(source)?.journalAccountNo.get(key) ?? acct.accountNo,
+          afterSeq: after,
+          uptoSeq: upto,
+        });
+      } catch (err) {
+        logger.error({ target, source, account, err: this.#scrub(err, ctx) }, "[budget-sync] 증감 합산 실패 — 다음 깨움까지 쉰다");
+        return;
+      }
+      if (this.#closed) return;
+      this.#learnFills(source, key, pos.epoch, after, s.fills > 0 ? (s.lastFillSeq ?? upto) : null);
+      if (s.fills === 0 && s.deltaKrw === 0n) return;
+      if (this.#jobRow(ctx) === null) return; // 합산 동안 멈춤 · 사람 멈춤
+      const sent = await this.#sendAdjust(target, broker, accountNo, generation, {
+        budgetDeltaKrw: s.deltaKrw,
+        budgetSyncEpoch: pos.epoch,
+        budgetSyncSeq: upto,
+        budgetSyncPrevSeq: after,
+        budgetSyncSet: false,
+      });
+      if (sent.kind !== "sent" || this.#closed) return;
+      const next = this.#applyResult(ctx, sent, pos.epoch);
+      if (next === null) return;
+      after = next;
+    }
+  }
+
+  /** ① — 그 작업이 지금 돌아도 되는 행(모드 on · 덮개 멈춤 아님 · T, S ∈ members · 둘 다 켜진 서버) 또는 null. */
+  #jobRow(ctx: JobCtx): BudgetSyncRow | null {
+    if (!this.#deps.store.ready || this.#autoStopped.has(ctx.key)) return null;
+    const row = this.#deps.store.get(ctx.broker, ctx.accountNo);
+    if (row === undefined || row.mode !== "on") return null;
+    if (!row.members.includes(ctx.target) || !row.members.includes(ctx.source)) return null;
+    if (!this.#isEnabled(ctx.target) || !this.#isEnabled(ctx.source)) return null;
+    return row;
+  }
+
+  /**
+   * ⑧ 위치 판정 — 그 대상의 출처 epoch 위치(합산 시작 = 위치 다음 · 노트 relay 규칙 2). 없으면 「위치 없음 = 0」 으로 보지 않는다
+   * (Pitfall 2): 예수금 > 0 이면 「저절로 멈춤 · 시작 위치 없음」, 0 이면 멈춤도 송신도 없이 쉼. 45-06 T1 이 epoch 변경 절차
+   * (옛 epoch 꼬리 · 새 epoch 위치 설정 — 예수금 0 대상 포함)를 이 안에 채운다.
+   */
+  #positionOrEpochSwitch(
+    ctx: JobCtx,
+    row: BudgetSyncRow,
+    acct: TargetAccount,
+    pos: { epoch: string; seq: number },
+    zero: boolean,
+  ): bigint | null {
+    const p = acct.positions.get(pos.epoch);
+    if (p !== undefined) return p;
+    if (!zero) void this.#stop(ctx.broker, ctx.accountNo, row, { kind: "no_position", servers: [ctx.target] });
+    return null;
+  }
+
+  /** 대상 예수금 — 87 값과 같은 세대 86 기억 중 더 나중에 받은 것. */
+  #budgetOf(target: string, t: TargetState, key: string, acct: TargetAccount): number {
+    const m = this.#lastBudget.get(target)?.get(key);
+    if (m !== undefined && m.generation === t.generation && m.order > t.order) return m.krw;
+    return acct.budgetKrw;
+  }
+
+  /**
+   * op 11 송신 한 자리(구 서버 규칙 ① — 45-06 전진 · epoch 변경 · 45-16 기준점 · 복사 위치 설정도 이 함수만 쓴다). 보내기 직전 대상이
+   * 붙어 있고 87 세대가 `generation` 과 같은지 · 지금 87 이 구 서버(`journal_epoch` 칸 없음)가 아닌지 다시 본다.
+   */
+  async #sendAdjust(
+    target: string,
+    broker: DmaBroker,
+    accountNo: string,
+    generation: number,
+    fields: AdjustFields,
+  ): Promise<{ kind: "skipped" } | { kind: "legacy" } | { kind: "sent"; generation: number; outcome: AdminCommandOutcome }> {
+    const t = this.#live(target);
+    const admin = this.#deps.pipelines.get(target)?.admin;
+    if (t === undefined || admin === undefined || t.generation !== generation) return { kind: "skipped" };
+    if (t.journalEpoch === null) {
+      void this.#stop(broker, accountNo, this.#effectiveRow(broker, accountNo) ?? null, { kind: "legacy_server", servers: [target] });
+      return { kind: "legacy" };
+    }
+    const acct = t.accounts.get(budgetSyncKey(broker, accountNo));
+    if (acct === undefined) return { kind: "skipped" };
+    this.#sendsInFlight += 1;
+    this.#lastSentAtMs = this.#now();
+    logger.debug(
+      {
+        target,
+        account: maskAccountNo(accountNo),
+        epoch: fields.budgetSyncEpoch,
+        seq: fields.budgetSyncSeq.toString(),
+        prevSeq: fields.budgetSyncPrevSeq.toString(),
+        set: fields.budgetSyncSet,
+      },
+      "[budget-sync] op 11 송신",
+    );
+    try {
+      const outcome = await admin.command({
+        op: ADMIN_OP.AdjustAccountBudget,
+        userId: "",
+        account: { accountNo: acct.accountNo, name: "", branchNo: "", traderId: "", priority: 0 },
+        ...fields,
+      });
+      return { kind: "sent", generation, outcome };
+    } finally {
+      this.#sendsInFlight -= 1;
+    }
+  }
+
+  /**
+   * 86 code 로만 가른다(D-01 · 노트 relay 규칙 6 — message 문장은 code ≠ 0 의 warn 로그에만). 반환 = code 17 의 다시 합산 시작
+   * 위치(그 밖에는 null). 86 이 오기 전 세대가 바뀌었으면 결과를 버린다(노트 relay 규칙 1).
+   */
+  #applyResult(ctx: JobCtx, sent: { generation: number; outcome: AdminCommandOutcome }, epoch: string): bigint | null {
+    const { target, source, broker, accountNo, key } = ctx;
+    const account = maskAccountNo(accountNo);
+    const { outcome } = sent;
+    if (outcome.kind !== "result") {
+      logger.info({ target, source, account, kind: outcome.kind }, "[budget-sync] op 11 결과 없음 — 다음 깨움까지 쉰다");
+      return null;
+    }
+    const r = outcome.result;
+    const codeKey = String(r.code);
+    this.#codeCounts[codeKey] = (this.#codeCounts[codeKey] ?? 0) + 1;
+    const t = this.#live(target);
+    if (t === undefined || t.generation !== sent.generation) {
+      logger.info({ target, source, account, code: r.code }, "[budget-sync] 86 전에 대상 세대가 바뀜 — 결과를 버린다");
+      return null;
+    }
+    const seq = r.budgetSync?.seq.toString();
+    if (r.code === ADMIN_CODE.Ok) {
+      logger.debug({ target, source, account, code: r.code, seq }, "[budget-sync] op 11 결과");
+    } else {
+      logger.warn(
+        { target, source, account, code: r.code, codeName: ADMIN_CODE_NAME[r.code] ?? "UNKNOWN", seq, message: r.message },
+        "[budget-sync] op 11 거부",
+      );
+    }
+    const row = this.#effectiveRow(broker, accountNo) ?? null;
+    switch (r.code) {
+      case ADMIN_CODE.Ok:
+        if (r.budgetSync !== undefined) this.#remember86(target, t, key, r.budgetSync);
+        return null;
+      case ADMIN_CODE.BudgetSyncPosMismatch:
+        if (r.budgetSync === undefined) return null;
+        this.#remember86(target, t, key, r.budgetSync);
+        return r.budgetSync.epoch === epoch ? r.budgetSync.seq : null;
+      case ADMIN_CODE.BudgetSyncNoPosition:
+        void this.#stop(broker, accountNo, row, { kind: "no_position", servers: [target] });
+        return null;
+      case ADMIN_CODE.BudgetSyncSelfEpoch:
+        void this.#stop(broker, accountNo, row, { kind: "same_epoch", servers: this.#registryOrder([source, target]) });
+        return null;
+      case ADMIN_CODE.BudgetSyncNoJournal:
+        return null; // 그 대상만 다음 깨움까지 기다린다(멈춤 아님)
+      case ADMIN_CODE.NoSuchAccount:
+        t.dropped.add(key); // 다음 87 까지 그 대상의 그 계좌는 대상 아님
+        return null;
+      default:
+        // 1 · 5 · 모르는 code — 의도된 영구 멈춤: 1 은 relay 가 형식 · 범위를 먼저 막으므로 오면 relay 결함, 5 · 모르는 code 는 사람이
+        // 원인을 봐야 하는 신호라 자동 재시도하지 않는다(풀기 = 기준점 맞추기).
+        logger.error({ target, source, account, code: r.code }, "[budget-sync] op 11 예상 밖 code — 그 계좌 동기화 멈춤");
+        void this.#stop(broker, accountNo, row, { kind: "relay_error", servers: [target] });
+        return null;
+    }
+  }
+
+  /** 86 위치 · 예수금 기억 — 지금 대상 상태(같은 세대)의 위치에 쓰고 예수금은 받은 차례와 함께 둔다. */
+  #remember86(target: string, t: TargetState, key: string, sync: { epoch: string; seq: bigint; budgetKrw: bigint }): void {
+    t.accounts.get(key)?.positions.set(sync.epoch, sync.seq);
+    let m = this.#lastBudget.get(target);
+    if (m === undefined) {
+      m = new Map();
+      this.#lastBudget.set(target, m);
+    }
+    m.set(key, { krw: Number(sync.budgetKrw), atMs: this.#now(), generation: t.generation, order: ++this.#order });
+  }
+
+  /**
+   * 합산이 알려 준 출처 체결 지식(따라잡음 판정 바탕) — `exact` 는 (bound, …] 의 마지막 체결 seq, null 이면 그 epoch 의 마지막 체결이
+   * `bound` 이하라는 뜻. 이벤트로 안 정확한 체결은 추정으로 덮지 않고, 추정은 더 낮은 추정으로만 내린다.
+   */
+  #learnFills(source: string, key: string, epoch: string, bound: bigint, exact: bigint | null): void {
+    const src = this.#sourceOf(source);
+    const cur = src.lastFill.get(key);
+    if (exact !== null) {
+      if (cur === undefined || cur.inferred === true || cur.epoch !== epoch || cur.seq < exact) src.lastFill.set(key, { epoch, seq: exact });
+      return;
+    }
+    if (cur === undefined || (cur.inferred === true && cur.epoch === epoch && cur.seq > bound)) {
+      src.lastFill.set(key, { epoch, seq: bound, inferred: true });
+    }
+  }
+
+  #isEnabled(serverKey: string): boolean {
+    return this.#deps.registry.all().some((s) => s.key === serverKey && s.enabled);
+  }
+
+  /** 로그용 오류 문장 — 계좌번호 원문을 마스킹으로 바꾼다(T-19-14). */
+  #scrub(err: unknown, ctx: JobCtx): string {
+    let text = String(err);
+    const raws = [ctx.accountNo, this.#sources.get(ctx.source)?.journalAccountNo.get(ctx.key)];
+    for (const raw of raws) if (raw !== undefined && raw !== "") text = text.split(raw).join(maskAccountNo(raw));
+    return text;
   }
 }
 
