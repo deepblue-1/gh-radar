@@ -27,9 +27,9 @@ affects: [45-14, 45-15, 45-17]
 actuals:
   tokens: 13300
   tasks: 3
-  commits: 3
+  commits: 5
 plan_head_before: ab3153d94cc251129d6db849aecf43e40deb3058
-plan_head_after: 07bc32ec478c5ede9c34e2ac2e840ae331fcaf09
+plan_head_after: c94f2041e540570fcf06b126ed9c24a4eb1ca103
 
 tech-stack:
   added: []
@@ -83,7 +83,7 @@ coverage:
         status: pass
     human_judgment: false
   - id: D4
-    description: "P45-S1 — 체결 중 미반영 사유 줄 · 다시 반영 안내 줄(1,000만을 빼서) · 다시 반영 syncBusy 거절 문장 · P44 시험 10건 그대로 통과"
+    description: "P45-S1 — 체결 중 미반영 사유 줄 · 다시 반영 안내 줄(1,000만을 빼서) · 다시 반영 syncBusy 거절 문장 · P44 시험 9건 그대로 통과"
     verification:
       - kind: e2e
         ref: "webapp/e2e/specs/admin-settlement.spec.ts#P45-S1 1440 — 체결 중 미반영 사유 · 안내 줄 · 다시 반영 거절"
@@ -106,7 +106,7 @@ coverage:
     human_judgment: true
     rationale: "운영 DB 에는 돌리지 않았다(45-14 메인 세션 몫) — 실제 표 · 열 이름은 마이그레이션에서 옮겼지만 운영 응답(권한 · 행 수 · max-rows 설정)은 첫 실행에서 확인된다"
 
-duration: 약 50분
+duration: 21min
 completed: 2026-12-04
 status: complete
 ---
@@ -117,8 +117,8 @@ status: complete
 
 ## Performance
 
-- **Duration:** 약 50분(오케스트레이터 디스패치 ~ 마지막 커밋 · 시작 시각 기록 `2026-12-03T15:12:54Z` 는 읽기 단계 뒤에 찍었다)
-- **Completed:** 2026-12-03T15:24Z(KST 12-04 00:24)
+- **Duration:** 21분(측정: worktree 부트스트랩 로그 생성 `2026-12-03T15:07:49Z` ~ 정정 커밋 뒤 `15:29Z` · 그 앞 첫 읽기 몇 분은 재지 못함)
+- **Completed:** 2026-12-03T15:29Z(KST 12-04 00:29)
 - **Tasks:** 3
 - **Files modified:** 7(새 2 · 수정 5)
 
@@ -133,8 +133,10 @@ status: complete
 1. **Task 1: e2e 계좌 메뉴 서버 간 동기화** — `351f124f` (test)
 2. **Task 2: e2e 정산 체결 중 미반영** — `750f1b6f` (test)
 3. **Task 3: 첫날 켜는 절차 · UAT 대본 · 켜기 전 확인 스크립트 · 운영 규칙** — `07bc32ec` (docs)
+4. **첫 요약** — `a324a93b` (docs)
+5. **정정: 런북 · 운영 규칙 문장** — `c94f2041` (docs — 마무리 검토에서 근거 없는 문장 셋을 고침 · 아래 Deviations 4)
 
-`commits: 3` = `git rev-list --count ab3153d9..07bc32ec`(이 SUMMARY 커밋 제외). 플랜 커밋 대장 파일은 worktree 격리 검사가 git-dir 쓰기를 막아 만들지 않았다 — 디스패치 base 로 직접 쟀다.
+`commits: 5` = `git rev-list --count ab3153d9..c94f2041`(첫 요약 포함 · 이 갱신 커밋 제외 — 45-10 꼴). 플랜 커밋 대장 파일은 만들지 않았다 — 대장을 쓰는 복합 명령이 worktree 격리 검사에 「너무 복잡」 으로 거절됐고, 단순 쓰기는 다시 시도하지 않았다. 디스패치 base `ab3153d9` 로 직접 쟀다.
 
 ## Verification
 
@@ -189,9 +191,16 @@ frontmatter `key-decisions` 참고.
 **3. [재량] 정산 거절 픽스처 줄에 `reflect: true`**
 - 플랜은 「pend 를 바꾼 뷰」 만 말했다. 미반영은 반영을 요청한 줄에만 생기므로 복사본 줄의 `reflect` 도 true 로 두었다(펼침 문장은 pend 가 있으면 reflect 를 보지 않아 단언에는 영향 없음). 원 시드 · `SETTLEMENT_FIXTURE` 는 그대로다.
 
+**4. [Rule 1 - 문서 정확성] 마무리 검토에서 근거를 대조해 문장 셋을 고침**
+- **Found during:** SUMMARY 뒤 검토
+- **Issue:** ① relay-operations 되돌리기 규칙이 「relay 가 그 계좌의 위치를 지운다」 고 적었다 — 45-04 구 서버 규칙 · 노트 「배포 순서 제약」 은 옛 빌드가 다음 `users.toml` 저장 때 위치를 빠뜨린다고만 한다(relay 는 멈춤만 기록). ② 런북 계좌마다 켜기 5 의 「장 마감 뒤에도 시간외 체결이 남을 수 있다」 는 근거 없음(장 = `08:00` ~ `20:00`). ③ 「폰 확인 10건」 의 E9 ~ E11 설명을 UI-SPEC backstop 행을 읽지 않고 적었다.
+- **Fix:** ① 위치 지움 주체를 옛 빌드로 · relay 는 증감을 안 보내고 멈춤만 · ② 거절 이유를 조용함 10초 · 전달 중으로 · ③ UI-SPEC 🧪 backstop 행 10개(E1 · E2 · E3 · E4 · E5 · E7 · E8 · E9 · E10 · E11)를 읽고 문장을 그 행대로.
+- **Verification:** 플랜 T3 `<automated>` RUNBOOK-OK 재통과 · 표지 줄 0 · 붙은 물결표 0. 뒤 게이트(45-14 `^D-20 확인 완료 …` · 45-15 `^- SCHEMA-PUSHED …` 등)가 모두 줄 머리 고정 패턴임을 확인 — 런북 8 의 문장 안 `D-20 확인 완료 …` 언급은 게이트를 미리 통과시키지 않는다.
+- **Committed in:** `c94f2041`
+
 ---
 
-**Total deviations:** 2 auto-fixed(Rule 2 둘) + 재량 1
+**Total deviations:** 3 auto-fixed(Rule 2 둘 · Rule 1 하나) + 재량 1
 **Impact on plan:** 범위 확대 없음 — 호출 수 · 쓰기 · 화면 코드 변경 0.
 
 ## Issues Encountered
@@ -220,4 +229,4 @@ None - 운영 실행(확인 스크립트 · 배포 · 켜기 · UAT)은 45-14 ·
 ## Self-Check: PASSED
 
 - 파일: 런북 · 스크립트 · e2e 4파일 · relay-operations · 이 SUMMARY 모두 있음.
-- 커밋: `351f124f` · `750f1b6f` · `07bc32ec` 모두 현재 브랜치 조상.
+- 커밋: `351f124f` · `750f1b6f` · `07bc32ec` · `a324a93b` · `c94f2041` 모두 현재 브랜치 조상.
