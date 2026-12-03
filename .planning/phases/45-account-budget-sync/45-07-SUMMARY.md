@@ -20,11 +20,11 @@ provides:
 affects: [45-17, 45-08, 45-09, 45-15]
 
 actuals:
-  tokens: 14000
+  tokens: 13957
   tasks: 2
   commits: 3
 plan_head_before: 52cad5e3f2ef21f449fb2d51c5690a44711bc8db
-plan_head_after: 230afda9
+plan_head_after: 230afda9cfe82cf0a4b0691b537f8c937da5872b
 
 tech-stack:
   added: []
@@ -120,8 +120,10 @@ REFACTOR 커밋 없음.
 
 ## TDD 기록
 
-- **RED T1** — `red-evidence/45-07-t1.{json,tap}` · `RED_EVIDENCE_OK`. 대상 「copied → copyOnAdd(KB121, A, 1억) 1회 · dispatcher 의 op 6 직접 송신 0건 · op 7 은 보낸다」. 실패: `AssertionError: expected "vi.fn()" to be called 1 times, but got 0 times`(#reloadCosts 가 아직 copyOnAdd 를 부르지 않음). 의미 판단: 계획한 동작 부재로 인한 단언 실패 — 로드 · 문법 · 대역 결함 아님(같은 파일 기존 79건 통과 · 새 25건 실패). 리포터 앞 relay 로거 진단 1줄은 `consoleOutputBeforeReport` 로 분리.
-- **GREEN** — `admin-dispatcher.test.ts` 104 통과(새 P45 25건 포함) · `admin-api.test.ts` 와 합쳐 203 통과.
+- **RED T1** — `red-evidence/45-07-t1.{json,tap}` · `RED_EVIDENCE_OK`. 대상 「copied → copyOnAdd(KB121, A, 1억) 1회 · dispatcher 의 op 6 직접 송신 0건 · op 7 은 보낸다」(TAP #94). 실패: `AssertionError: expected "vi.fn()" to be called 1 times, but got 0 times`(#reloadCosts 가 아직 copyOnAdd 를 부르지 않음). 의미 판단: 계획한 동작 부재로 인한 단언 실패 — 로드 · 문법 · 대역 결함 아님. 리포터 앞 relay 로거 진단 1줄은 `consoleOutputBeforeReport` 로 분리.
+- **RED 실행 수(정정):** 파일 104건 = 기존 74 + 새 P45 30. RED 실행에서 실패 25 · 통과 79(기존 74 + 새 5). 새 5건은 바뀌지 않는 동작을 잠그는 회귀 잠금이라 RED 에서 이미 통과했다 — 「옛 setAccountCost op 7 → gate 안 부름」 · 「출처 예수금 0 → copyOnAdd 안 부름」 · 「87 0 복구 modeOf off · paused · stopped → 지금처럼 op 6 · op 7」(3건). 처음 쓴 「새 25건 · 기존 79건」 은 이 숫자를 잘못 옮긴 것이다(RED 증거 파일은 그대로).
+- **RED 명령 표기:** 증거의 `command` 는 저장소 루트 꼴(`pnpm --silent --filter @gh-radar/relay exec vitest run …`)로 적었고 실제로는 `relay/` 에서 `pnpm --silent exec vitest run …`(같은 인자)로 돌렸다 — 같은 패키지 · 같은 vitest 설정이라 동등하다.
+- **GREEN** — `admin-dispatcher.test.ts` 104 통과(새 P45 30건 포함) · `admin-api.test.ts` 와 합쳐 203 통과.
 
 ## 검증
 
@@ -132,13 +134,15 @@ REFACTOR 커밋 없음.
 ## Files Created/Modified
 
 - `relay/src/admin/dispatcher.ts` — 머리 주석 Phase 45 절 · deps `budgetSync` · `setAccountBudgetByAccount` · `checkBudgetGate` · `setAccountCost` op 6 게이트 · `#copyBudgetFirst` · `#withoutSyncedBudget` · `#accountServers` · `#rawAccountOf` · `#inRegistryOrder` · `#answerBy` 의 `keysOf` → `fallbackKeys`.
-- `relay/tests/admin-dispatcher.test.ts` — 머리 「잠그는 것」 P45 줄 · describe 「P45 계좌 단위 예수금 쓰기 · 게이트 · op 3 뒤 copyOnAdd · 87 0 복구 (45-07)」 25건 · `setup` 의 extra 에 `budgetSync` · FakeConn 핸들러 입력 칸 보충.
+- `relay/tests/admin-dispatcher.test.ts` — 머리 「잠그는 것」 P45 줄 · describe 「P45 계좌 단위 예수금 쓰기 · 게이트 · op 3 뒤 copyOnAdd · 87 0 복구 (45-07)」 30건(RED 커밋 메시지의 「25건」 은 RED 실패 수) · `setup` 의 extra 에 `budgetSync` · FakeConn 핸들러 입력 칸 보충.
 - `relay/src/index.ts` — 저장소 · BudgetSync · 합산 어댑터 · 리스너 · dispatcher deps · 종료 정리.
 - `relay/tests/helpers/supabase-stub.ts` — 머리 경로 표 · KNOWN_PATHS · 응답 두 줄.
 
 ## Decisions Made
 
-key-decisions 그대로. 플랜의 금지 두 가지는 지켰다:
+key-decisions 그대로. 덧붙여 계좌번호 형태: `gate` · `prepareWrite` 에는 경로 원문 계좌번호를 넘긴다 — shared `budgetSyncKey` 가 하이픈 제거 + `normalizeAccountNo` 로 키를 만들어 「 00…」 같은 꼴도 같은 계좌로 본다(확인함). op 6 의 계좌번호만 그 서버 87 원문을 쓴다.
+
+플랜의 금지 두 가지는 지켰다:
 - 게이트 거절을 사용자별 결과 항목으로 접지 않는다 — 계좌 단위 · 옛 경로 모두 `BudgetSyncBusyError` 를 그대로 던진다(시험: 사유 4종 · `instanceof` · `reason` 그대로 · op 6 0건).
 - 되싣기 · 87 0 복구가 게이트와 다른 미적재 판정을 쓰지 않는다 — dispatcher 에는 판정이 없고 `copyOnAdd` · `modeOf` 결과로만 가른다.
 
@@ -151,7 +155,7 @@ key-decisions 그대로. 플랜의 금지 두 가지는 지켰다:
 - **Issue:** FakeConn 이 가짜 게이트웨이 핸들러에 넘기는 입력에 발사 계획 · op 11 칸(10개)이 빠져 있었다(master 에 이미 있던 오류 · 이 플랜이 소유하는 파일).
 - **Fix:** 그 칸들을 와이어 부재 값(`""` · `0` · `null` · `0n` · `false`)으로 채웠다 — 이 시험은 그 칸을 쓰지 않아 동작 변화 없음.
 - **Files modified:** relay/tests/admin-dispatcher.test.ts
-- **Verification:** `typecheck:tests` 오류 0 · 기존 79건 그대로 통과
+- **Verification:** `typecheck:tests` 오류 0 · 기존 74건 그대로 통과
 - **Committed in:** 2cdd090b
 
 **2. [Rule 2 - 판단 보강] 옛 `setAccountCost` op 6 게이트 허락 뒤 `prepareWrite`**
@@ -191,7 +195,8 @@ None — 외부 설정 없음(배포 · DB push 는 45-14 · 45-15 메인 세션
 ## Self-Check: PASSED
 
 - FOUND: relay/src/admin/dispatcher.ts · relay/src/index.ts · relay/tests/admin-dispatcher.test.ts · relay/tests/helpers/supabase-stub.ts · red-evidence/45-07-t1.json · red-evidence/45-07-t1.tap
-- FOUND commits: 2cdd090b · 13a82dc3 · 230afda9(모두 HEAD 의 조상)
+- FOUND commits: 2cdd090b · 13a82dc3 · 230afda9(`git merge-base --is-ancestor` 로 셋 다 HEAD 의 조상 확인)
+- 파일 6개 `ls` 로 존재 확인 · `.planning/codebase/` 없음(코드베이스 맵 단계 해당 없음) · `requirements: []` 라 요구사항 표시 단계 없음
 
 ---
 *Phase: 45-account-budget-sync*
