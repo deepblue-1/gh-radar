@@ -170,6 +170,11 @@ export class BudgetSync {
    * 실패하면 남겨 멈춘 채 둔다(멈춤은 더 안전한 쪽).
    */
   readonly #autoStopped = new Map<string, BudgetSyncRow>();
+  /**
+   * `대상|budgetSyncKey` → 그 대상이 그 계좌에 가진 적 있는 출처 epoch(45-06). 87 에서 위치를 볼 때 · 86 이 위치 칸을 줄 때 더하고
+   * 세대가 바뀌어도 지우지 않는다(위치 **값**이 아니라 「가진 적 있음」 사실 — 값은 여전히 새 87 에서만 읽는다).
+   */
+  readonly #heldEpochs = new Map<string, Set<string>>();
   #closed = false;
 
   constructor(deps: BudgetSyncDeps) {
@@ -214,6 +219,8 @@ export class BudgetSync {
             if (journalEpoch !== null && journalEpoch !== "" && p.epoch === journalEpoch) continue;
             positions.set(p.epoch, p.seq);
           }
+          const held = this.#heldOf(serverKey, key);
+          for (const epoch of positions.keys()) held.add(epoch);
           accounts.set(key, { accountNo: a.accountNo, budgetKrw: a.budgetKrw ?? 0, positions });
         }
       }
@@ -370,6 +377,7 @@ export class BudgetSync {
     this.#closed = true;
     this.#targets.clear();
     this.#sources.clear();
+    this.#heldEpochs.clear();
   }
 
   // ----------------------------------------------------------
@@ -545,6 +553,17 @@ export class BudgetSync {
     return [...keys].sort((a, b) => rank(a) - rank(b));
   }
 
+  /** `#heldEpochs` 의 (대상, 계좌) 칸 — 없으면 만든다. */
+  #heldOf(target: string, key: string): Set<string> {
+    const k = `${target}|${key}`;
+    let s = this.#heldEpochs.get(k);
+    if (s === undefined) {
+      s = new Set();
+      this.#heldEpochs.set(k, s);
+    }
+    return s;
+  }
+
   #sourceOf(serverKey: string): SourceState {
     let s = this.#sources.get(serverKey);
     if (s === undefined) {
@@ -668,8 +687,11 @@ export class BudgetSync {
       return;
     }
     if (t.journalEpoch === "") return;
-    // ④ 출처 확정 위치 한 쌍 — null(아직 모름)이면 쉼 · 멈춤 기록 0
-    const pos = this.#deps.pipelines.get(source)?.writer.committedPosition() ?? null;
+    // ④ 출처 확정 위치 한 쌍 — null(아직 모름)이면 쉼 · 멈춤 기록 0. 이전 확정 epoch 이름표도 같은 동기 구간에서 한 번 읽는다
+    //   (사이에 await 없음 · 원천은 relay 메모리가 아니라 기록기 — 재시작 뒤에도 커서에서 이어진다 · 검토 pass-2 Warning 1).
+    const writer = this.#deps.pipelines.get(source)?.writer;
+    const pos = writer?.committedPosition() ?? null;
+    const prev = writer?.previousEpoch() ?? null;
     if (pos === null || pos.epoch === "") {
       logger.debug({ target, source, account }, "[budget-sync] 출처 확정 위치 아직 모름 — 쉰다");
       return;
@@ -692,9 +714,9 @@ export class BudgetSync {
     const acct = t.accounts.get(key);
     if (acct === undefined || t.dropped.has(key)) return;
     const budget = this.#budgetOf(target, t, key, acct);
-    // ⑧ 위치 판정(45-06 T1 이 epoch 변경 절차를 채운다)
-    let after = this.#positionOrEpochSwitch(ctx, row, acct, pos, budget === 0);
-    if (after === null) return;
+    // ⑧ 위치 판정 · 출처 epoch 변경 절차(45-06 — 예수금 0 대상도 여기 닿는다: ⑨ 는 늘 ⑧ 뒤)
+    let after = await this.#positionOrEpochSwitch(ctx, row, acct, pos, budget === 0, prev, generation);
+    if (after === null || this.#closed) return;
     // ⑨ 예수금 0(미설정) 대상에는 보내지 않는다 — 늘 ⑧ 뒤(노트 relay 규칙 5 · 45-06 T2 가 증감 0 전진을 여기 더한다)
     if (budget === 0) return;
     // ⑩ ~ ⑬ — code 17 이면 같은 pos 로 즉시 1회 더(작업당 1회)
@@ -747,20 +769,114 @@ export class BudgetSync {
 
   /**
    * ⑧ 위치 판정 — 그 대상의 출처 epoch 위치(합산 시작 = 위치 다음 · 노트 relay 규칙 2). 없으면 「위치 없음 = 0」 으로 보지 않는다
-   * (Pitfall 2): 예수금 > 0 이면 「저절로 멈춤 · 시작 위치 없음」, 0 이면 멈춤도 송신도 없이 쉼. 45-06 T1 이 epoch 변경 절차
-   * (옛 epoch 꼬리 · 새 epoch 위치 설정 — 예수금 0 대상 포함)를 이 안에 채운다.
+   * (Pitfall 2). 대신 `#epochSwitchOf` 가 「출처 epoch 변경」 이라 하면 그 절차(옛 꼬리 → 새 epoch 위치 설정 seq 0)를 밟고 0 을
+   * 돌려준다 — `#runJob` 은 같은 `pos` 로 잇는다(다시 읽지 않는다). 그 밖은 진짜 「시작 위치 없음」: 예수금 > 0 이면
+   * 「저절로 멈춤 · no_position」(code 14 와 같은 뜻 · D-18), 0 이면 멈춤도 송신도 없이 쉼.
+   *
+   * 확정 위치가 새 epoch 로 생기는 때 = 새 epoch 첫 커밋 = 옛 epoch 큐가 비었을 때(FIFO) — 그래서 꼬리 합산이 완전하다.
+   * 잃은 위치를 seq 0 으로 되살리면 이중 반영 — 그래서 가진 적 있으면 멈춤(`#heldEpochs`).
    */
-  #positionOrEpochSwitch(
+  async #positionOrEpochSwitch(
     ctx: JobCtx,
     row: BudgetSyncRow,
     acct: TargetAccount,
     pos: { epoch: string; seq: number },
     zero: boolean,
-  ): bigint | null {
+    prev: string | null,
+    generation: number,
+  ): Promise<bigint | null> {
     const p = acct.positions.get(pos.epoch);
     if (p !== undefined) return p;
+    const sw = this.#epochSwitchOf(ctx.target, ctx.key, acct, pos, prev);
+    if (sw.kind === "switch") return this.#epochSwitch(ctx, pos, sw.prev, sw.p, zero, generation);
     if (!zero) void this.#stop(ctx.broker, ctx.accountNo, row, { kind: "no_position", servers: [ctx.target] });
     return null;
+  }
+
+  /**
+   * epoch 변경 대기 판정 한 함수(45-16 게이트 ③ 도 쓴다) — 대상 T 에 출처 쌍 epoch 위치가 없고 · 기록기 이전 확정 epoch 이름표
+   * `prev` 가 있고(형식 맞음) · T 에 그 `prev` 위치 p 가 있고 · T 가 쌍 epoch 위치를 가진 적이 없으면 `switch`. 그 밖은 `none`
+   * (두 위치가 다 없음 · 이름표 없음 · 쌍 epoch 위치를 가졌다가 잃음 — 노트 「추가 — 리뷰 수정」 의 같은 epoch 중복 위치 버림 · 손편집).
+   */
+  #epochSwitchOf(
+    target: string,
+    key: string,
+    acct: TargetAccount,
+    pos: { epoch: string },
+    prev: string | null,
+  ): { kind: "switch"; prev: string; p: bigint } | { kind: "none" } {
+    if (acct.positions.has(pos.epoch)) return { kind: "none" };
+    if (prev === null || prev === pos.epoch || !BUDGET_SYNC_EPOCH_RE.test(prev)) return { kind: "none" };
+    const p = acct.positions.get(prev);
+    if (p === undefined) return { kind: "none" };
+    if (this.#heldEpochs.get(`${target}|${key}`)?.has(pos.epoch) === true) return { kind: "none" };
+    return { kind: "switch", prev, p };
+  }
+
+  /**
+   * 출처 epoch 변경 절차(D-02 ③ · 노트 「출처 epoch 변경(seq 0 명시)」) — ① 예수금 > 0 이면 앞 epoch 꼬리 (p, INT64 최댓값] 를 합산해
+   * 체결이 있으면 평소 op 11(여기까지 = 마지막 체결 seq) ② 새 epoch 위치 설정 seq 0. 예수금 0 대상은 꼬리 없이 ② 만(계기 규칙).
+   * 꼬리 합산 실패 · 꼬리 송신이 code 0 이 아님 · 송신 쉼이면 위치 설정을 보내지 않고 쉰다(꼬리를 건너뛰지 않게). 성공하면 0.
+   */
+  async #epochSwitch(
+    ctx: JobCtx,
+    pos: { epoch: string; seq: number },
+    prev: string,
+    p: bigint,
+    zero: boolean,
+    generation: number,
+  ): Promise<bigint | null> {
+    const { target, source, broker, accountNo, key } = ctx;
+    const account = maskAccountNo(accountNo);
+    if (!zero) {
+      let s: Awaited<ReturnType<BudgetSyncSum>>;
+      try {
+        s = await this.#deps.sum({
+          gateway: source,
+          epoch: prev,
+          accountNo: this.#sources.get(source)?.journalAccountNo.get(key) ?? accountNo,
+          afterSeq: p,
+          uptoSeq: INT64_MAX_SEQ,
+        });
+      } catch (err) {
+        logger.error({ target, source, account, err: this.#scrub(err, ctx) }, "[budget-sync] 앞 epoch 꼬리 합산 실패 — 다음 깨움까지 쉰다");
+        return null;
+      }
+      if (this.#closed || this.#jobRow(ctx) === null) return null;
+      if (s.fills > 0) {
+        if (s.lastFillSeq === null || s.lastFillSeq <= p) {
+          logger.warn({ target, source, account, fills: s.fills }, "[budget-sync] 앞 epoch 꼬리 합산에 마지막 체결 seq 없음 — 쉰다");
+          return null;
+        }
+        const tail = await this.#sendAdjust(target, broker, accountNo, generation, {
+          budgetDeltaKrw: s.deltaKrw,
+          budgetSyncEpoch: prev,
+          budgetSyncSeq: s.lastFillSeq,
+          budgetSyncPrevSeq: p,
+          budgetSyncSet: false,
+        });
+        if (tail.kind !== "sent" || this.#closed) return null;
+        this.#applyResult(ctx, tail, prev);
+        if (!isOkResult(tail.outcome)) return null;
+        if (this.#jobRow(ctx) === null) return null;
+      }
+    }
+    const set = await this.#sendAdjust(target, broker, accountNo, generation, {
+      budgetDeltaKrw: 0n,
+      budgetSyncEpoch: pos.epoch,
+      budgetSyncSeq: 0n,
+      budgetSyncPrevSeq: 0n,
+      budgetSyncSet: true,
+    });
+    if (set.kind !== "sent" || this.#closed) return null;
+    this.#applyResult(ctx, set, pos.epoch, { restOnBadOp: true });
+    if (!isOkResult(set.outcome)) return null;
+    const t = this.#live(target);
+    if (t === undefined || t.generation !== generation) return null;
+    if (set.outcome.result.budgetSync === undefined) t.accounts.get(key)?.positions.set(pos.epoch, 0n);
+    this.#heldOf(target, key).add(pos.epoch);
+    logger.info({ target, source, account, from: prev, to: pos.epoch, zero }, "[budget-sync] 출처 epoch 변경 — 새 epoch 위치 설정 0");
+    return 0n;
   }
 
   /** 대상 예수금 — 87 값과 같은 세대 86 기억 중 더 나중에 받은 것. */
@@ -810,6 +926,11 @@ export class BudgetSync {
         account: { accountNo: acct.accountNo, name: "", branchNo: "", traderId: "", priority: 0 },
         ...fields,
       });
+      // 「가진 적 있음」(45-06 `#heldEpochs`) — 86 이 위치 칸을 주면(code 0 · 17) 그 대상은 그 epoch 위치를 가졌다. 전달 · 전진 ·
+      // epoch 변경 · 45-16 기준점 · 복사 위치 설정이 모두 이 함수를 지나므로 여기 한 자리에서 더한다.
+      if (outcome.kind === "result" && outcome.result.budgetSync !== undefined) {
+        this.#heldOf(target, budgetSyncKey(broker, accountNo)).add(outcome.result.budgetSync.epoch);
+      }
       return { kind: "sent", generation, outcome };
     } finally {
       this.#sendsInFlight -= 1;
@@ -820,7 +941,12 @@ export class BudgetSync {
    * 86 code 로만 가른다(D-01 · 노트 relay 규칙 6 — message 문장은 code ≠ 0 의 warn 로그에만). 반환 = code 17 의 다시 합산 시작
    * 위치(그 밖에는 null). 86 이 오기 전 세대가 바뀌었으면 결과를 버린다(노트 relay 규칙 1).
    */
-  #applyResult(ctx: JobCtx, sent: { generation: number; outcome: AdminCommandOutcome }, epoch: string): bigint | null {
+  #applyResult(
+    ctx: JobCtx,
+    sent: { generation: number; outcome: AdminCommandOutcome },
+    epoch: string,
+    opts: { restOnBadOp?: boolean } = {},
+  ): bigint | null {
     const { target, source, broker, accountNo, key } = ctx;
     const account = maskAccountNo(accountNo);
     const { outcome } = sent;
@@ -866,6 +992,8 @@ export class BudgetSync {
         t.dropped.add(key); // 다음 87 까지 그 대상의 그 계좌는 대상 아님
         return null;
       default:
+        // 위치 설정(epoch 변경 · 45-06)의 code 1 은 그 작업만 쉰다 — 위치를 기억하지 않고 다음 깨움에서 다시(플랜 45-06 T1).
+        if (opts.restOnBadOp === true && r.code === ADMIN_CODE.BadOp) return null;
         // 1 · 5 · 모르는 code — 의도된 영구 멈춤: 1 은 relay 가 형식 · 범위를 먼저 막으므로 오면 relay 결함, 5 · 모르는 code 는 사람이
         // 원인을 봐야 하는 신호라 자동 재시도하지 않는다(풀기 = 기준점 맞추기).
         logger.error({ target, source, account, code: r.code }, "[budget-sync] op 11 예상 밖 code — 그 계좌 동기화 멈춤");
@@ -912,6 +1040,11 @@ export class BudgetSync {
     for (const raw of raws) if (raw !== undefined && raw !== "") text = text.split(raw).join(maskAccountNo(raw));
     return text;
   }
+}
+
+/** 86 이 code 0 으로 왔는가(timeout · offline · 다른 code 는 아니다). */
+function isOkResult(outcome: AdminCommandOutcome): outcome is Extract<AdminCommandOutcome, { kind: "result" }> {
+  return outcome.kind === "result" && outcome.result.code === ADMIN_CODE.Ok;
 }
 
 function sameServers(a: readonly string[], b: readonly string[]): boolean {
