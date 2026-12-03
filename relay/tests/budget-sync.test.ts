@@ -1199,6 +1199,273 @@ describe("BudgetSync — P45 전달(45-05)", () => {
 });
 
 // ============================================================
+// BudgetSync — P45 epoch 변경(45-06 T1)
+// ============================================================
+
+/** KB120 의 옛 저널 epoch(= 87 기본 E120) · 새 epoch. */
+const E1 = E120;
+const E2 = epochOf("e2");
+
+/** op 11 칸만 뽑는다(순서 단언용). */
+function adj(input: AdminCommandInput | undefined) {
+  return {
+    account: input?.account?.accountNo,
+    epoch: input?.budgetSyncEpoch,
+    seq: input?.budgetSyncSeq,
+    prev: input?.budgetSyncPrevSeq,
+    set: input?.budgetSyncSet,
+    delta: input?.budgetDeltaKrw,
+  };
+}
+
+describe("BudgetSync — P45 epoch 변경(45-06)", () => {
+  const syncs: BudgetSync[] = [];
+  const make = (opts: Parameters<typeof harness>[0] = {}) => {
+    const h = harness(opts);
+    syncs.push(h.sync);
+    return h;
+  };
+
+  afterEach(() => {
+    for (const s of syncs) s.close();
+    syncs.length = 0;
+    vi.restoreAllMocks();
+  });
+
+  /** KB117 이 87 로 위치(기본 E1 = 300)를 알려 준 판 — KB120 확정 위치는 아직 null(접속 직후 작업은 쉰다). */
+  function setup(opts: { rows?: BudgetSyncRow[]; accounts?: SnapAccount[]; kb117Budget?: number } = {}) {
+    const h = make({ rows: opts.rows ?? [onRow()] });
+    h.deliver("KB117", snap("KB117", opts.accounts ?? [{ accountNo: ACCT, budgetKrw: opts.kb117Budget, budgetSync: [{ epoch: E1, seq: 300n }] }]));
+    return h;
+  }
+
+  /** KB120 저널이 E2 로 다시 열린 뒤 첫 E2 배치 커밋 — 확정 위치 { E2, seq } · 이전 이름표 E1 · committed + position 신호. */
+  function firstE2Commit(h: ReturnType<typeof harness>, seq = 3, fills: { accountNo: string; maxSeq: number }[] = [{ accountNo: ACCT, maxSeq: seq }]) {
+    const w = h.pipe("KB120").writer;
+    w.pos = { epoch: E2, seq };
+    w.prev = E1;
+    h.sync.onCommitted("KB120", { epoch: E2, lastSeq: seq, fills });
+    h.sync.onSourcePosition("KB120", { epoch: E2, seq });
+  }
+
+  /** sum 대역 — (계좌, epoch) 별 정해 둔 값 · 없으면 0. */
+  function sumBy(h: ReturnType<typeof harness>, table: Record<string, Awaited<ReturnType<BudgetSyncSum>>>) {
+    h.sum.mockImplementation(async (a) => table[`${a.accountNo}|${a.epoch}`] ?? { deltaKrw: 0n, fills: 0, lastFillSeq: null });
+  }
+
+  it("검토 Blocker 2 — 확정 위치 null 동안 옛 E1 배치 committed → 아무것도 안 감 · 첫 E2 커밋 뒤 옛 꼬리 → E2 위치 설정 0 → E2 평소 순서", async () => {
+    const h = setup();
+    const admin = h.pipe("KB117").admin;
+    answerOk(admin);
+    sumBy(h, {
+      [`${ACCT}|${E1}`]: { deltaKrw: -2000n, fills: 2, lastFillSeq: 340n },
+      [`${ACCT}|${E2}`]: { deltaKrw: -1000n, fills: 1, lastFillSeq: 3n },
+    });
+    // 저널이 E2 로 다시 열림(확정 위치 null) · 큐에 남았던 E1 배치가 적재됨
+    h.pipe("KB120").writer.pos = null;
+    h.sync.onCommitted("KB120", { epoch: E1, lastSeq: 5_040, fills: [{ accountNo: ACCT, maxSeq: 5_030 }] });
+    await flush();
+    expect(admin.command).not.toHaveBeenCalled();
+    expect(h.sum).not.toHaveBeenCalled();
+    expect(h.store.upsert).not.toHaveBeenCalled();
+    // 첫 E2 배치 커밋
+    firstE2Commit(h);
+    await flush(80);
+    expect(h.sum.mock.calls.map((c) => c[0])).toEqual([
+      { gateway: "KB120", epoch: E1, accountNo: ACCT, afterSeq: 300n, uptoSeq: INT64_MAX_SEQ },
+      { gateway: "KB120", epoch: E2, accountNo: ACCT, afterSeq: 0n, uptoSeq: 3n },
+    ]);
+    expect(admin.command.mock.calls.map((c) => adj(c[0]))).toEqual([
+      { account: ACCT, epoch: E1, seq: 340n, prev: 300n, set: false, delta: -2000n },
+      { account: ACCT, epoch: E2, seq: 0n, prev: 0n, set: true, delta: 0n },
+      { account: ACCT, epoch: E2, seq: 3n, prev: 0n, set: false, delta: -1000n },
+    ]);
+    expect(h.store.upsert).not.toHaveBeenCalled();
+    expect(h.sync.modeOf("KB", ACCT)).toBe("on");
+  });
+
+  it("wait 깨움 — 첫 E2 배치에 체결 없던 계좌 B 도 position 신호로 옛 꼬리 → E2 위치 설정 0 → E2 합산", async () => {
+    const h = setup({
+      rows: [onRow(), onRow({ accountNo: ACCT2 })],
+      accounts: [
+        { accountNo: ACCT, budgetSync: [{ epoch: E1, seq: 300n }] },
+        { accountNo: ACCT2, budgetSync: [{ epoch: E1, seq: 200n }] },
+      ],
+    });
+    const admin = h.pipe("KB117").admin;
+    answerOk(admin);
+    sumBy(h, {
+      [`${ACCT}|${E1}`]: { deltaKrw: -2000n, fills: 2, lastFillSeq: 340n },
+      [`${ACCT}|${E2}`]: { deltaKrw: -1000n, fills: 1, lastFillSeq: 3n },
+      [`${ACCT2}|${E1}`]: { deltaKrw: -700n, fills: 1, lastFillSeq: 250n },
+    });
+    h.pipe("KB120").writer.pos = null;
+    firstE2Commit(h, 3, [{ accountNo: ACCT, maxSeq: 3 }]);
+    await flush(120);
+    expect(h.sum).toHaveBeenCalledWith({ gateway: "KB120", epoch: E1, accountNo: ACCT2, afterSeq: 200n, uptoSeq: INT64_MAX_SEQ });
+    expect(h.sum).toHaveBeenCalledWith({ gateway: "KB120", epoch: E2, accountNo: ACCT2, afterSeq: 0n, uptoSeq: 3n });
+    const forB = admin.command.mock.calls.map((c) => adj(c[0])).filter((c) => c.account === ACCT2);
+    expect(forB).toEqual([
+      { account: ACCT2, epoch: E1, seq: 250n, prev: 200n, set: false, delta: -700n },
+      { account: ACCT2, epoch: E2, seq: 0n, prev: 0n, set: true, delta: 0n },
+    ]);
+    expect(h.store.upsert).not.toHaveBeenCalled();
+  });
+
+  it("검토 pass-2 Warning 1 — relay 재시작 뒤 이전 epoch: 기록기 이름표로 옛 꼬리 → 위치 설정 → 평소 / 첫 E2 커밋 전에는 0건", async () => {
+    // 새 BudgetSync — KB120 의 E1 committed · position 을 한 번도 받지 않았다. 기록기는 커서 (E1, 50) 적재 → beginEpoch(E2).
+    const h = setup({ accounts: [{ accountNo: ACCT, budgetSync: [{ epoch: E1, seq: 40n }] }] });
+    const admin = h.pipe("KB117").admin;
+    answerOk(admin);
+    sumBy(h, {
+      [`${ACCT}|${E1}`]: { deltaKrw: -300n, fills: 1, lastFillSeq: 48n },
+      [`${ACCT}|${E2}`]: { deltaKrw: -100n, fills: 1, lastFillSeq: 2n },
+    });
+    const w = h.pipe("KB120").writer;
+    w.pos = null;
+    w.prev = null;
+    h.sync.onCommitted("KB120", { epoch: E1, lastSeq: 50, fills: [{ accountNo: ACCT, maxSeq: 49 }] });
+    await flush();
+    expect(admin.command).not.toHaveBeenCalled();
+    expect(h.store.upsert).not.toHaveBeenCalled();
+    firstE2Commit(h);
+    await flush(80);
+    expect(h.sum.mock.calls[0]?.[0]).toEqual({ gateway: "KB120", epoch: E1, accountNo: ACCT, afterSeq: 40n, uptoSeq: INT64_MAX_SEQ });
+    expect(admin.command.mock.calls.map((c) => adj(c[0]))).toEqual([
+      { account: ACCT, epoch: E1, seq: 48n, prev: 40n, set: false, delta: -300n },
+      { account: ACCT, epoch: E2, seq: 0n, prev: 0n, set: true, delta: 0n },
+      { account: ACCT, epoch: E2, seq: 3n, prev: 0n, set: false, delta: -100n },
+    ]);
+    expect(h.store.upsert).toHaveBeenCalledTimes(0);
+    expect(h.sync.modeOf("KB", ACCT)).toBe("on");
+  });
+
+  it("앞 epoch 꼬리에 체결 0 → 꼬리 op 11 없이 위치 설정만 · 이어서 E2 평소", async () => {
+    const h = setup();
+    const admin = h.pipe("KB117").admin;
+    answerOk(admin);
+    sumBy(h, { [`${ACCT}|${E2}`]: { deltaKrw: -1000n, fills: 1, lastFillSeq: 3n } });
+    firstE2Commit(h);
+    await flush(80);
+    expect(h.sum.mock.calls[0]?.[0]).toMatchObject({ epoch: E1, afterSeq: 300n, uptoSeq: INT64_MAX_SEQ });
+    expect(admin.command.mock.calls.map((c) => adj(c[0]))).toEqual([
+      { account: ACCT, epoch: E2, seq: 0n, prev: 0n, set: true, delta: 0n },
+      { account: ACCT, epoch: E2, seq: 3n, prev: 0n, set: false, delta: -1000n },
+    ]);
+  });
+
+  it("KB117 이 E1 · E2 둘 다 위치 없음(예수금 > 0) → no_position 멈춤 · op 11 0", async () => {
+    const h = setup({ accounts: [{ accountNo: ACCT, budgetSync: [{ epoch: epochOf("0dd"), seq: 9n }] }] });
+    answerOk(h.pipe("KB117").admin);
+    firstE2Commit(h);
+    await flush(60);
+    expect(h.pipe("KB117").admin.command).not.toHaveBeenCalled();
+    expect(h.sum).not.toHaveBeenCalled();
+    expect(h.store.upsert.mock.calls[0]?.[0]?.stopReasons).toEqual([{ kind: "no_position", servers: ["KB117"] }]);
+  });
+
+  it("기록기 previousEpoch() null(쌍의 epoch 가 첫 epoch) · KB117 에 E2 위치 없음 → no_position 멈춤 · op 11 0", async () => {
+    const h = setup();
+    answerOk(h.pipe("KB117").admin);
+    const w = h.pipe("KB120").writer;
+    w.pos = { epoch: E2, seq: 3 };
+    w.prev = null;
+    h.sync.onCommitted("KB120", { epoch: E2, lastSeq: 3, fills: [{ accountNo: ACCT, maxSeq: 3 }] });
+    await flush(60);
+    expect(h.pipe("KB117").admin.command).not.toHaveBeenCalled();
+    expect(h.store.upsert.mock.calls[0]?.[0]?.stopReasons).toEqual([{ kind: "no_position", servers: ["KB117"] }]);
+  });
+
+  it("잃은 위치 — 이 프로세스가 KB117 의 E2 위치를 본 뒤 새 세대 87 에서 E2 가 사라지고 E1 만 남음 → 위치 설정 0 · no_position 멈춤", async () => {
+    const h = setup({ accounts: [{ accountNo: ACCT, budgetSync: [{ epoch: E1, seq: 300n }, { epoch: E2, seq: 5n }] }] });
+    answerOk(h.pipe("KB117").admin);
+    // 새 세대 87 — 같은 epoch 중복 위치를 서버가 버렸다(노트 「추가 — 리뷰 수정」)
+    h.deliver("KB117", snap("KB117", [{ accountNo: ACCT, budgetSync: [{ epoch: E1, seq: 300n }] }]), 4);
+    firstE2Commit(h);
+    await flush(60);
+    expect(h.pipe("KB117").admin.command).not.toHaveBeenCalled();
+    expect(h.sum).not.toHaveBeenCalled();
+    expect(h.store.upsert.mock.calls[0]?.[0]?.stopReasons).toEqual([{ kind: "no_position", servers: ["KB117"] }]);
+  });
+
+  it("계기 규칙 — 예수금 0 · E1 위치만 → 평소 깨움에서 꼬리 없이 위치 설정 1건 · E2 sum 0 / 뒤 committed 0건 / 첫 E2 커밋 전 0건", async () => {
+    const h = setup({ kb117Budget: 0 });
+    const admin = h.pipe("KB117").admin;
+    answerOk(admin, 0n);
+    h.sum.mockResolvedValue(FILL);
+    h.pipe("KB120").writer.pos = null;
+    h.sync.onCommitted("KB120", { epoch: E1, lastSeq: 400, fills: [{ accountNo: ACCT, maxSeq: 399 }] });
+    await flush();
+    expect(admin.command).not.toHaveBeenCalled();
+    firstE2Commit(h);
+    await flush(80);
+    expect(h.sum).not.toHaveBeenCalled();
+    expect(admin.command.mock.calls.map((c) => adj(c[0]))).toEqual([{ account: ACCT, epoch: E2, seq: 0n, prev: 0n, set: true, delta: 0n }]);
+    expect(h.store.upsert).not.toHaveBeenCalled();
+    // E2 위치를 가진 뒤의 평소 committed → ⑨ 쉼
+    h.pipe("KB120").writer.pos = { epoch: E2, seq: 5 };
+    h.sync.onCommitted("KB120", { epoch: E2, lastSeq: 5, fills: [{ accountNo: ACCT, maxSeq: 5 }] });
+    await flush(60);
+    expect(admin.command).toHaveBeenCalledTimes(1);
+    expect(h.sum).not.toHaveBeenCalled();
+  });
+
+  it("예수금 0 · E1 · E2 둘 다 위치 없음 / previousEpoch() null → op 11 0 · sum 0 · 멈춤 0 · upsert 0", async () => {
+    const h = setup({ kb117Budget: 0, accounts: [{ accountNo: ACCT, budgetKrw: 0, budgetSync: [] }] });
+    answerOk(h.pipe("KB117").admin, 0n);
+    firstE2Commit(h);
+    await flush(60);
+    const h2 = setup({ kb117Budget: 0 });
+    answerOk(h2.pipe("KB117").admin, 0n);
+    const w = h2.pipe("KB120").writer;
+    w.pos = { epoch: E2, seq: 3 };
+    w.prev = null;
+    h2.sync.onCommitted("KB120", { epoch: E2, lastSeq: 3, fills: [{ accountNo: ACCT, maxSeq: 3 }] });
+    await flush(60);
+    for (const x of [h, h2]) {
+      expect(x.pipe("KB117").admin.command).not.toHaveBeenCalled();
+      expect(x.sum).not.toHaveBeenCalled();
+      expect(x.store.upsert).not.toHaveBeenCalled();
+      expect(x.sync.modeOf("KB", ACCT)).toBe("on");
+    }
+  });
+
+  it("위치 설정 86 code 1 → 그 작업 쉼(위치 기억 안 함 · 멈춤 아님) · 다음 committed 에서 다시 위치 설정", async () => {
+    const h = setup();
+    const admin = h.pipe("KB117").admin;
+    answerOk(admin);
+    admin.command.mockResolvedValueOnce(result(1));
+    sumBy(h, { [`${ACCT}|${E2}`]: { deltaKrw: -1000n, fills: 1, lastFillSeq: 3n } });
+    vi.spyOn(logger, "error").mockImplementation((() => undefined) as never);
+    firstE2Commit(h);
+    await flush(80);
+    expect(admin.command.mock.calls.map((c) => adj(c[0]))).toEqual([{ account: ACCT, epoch: E2, seq: 0n, prev: 0n, set: true, delta: 0n }]);
+    expect(h.store.upsert).not.toHaveBeenCalled();
+    expect(h.sync.modeOf("KB", ACCT)).toBe("on");
+    h.sync.onCommitted("KB120", { epoch: E2, lastSeq: 3, fills: [{ accountNo: ACCT, maxSeq: 3 }] });
+    await flush(80);
+    expect(admin.command.mock.calls.map((c) => adj(c[0])).slice(1)).toEqual([
+      { account: ACCT, epoch: E2, seq: 0n, prev: 0n, set: true, delta: 0n },
+      { account: ACCT, epoch: E2, seq: 3n, prev: 0n, set: false, delta: -1000n },
+    ]);
+  });
+
+  it.each([
+    [14, { kind: "no_position", servers: ["KB117"] }],
+    [15, { kind: "same_epoch", servers: ["KB120", "KB117"] }],
+  ] as const)("위치 설정 86 code %i → 45-05 분기 그대로 멈춤 · 평소 op 11 없음", async (code, reason) => {
+    const h = setup();
+    const admin = h.pipe("KB117").admin;
+    admin.command.mockResolvedValue(result(code));
+    firstE2Commit(h);
+    await flush(80);
+    expect(admin.command).toHaveBeenCalledTimes(1);
+    expect(adj(admin.command.mock.calls[0]?.[0])).toMatchObject({ epoch: E2, seq: 0n, set: true });
+    expect(h.store.upsert.mock.calls[0]?.[0]?.stopReasons).toEqual([reason]);
+  });
+});
+
+// ============================================================
 // BudgetSyncStore
 // ============================================================
 
