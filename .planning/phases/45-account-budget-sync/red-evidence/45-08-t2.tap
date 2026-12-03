@@ -1,0 +1,62 @@
+TAP version 13
+1..52
+ok 1 - tests/routes/admin.test.ts > GET /api/admin/users > Authorization 없음 → 401 UNAUTHENTICATED · RPC 0회 # SKIP
+ok 2 - tests/routes/admin.test.ts > GET /api/admin/users > 무효 토큰 → 401 # SKIP
+ok 3 - tests/routes/admin.test.ts > GET /api/admin/users > 승인 대기 · trader → 403 FORBIDDEN · RPC 0회 # SKIP
+ok 4 - tests/routes/admin.test.ts > GET /api/admin/users > admin → RPC admin_users_raw 1회 → 200 = shared 파생 결과(users · pending · serverOnly · servers) # SKIP
+ok 5 - tests/routes/admin.test.ts > GET /api/admin/users > (quick 261121-n1b) 두 메뉴가 열린 trader 여도 → 403 · RPC 0회 (사용자 화면은 admin 전용) # SKIP
+ok 6 - tests/routes/admin.test.ts > GET /api/admin/users > (quick 261121-n1b) 원자료 adminMenus → users[].adminMenus 그대로 · 없는 사용자는 [] # SKIP
+ok 7 - tests/routes/admin.test.ts > GET /api/admin/users > RPC 오류 → 500 DB_ERROR · 원문 미노출 # SKIP
+ok 8 - tests/routes/admin.test.ts > GET /api/admin/users > RPC 가 객체가 아닌 값(null)을 주면 → 500 DB_ERROR (빈 목록으로 감추지 않는다) # SKIP
+ok 9 - tests/routes/admin.test.ts > GET /api/admin/users > app_users 조회 오류 → 500 DB_ERROR (403 으로 위장하지 않는다) # SKIP
+ok 10 - tests/routes/admin.test.ts > P30 GET /users orderEndpoints 병합 (D-09) > E1 relay order-endpoints 200 → 200 · body = shared 파생(raw, endpoints) · 계좌 orderEndpoints.KB120 = 87 값 # SKIP
+ok 11 - tests/routes/admin.test.ts > P30 GET /users orderEndpoints 병합 (D-09) > E2 relay 500 → 200 · 파생(raw, null) = 전 서버 「확인 전」 · warn 에 relay status 만 # SKIP
+ok 12 - tests/routes/admin.test.ts > P30 GET /users orderEndpoints 병합 (D-09) > E3 relay 호출이 throw 해도 → 200 · 「확인 전」 # SKIP
+ok 13 - tests/routes/admin.test.ts > P30 GET /users orderEndpoints 병합 (D-09) > E4 모양 위반(servers 배열 · data null) → 200 · 「확인 전」 · RPC 오류는 종전대로 500 # SKIP
+ok 14 - tests/routes/admin.test.ts > P30 GET /users orderEndpoints 병합 (D-09) > E5 (30 WR-02) 서버 · 행 단위 모양 위반 → 200 · 그 서버 · 그 행만 버림(「확인 전」) · warn 에 버린 수만 # SKIP
+ok 15 - tests/routes/admin.test.ts > P36 GET /users costs 병합 (D-05) > K1 relay 200 → costs.KB120 = live 예수금(budgetSource live) · 87 비용률 · 파생(raw, endpoints, costs) 그대로 # SKIP
+ok 16 - tests/routes/admin.test.ts > P36 GET /users costs 병합 (D-05) > K2 live null → 87 예수금(budgetSource snapshot) # SKIP
+ok 17 - tests/routes/admin.test.ts > P36 GET /users costs 병합 (D-05) > K3 relay 500 · throw · 모양 위반 → 200 · costs 전부 null · warn 에 relay status 만 # SKIP
+ok 18 - tests/routes/admin.test.ts > P36 GET /users costs 병합 (D-05) > K4 order-endpoints 실패와 독립 — 한쪽만 실패해도 다른 쪽은 채운다 # SKIP
+ok 19 - tests/routes/admin.test.ts > P36 GET /users costs 병합 (D-05) > K5 세 왕복은 병렬 — account-costs 응답을 붙잡아 둔 동안 order-endpoints 도 이미 나갔다 # SKIP
+ok 20 - tests/routes/admin.test.ts > P36 GET /users costs 병합 (D-05) > K6 행 단위 모양 위반은 그 행만 버림 · 서버 행 목록이 배열 아니면 그 서버만 # SKIP
+not ok 21 - tests/routes/admin.test.ts > P36 GET /users costs 병합 (D-05) > K7 relay budgetSync → GET /users 응답 budgetSync 가 같은 객체 · warn 없음 # time=20.35ms
+    ---
+    error:
+        name: "AssertionError"
+        message: "expected false to be true // Object.is equality"
+    at: "/Users/alex/repos/gh-radar/.claude/worktrees/agent-aa94fef2cf3a924e3/server/tests/routes/admin.test.ts:448:38"
+    actual: "false"
+    expected: "true"
+    ...
+ok 22 - tests/routes/admin.test.ts > P36 GET /users costs 병합 (D-05) > K8 모양 위반 항목만 버림(mode 밖 · stopReasons 배열 아님 · caughtUp 문자열 · kind 밖) · warn 1줄 droppedSync · 계좌 키 없음 # SKIP
+ok 23 - tests/routes/admin.test.ts > P36 GET /users costs 병합 (D-05) > K9 relay 응답에 budgetSync 없음 · 객체 아님(배열 · 문자열) → 응답에도 키 없음 # SKIP
+ok 24 - tests/routes/admin.test.ts > P36 GET /users costs 병합 (D-05) > K10 relay 실패 → costs null · budgetSync 없음(「확인 전」) # SKIP
+ok 25 - tests/routes/admin.test.ts > P36 GET /users costs 병합 (D-05) > K11 relay offline [KB117] → 개요 offlineServers [KB117] · 문자열 배열이 아니면 키 없음 # SKIP
+ok 26 - tests/routes/admin.test.ts > POST /api/admin/users — 사전 등록 · 승인 · 생성 > 이메일 trim · 소문자 → app_users upsert(onConflict email · updated_at) → 200 { ok, relayNotified: true } · 통보 1건(요청자) # SKIP
+ok 27 - tests/routes/admin.test.ts > POST /api/admin/users — 사전 등록 · 승인 · 생성 > 잘못된 role → 400 VALIDATION_FAILED · 쓰기 0 · 통보 0 # SKIP
+ok 28 - tests/routes/admin.test.ts > POST /api/admin/users — 사전 등록 · 승인 · 생성 > 이메일 형식 → 400 VALIDATION_FAILED · 쓰기 0 · 통보 0 # SKIP
+ok 29 - tests/routes/admin.test.ts > POST /api/admin/users — 사전 등록 · 승인 · 생성 > 빈 body → 400 VALIDATION_FAILED · 쓰기 0 · 통보 0 # SKIP
+ok 30 - tests/routes/admin.test.ts > POST /api/admin/users — 사전 등록 · 승인 · 생성 > 254자 초과 이메일 → 400 VALIDATION_FAILED · 쓰기 0 · 통보 0 # SKIP
+ok 31 - tests/routes/admin.test.ts > POST /api/admin/users — 사전 등록 · 승인 · 생성 > 본인 이메일을 admin 아닌 역할로 → 409 SELF_LOCKOUT (쓰기 0) # SKIP
+ok 32 - tests/routes/admin.test.ts > POST /api/admin/users — 사전 등록 · 승인 · 생성 > trader 토큰 → 403 (쓰기 0) # SKIP
+ok 33 - tests/routes/admin.test.ts > POST /api/admin/users — 사전 등록 · 승인 · 생성 > upsert 오류 → 500 DB_ERROR · 통보 0 # SKIP
+ok 34 - tests/routes/admin.test.ts > PATCH /api/admin/users/:email — 역할 변경 > 본인 role trader → 409 SELF_LOCKOUT # SKIP
+ok 35 - tests/routes/admin.test.ts > PATCH /api/admin/users/:email — 역할 변경 > 타인(경로 인코딩 · 대문자) → 소문자 키로 update → 200 · 통보 1건 # SKIP
+ok 36 - tests/routes/admin.test.ts > PATCH /api/admin/users/:email — 역할 변경 > 없는 이메일 → 404 NOT_FOUND · 통보 0 # SKIP
+ok 37 - tests/routes/admin.test.ts > PATCH /api/admin/users/:email — 역할 변경 > 잘못된 role · 잘못된 경로 이메일 → 400 VALIDATION_FAILED # SKIP
+ok 38 - tests/routes/admin.test.ts > PATCH /api/admin/users/:email — 어드민 메뉴 (quick 261121-n1b) > { adminMenus: [settlement, pnl, pnl] } → 200 · 저장 [pnl, settlement](고정 순서 · 중복 제거) · role 안 바뀜 · relay 0 # SKIP
+ok 39 - tests/routes/admin.test.ts > PATCH /api/admin/users/:email — 어드민 메뉴 (quick 261121-n1b) > { adminMenus: [] } → 200 · 저장 [] (전부 끄기) # SKIP
+ok 40 - tests/routes/admin.test.ts > PATCH /api/admin/users/:email — 어드민 메뉴 (quick 261121-n1b) > 본인(admin)에게 메뉴만 보내도 자기 잠금 아님 → 200 (role 이 없으면 SELF_LOCKOUT 검사 안 함) # SKIP
+ok 41 - tests/routes/admin.test.ts > PATCH /api/admin/users/:email — 어드민 메뉴 (quick 261121-n1b) > { adminMenus: [users] } · {} · { adminMenus: 문자열 } → 400 VALIDATION_FAILED · 쓰기 0 # SKIP
+ok 42 - tests/routes/admin.test.ts > PATCH /api/admin/users/:email — 어드민 메뉴 (quick 261121-n1b) > 없는 이메일 → 404 NOT_FOUND # SKIP
+ok 43 - tests/routes/admin.test.ts > PATCH /api/admin/users/:email — 어드민 메뉴 (quick 261121-n1b) > update 오류 → 500 DB_ERROR 「어드민 메뉴 변경에 실패했습니다.」 # SKIP
+ok 44 - tests/routes/admin.test.ts > DELETE /api/admin/users/:email — DMA 연결 없는 사용자 (DMA 있는 사용자는 admin-dma.test.ts) > 본인 → 409 SELF_LOCKOUT (삭제 0) # SKIP
+ok 45 - tests/routes/admin.test.ts > DELETE /api/admin/users/:email — DMA 연결 없는 사용자 (DMA 있는 사용자는 admin-dma.test.ts) > DMA 없는 사용자 → 삭제는 「dma_user_id is null」 조건 한 문장 → 200 { ok, deleted: true } · 통보 1건 # SKIP
+ok 46 - tests/routes/admin.test.ts > DELETE /api/admin/users/:email — DMA 연결 없는 사용자 (DMA 있는 사용자는 admin-dma.test.ts) > 없는 사용자 → 404 NOT_FOUND · 통보 0 # SKIP
+ok 47 - tests/routes/admin.test.ts > relay 통보 — best-effort (실패해도 쓰기는 200 · relay 60초 재적재가 따라잡는다) > relay 클라이언트 없음(env 미설정) → 200 · relayNotified: false # SKIP
+ok 48 - tests/routes/admin.test.ts > relay 통보 — best-effort (실패해도 쓰기는 200 · relay 60초 재적재가 따라잡는다) > relay 타임아웃(status 0) → 200 · relayNotified: false # SKIP
+ok 49 - tests/routes/admin.test.ts > relay 통보 — best-effort (실패해도 쓰기는 200 · relay 60초 재적재가 따라잡는다) > 실제 클라이언트 → 로컬 가짜 relay > POST /users → relay 에 POST /internal/admin/access/reload 1건 · x-admin-email = 요청자 · X-Relay-Secret # SKIP
+ok 50 - tests/routes/admin.test.ts > relay 통보 — best-effort (실패해도 쓰기는 200 · relay 60초 재적재가 따라잡는다) > 실제 클라이언트 → 로컬 가짜 relay > relay 500 → 200 · relayNotified: false + warn 로그(비밀 · 헤더 값 없음) # SKIP
+ok 51 - tests/routes/admin.test.ts > requireRelayAdmin — relay 의존 라우트(29-13)의 503 > 클라이언트가 없으면 503 RELAY_UNAVAILABLE · 있으면 그대로 # SKIP
+ok 52 - tests/routes/admin.test.ts > 로그 위생 (RESEARCH Pitfall 13) > 요청 바디 password · x-relay-secret 헤더 · 중첩 password 가 [REDACTED] # SKIP

@@ -431,6 +431,101 @@ describe("P36 GET /users costs 병합 (D-05)", () => {
     const costWarns = warn.mock.calls.filter((a) => (a[0] as { relay?: { op?: string } })?.relay?.op === "account-costs");
     expect(costWarns[0]![0]).toEqual({ relay: { op: "account-costs", status: 200, droppedServers: 1, droppedRows: 4 } });
   });
+
+  // ── Phase 45 (45-08 · 사실 10 · D-14 · D-15 · D-17) — account-costs 의 budgetSync · offline 통과 ──
+  const SYNC_KEY = "KB:37728502101";
+  const syncOn = { mode: "on", pausedAt: null, stopReasons: [], caughtUp: true };
+  const costWarnsOf = (warn: { mock: { calls: unknown[][] } }) =>
+    warn.mock.calls.filter((a) => (a[0] as { relay?: { op?: string } })?.relay?.op === "account-costs");
+
+  it("K7 relay budgetSync → GET /users 응답 budgetSync 가 같은 객체 · warn 없음", async () => {
+    const warn = vi.spyOn(logger, "warn");
+    const data = { servers: { KB120: [row] }, budgetSync: { [SYNC_KEY]: syncOn } };
+    const relay = makeFakeRelay((c) => (c.path === COSTS_PATH ? { status: 200, data } : undefined));
+    const { app } = makeApp({}, relay.client);
+    const res = await auth(request(app).get("/api/admin/users"));
+    expect(res.status).toBe(200);
+    expect("budgetSync" in res.body).toBe(true);
+    expect(res.body.budgetSync).toEqual({ [SYNC_KEY]: syncOn });
+    expect(kimCosts(res.body)).toMatchObject({ KB120: { budgetKrw: 99_000_000, budgetSource: "live" } });
+    expect(costWarnsOf(warn)).toHaveLength(0);
+  });
+
+  it("K8 모양 위반 항목만 버림(mode 밖 · stopReasons 배열 아님 · caughtUp 문자열 · kind 밖) · warn 1줄 droppedSync · 계좌 키 없음", async () => {
+    const warn = vi.spyOn(logger, "warn");
+    const stopped = {
+      mode: "stopped",
+      pausedAt: null,
+      stopReasons: [{ kind: "no_position", servers: ["KB117"] }],
+      caughtUp: false,
+    };
+    const paused = { mode: "paused", pausedAt: "2026-12-03T01:00:00.000Z", stopReasons: [], caughtUp: false };
+    const data = {
+      servers: { KB120: [row] },
+      budgetSync: {
+        [SYNC_KEY]: syncOn,
+        "KB:11111111111": stopped,
+        "KB:22222222222": paused,
+        "KB:90000000001": { ...syncOn, mode: "weird" },
+        "KB:90000000002": { ...syncOn, stopReasons: "no_position" },
+        "KB:90000000003": { ...syncOn, caughtUp: "true" },
+        "KB:90000000004": { ...stopped, stopReasons: [{ kind: "unknown_kind", servers: ["KB117"] }] },
+        "KB:90000000005": { ...stopped, stopReasons: [{ kind: "no_position", servers: [117] }] },
+        "KB:90000000006": { ...syncOn, pausedAt: 0 },
+        "KB:90000000007": null,
+      },
+    };
+    const relay = makeFakeRelay((c) => (c.path === COSTS_PATH ? { status: 200, data } : undefined));
+    const { app } = makeApp({}, relay.client);
+    const res = await auth(request(app).get("/api/admin/users"));
+    expect(res.status).toBe(200);
+    // stopReasons 원소 { kind: "no_position", servers: ["KB117"] } 는 그대로 통과.
+    expect(res.body.budgetSync).toEqual({ [SYNC_KEY]: syncOn, "KB:11111111111": stopped, "KB:22222222222": paused });
+    const warns = costWarnsOf(warn);
+    expect(warns).toHaveLength(1);
+    expect(warns[0]![0]).toEqual({
+      relay: { op: "account-costs", status: 200, droppedServers: 0, droppedRows: 0, droppedSync: 7 },
+    });
+    expect(JSON.stringify(warns)).not.toContain("9000000000");
+    expect(JSON.stringify(warns)).not.toContain("37728502101");
+  });
+
+  it("K9 relay 응답에 budgetSync 없음 · 객체 아님(배열 · 문자열) → 응답에도 키 없음", async () => {
+    for (const extra of [{}, { budgetSync: [] }, { budgetSync: "on" }, { budgetSync: null }]) {
+      const data = { servers: { KB120: [row] }, ...extra };
+      const relay = makeFakeRelay((c) => (c.path === COSTS_PATH ? { status: 200, data } : undefined));
+      const { app } = makeApp({}, relay.client);
+      const res = await auth(request(app).get("/api/admin/users"));
+      expect(res.status).toBe(200);
+      expect("budgetSync" in res.body).toBe(false);
+    }
+  });
+
+  it("K10 relay 실패 → costs null · budgetSync 없음(「확인 전」)", async () => {
+    const relay = makeFakeRelay((c) => (c.path === COSTS_PATH ? { status: 500, data: null } : undefined));
+    const { app } = makeApp({}, relay.client);
+    const res = await auth(request(app).get("/api/admin/users"));
+    expect(res.status).toBe(200);
+    expect(kimCosts(res.body)).toEqual({ KB120: null });
+    expect("budgetSync" in res.body).toBe(false);
+    expect("offlineServers" in res.body).toBe(false);
+  });
+
+  it("K11 relay offline [KB117] → 개요 offlineServers [KB117] · 문자열 배열이 아니면 키 없음", async () => {
+    let relay = makeFakeRelay((c) =>
+      c.path === COSTS_PATH ? { status: 200, data: { servers: { KB120: [row] }, offline: ["KB117"] } } : undefined,
+    );
+    let res = await auth(request(makeApp({}, relay.client).app).get("/api/admin/users"));
+    expect(res.body.offlineServers).toEqual(["KB117"]);
+    for (const offline of [[117], "KB117", { KB117: true }, ["KB117", null]]) {
+      relay = makeFakeRelay((c) =>
+        c.path === COSTS_PATH ? { status: 200, data: { servers: { KB120: [row] }, offline } } : undefined,
+      );
+      res = await auth(request(makeApp({}, relay.client).app).get("/api/admin/users"));
+      expect(res.status).toBe(200);
+      expect("offlineServers" in res.body).toBe(false);
+    }
+  });
 });
 
 // ============================================================
