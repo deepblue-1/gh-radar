@@ -1104,6 +1104,17 @@ function adminSnapshotOf(state: FakeAdminState): FakeAdminUsersSnapshotInput {
   };
 }
 
+/**
+ * Phase 45 시험 도움 — 서버 쪽 예수금 동기화 위치를 직접 바꾼다(87 을 내지 않는다 · relay 가 모르는 사이 서버 위치가 바뀐 것을
+ * 흉내 내 code 17 을 부르는 용도). 판정 로직은 `defaultAdminHandler` op 11 그대로다.
+ */
+export function setBudgetSyncPos(state: FakeAdminState, accountNo: string, epoch: string, seq: bigint): void {
+  const all = (state.budgetSyncPos ??= new Map());
+  const positions = all.get(accountNo) ?? new Map<string, bigint>();
+  positions.set(epoch, seq);
+  all.set(accountNo, positions);
+}
+
 /** 계좌 입력 → 7필드 완성본 (비교용 — op 3 멱등은 주문자 IP/MAC 까지 7필드 · gh-trade 인박스 261010 · 없음 = 빈 문자열). */
 function fullAccount(
   a: FakeAdminAccountInput,
