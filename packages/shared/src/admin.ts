@@ -212,6 +212,49 @@ export interface AdminAccountCostRow {
  */
 export interface AdminAccountCostsRaw {
   servers: Record<string, AdminAccountCostRow[]>;
+  /**
+   * 계좌별 서버 간 예수금 동기화 상태(Phase 45 · 사실 10) — 키 = `budgetSyncKey(broker, accountNo)` · 행이 없는 계좌는 「시작 전」.
+   * **키 자체가 없음 = relay 가 상태를 못 읽음(실패 · 옛 relay) → 화면 「확인 전」.** Supabase · relay 왕복을 늘리지 않고 이 응답에 싣는다.
+   */
+  budgetSync?: Record<string, AdminBudgetSyncAccount>;
+  /**
+   * 켜진 서버 중 admin 연결이 지금 끊겨 87 을 모르는 서버 키(Phase 45 · UI-SPEC 재량 4 — 화면 「서버 연결 안 됨」).
+   * 키 없음 = 모름(옛 relay).
+   */
+  offline?: string[];
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 서버 간 예수금 동기화(Phase 45) — relay 상태 · 계좌 키 · 게이트 code
+// ─────────────────────────────────────────────────────────────────────────────
+
+/** 계좌 동기화 모드 — off 시작 전 · on 켜짐 · paused 사람이 멈춤 · stopped 저절로 멈춤(이유 있음). */
+export type AdminBudgetSyncMode = "off" | "on" | "paused" | "stopped";
+
+/**
+ * 저절로 멈춘 이유 종류 — no_position 위치를 모름 · legacy_server op 11 을 모르는 구 서버 · same_epoch 같은 체결 기록 세대 ·
+ * relay_error relay 오류. 화면 문구는 webapp 이 UI-SPEC 문구 정본으로 고른다(여기는 종류만).
+ */
+export type AdminBudgetSyncStopKind = "no_position" | "legacy_server" | "same_epoch" | "relay_error";
+
+export interface AdminBudgetSyncStopReason {
+  kind: AdminBudgetSyncStopKind;
+  /** 관련 서버 키 · 등록 순. */
+  servers: string[];
+}
+
+/** relay 가 주는 계좌 하나의 동기화 상태(`AdminAccountCostsRaw.budgetSync` 의 값). */
+export interface AdminBudgetSyncAccount {
+  mode: AdminBudgetSyncMode;
+  /** 사람이 멈춘 시각(ISO) · 멈춤이 아니면 null. */
+  pausedAt: string | null;
+  /** 저절로 멈춘 이유 — relay 가 준 순서 그대로. */
+  stopReasons: AdminBudgetSyncStopReason[];
+  /**
+   * 모드 on 일 때 붙어 있는 대상 서버가 모두 출처 서버의 마지막 체결까지 받았는가 — relay 메모리 판정 · 모르면 false.
+   * 참일 때만 「값이 달라요」 를 띄운다(D-15 — 전달 중 수 초의 차이는 경고하지 않는다).
+   */
+  caughtUp: boolean;
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -302,6 +345,13 @@ export interface AdminUsersOverview {
   pending: AdminPendingUser[];
   serverOnly: AdminServerOnlyUser[];
   servers: AdminUsersRaw["servers"];
+  /**
+   * 계좌별 동기화 상태(Phase 45) — relay `account-costs` 의 `budgetSync` 를 그대로 넘긴다(키 = `budgetSyncKey`).
+   * 키 없음 = 상태를 못 읽음(「확인 전」 · `budgetSyncViewOf` 의 `unknown`).
+   */
+  budgetSync?: Record<string, AdminBudgetSyncAccount>;
+  /** admin 연결이 지금 끊긴 켜진 서버 키(relay `account-costs` 의 `offline` 그대로) · 키 없음 = 모름. */
+  offlineServers?: string[];
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -435,6 +485,46 @@ export interface AdminOrderServerResponse {
  */
 export interface AdminAccountBudgetBody {
   budgetKrw: number;
+}
+
+/**
+ * relay `PUT /internal/admin/accounts/:broker/:accountNo/budget`(Phase 45 · 계좌 단위 예수금 저장 · relay · Express 공용 바디).
+ * - `registered` = Express 가 DB 에서 고른 그 계좌의 active 등록 서버 키.
+ * - `only` = 이 서버들에만 보낸다(없으면 `registered` 전부).
+ * - `basis` = 화면이 계산에 쓴 값과 그 서버 — 동기화가 켜진 계좌면 relay 가 새 87 로 대조한다.
+ */
+export interface AdminAccountBudgetByAccountBody {
+  budgetKrw: number;
+  registered: string[];
+  only?: string[];
+  basis?: { serverKey: string; budgetKrw: number };
+}
+
+/** 위 요청의 응답 — 서버별 결과. */
+export interface AdminAccountBudgetByAccountResponse {
+  results: AdminServerResult[];
+}
+
+/** relay `POST …/budget-gate` 바디 — 그 계좌의 active 등록 서버 키(정산 반영 전 게이트 확인). */
+export interface AdminBudgetGateBody {
+  registered: string[];
+}
+
+/** 웹 → Express `POST /api/admin/accounts/:broker/:accountNo/budget-sync/baseline` — 기준점 값(원). */
+export interface AdminBudgetSyncBaselineBody {
+  budgetKrw: number;
+}
+
+/** Express → relay `POST /internal/admin/accounts/:broker/:accountNo/budget-sync/baseline` — 기준점 값 + active 등록 서버 키. */
+export interface AdminBudgetSyncBaselineRelayBody {
+  budgetKrw: number;
+  registered: string[];
+}
+
+/** 기준점 맞추기 응답 — 서버별 결과. */
+export interface AdminBudgetSyncBaselineResponse {
+  ok: true;
+  results: AdminServerResult[];
 }
 
 /**
@@ -661,8 +751,10 @@ export function diffServerAccounts(input: ServerAccountsDiffInput): ServerAccoun
  *     「서버 미지원」 — 웹 `saveResultViewOf`) · 10 · 11 도 실패.
  *   - op 10 SetLaunchTailProbe(quick-261107-l7w · gh-trade-70 합의) — code 0 만 ok · 같은 값 = code 0 「변경 없음」 · 범위 밖 ·
  *     구 서버(op 모름 「알 수 없는 명령입니다」)는 code 1.
+ *   - op 11 AdjustAccountBudget(Phase 45 · gh-trade 인박스 261203-budget-sync-op11) — code 0 만 ok · 14 ~ 17(위치 없음 · 같은 epoch ·
+ *     저널 없음 · 위치 불일치)과 구 서버 code 1 은 실패.
  */
-export function interpretAdminResult(op: 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10, code: number): "ok" | "failed" {
+export function interpretAdminResult(op: 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11, code: number): "ok" | "failed" {
   if (code === 0) return "ok";
   if (op === 4 && code === 8) return "ok";
   if (op === 2 && code === 4) return "ok";
@@ -1020,6 +1112,8 @@ function timeDesc(a: string, b: string): number {
  *
  * `costs`(Phase 36 · D-05) = relay 87 캐시의 예수금 · 비용률 + 67 live 예수금(`GET /internal/admin/account-costs`) — 같은 규칙으로
  * 계좌마다 `costs` 를 채운다(null/생략 = 전부 null). 칩 · drift 판정은 costs 유무와 무관하다(D-04).
+ *
+ * Phase 45: `costs.budgetSync` 가 객체면 `budgetSync` 로, `costs.offline` 이 배열이면 `offlineServers` 로 그대로 넘긴다(없으면 키 없음).
  */
 export function deriveAdminUsersOverview(
   raw: AdminUsersRaw,
@@ -1051,6 +1145,9 @@ export function deriveAdminUsersOverview(
       .sort((a, b) => timeDesc(a.signedUpAt, b.signedUpAt)),
     serverOnly: serverOnlyUsers(raw, idx),
     servers: raw.servers,
+    // Phase 45 — relay 상태를 그대로 넘긴다. 키가 없으면 개요에도 키가 없다(「확인 전」 · 빈 값으로 채우지 않는다).
+    ...(costs?.budgetSync != null && typeof costs.budgetSync === "object" ? { budgetSync: costs.budgetSync } : {}),
+    ...(Array.isArray(costs?.offline) ? { offlineServers: costs.offline } : {}),
   };
 }
 
@@ -1147,4 +1244,125 @@ export function deriveAdminServersOverview(
         .sort(compareRegistryServers),
     })),
   };
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 서버 간 예수금 동기화 판정(Phase 45 · D-14 · D-15 · D-18 · UI-SPEC 「상태 판정표」)
+//   계좌 시트 블록 · 목록 행 칩 · (정산은 settlement.ts 가 같은 키로) 한 벌을 쓴다.
+//   판정은 상태 종류 · 숫자만 돌려준다 — 화면 문구는 webapp 이 UI-SPEC 문구 정본으로 고른다.
+// ─────────────────────────────────────────────────────────────────────────────
+
+/**
+ * 계좌 동기화 상태 맵의 키 — `${증권사}:${정규화 계좌번호}`. relay(상태를 실음) · webapp(블록 · 행 칩) · 정산이 같은 키를 쓴다.
+ * 계좌번호는 구분 기호 `-` 를 뺀 뒤 `normalizeAccountNo`(앞뒤 공백 · 앞 0) — 화면에 하이픈을 넣어 보이는 번호도 같은 키가 된다.
+ * `normalizeAccountNo` 자체는 gh-trade 이식본이라 바꾸지 않는다.
+ */
+export function budgetSyncKey(broker: DmaBroker, accountNo: string): string {
+  return `${broker}:${normalizeAccountNo(accountNo.replace(/-/g, ""))}`;
+}
+
+/**
+ * 게이트 거절 code(relay · Express 409 · 웹 `errorCode` 분기 — **문장 대조 금지** · 검토 Warning 3).
+ * BUSY = 방금 체결 · 전달 중 · NOT_READY = 체결 기록을 아직 확인 못 함. 둘 다 「어느 서버에도 안 감」 이다.
+ */
+export const ADMIN_BUDGET_SYNC_BUSY = "BUDGET_SYNC_BUSY" as const;
+export const ADMIN_BUDGET_SYNC_NOT_READY = "BUDGET_SYNC_NOT_READY" as const;
+
+/** 게이트 거절 code 둘 중 하나인가 — server 는 둘 다 「어느 서버에도 안 감」 으로 다루고, 웹은 code 로 문구를 고른다. */
+export function isBudgetSyncGateCode(
+  code: unknown,
+): code is typeof ADMIN_BUDGET_SYNC_BUSY | typeof ADMIN_BUDGET_SYNC_NOT_READY {
+  return code === ADMIN_BUDGET_SYNC_BUSY || code === ADMIN_BUDGET_SYNC_NOT_READY;
+}
+
+/**
+ * 블록 상태 — none 대상 아님(블록 없음) · unknown 확인 전 · off 시작 전 · on 켜짐(전달 중 포함) · diverged 값이 달라요 ·
+ * paused 사람이 멈춤 · stopped 저절로 멈춤. 「시작 전」 의 값 같음 / 다름 두 갈래는 `sameValues` 로 가른다(합쳐 9종).
+ */
+export type BudgetSyncStatus = "none" | "unknown" | "off" | "on" | "diverged" | "paused" | "stopped";
+
+export interface BudgetSyncViewInput {
+  /**
+   * relay 상태 — `undefined` = 상태 맵을 못 읽음(「확인 전」) · `null` = 맵은 읽었는데 그 계좌 행이 없음(「시작 전」).
+   * 호출부는 `overview.budgetSync === undefined ? undefined : (overview.budgetSync[budgetSyncKey(…)] ?? null)` 로 만든다.
+   */
+  state: AdminBudgetSyncAccount | null | undefined;
+  /** 그 계좌의 active 등록 서버 · 등록 순. budgetKrw null = 값 모름 · 0 = 미설정(아는 값 0). connected false = admin 연결 끊김. */
+  servers: { serverKey: string; budgetKrw: number | null; connected: boolean }[];
+  /** 유효 주문 서버 — 기존 `resolveEffectiveOrderServer` 결과(새 판정을 만들지 않는다). 정할 수 없으면 null. */
+  orderServer: string | null;
+}
+
+export interface BudgetSyncView {
+  status: BudgetSyncStatus;
+  orderServer: string | null;
+  /** 입력 서버를 주문 서버 먼저 · 나머지 등록 순으로 다시 늘어놓은 것. */
+  servers: BudgetSyncViewInput["servers"];
+  /** 붙어 있고 값을 아는 서버가 모두 주문 서버 값과 같은가 — 기준(주문 서버 값)을 모르면 true(경고하지 않는다). */
+  sameValues: boolean;
+  /** 주문 서버와 값이 다른 서버(등록 순) · deltaKrw = 그 서버 − 주문 서버. */
+  differs: { serverKey: string; budgetKrw: number; deltaKrw: number }[];
+  /** paused 일 때만 그 시각 · 그 밖 null. */
+  pausedAt: string | null;
+  /** stopped 일 때만 relay 가 준 이유(순서 · 서버 키 그대로) · 그 밖 빈 배열. */
+  stopReasons: AdminBudgetSyncStopReason[];
+}
+
+/**
+ * 계좌 시트 「서버 간 동기화」 블록 판정(UI-SPEC 상태 판정표). 평가 순서: **none → unknown → 모드**.
+ *
+ * 1. 대상 아님(`none`) — 등록 서버 2대 미만이거나 예수금 값이 0 보다 큰 서버가 없다. 상태를 못 읽어도 none 이 먼저다.
+ * 2. 상태 맵을 못 읽음(`state === undefined`) → `unknown`(「확인 전」).
+ * 3. 행 없음(`null`) · 모드 off → `off`(시작 전) · 모드 on → 따라잡았고(`caughtUp`) 값이 다르면 `diverged`, 아니면 `on`
+ *    (전달 중 수 초의 차이는 경고하지 않는다 · D-15) · paused → `paused` · stopped → `stopped`.
+ *
+ * 값 비교(`sameValues` · `differs`)는 상태와 무관하게 늘 계산한다 — 멈춤 · 확인 전 상태에서도 화면이 다른 값 글자색을 칠한다.
+ * 붙어 있고(`connected`) 값을 아는(`budgetKrw !== null`) 서버만 주문 서버 값과 견준다(끊긴 서버는 돌아온 뒤 대조 · D-09).
+ * 예수금 0 은 아는 값 0 이다. 주문 서버가 없거나 · 목록에 없거나 · 끊겼거나 · 값을 모르면 기준이 없으므로 `sameValues` true ·
+ * `differs` 빈 배열(경고하지 않는다).
+ */
+export function budgetSyncViewOf(input: BudgetSyncViewInput): BudgetSyncView {
+  const { state, servers } = input;
+  const order = input.orderServer !== null ? servers.find((s) => s.serverKey === input.orderServer) : undefined;
+  const ordered = order ? [order, ...servers.filter((s) => s !== order)] : [...servers];
+
+  const differs: BudgetSyncView["differs"] = [];
+  if (order && order.connected && order.budgetKrw !== null) {
+    const base = order.budgetKrw;
+    for (const s of servers) {
+      if (s === order || !s.connected || s.budgetKrw === null) continue;
+      if (s.budgetKrw !== base) differs.push({ serverKey: s.serverKey, budgetKrw: s.budgetKrw, deltaKrw: s.budgetKrw - base });
+    }
+  }
+  const sameValues = differs.length === 0;
+
+  const isTarget = servers.length >= 2 && servers.some((s) => s.budgetKrw !== null && s.budgetKrw > 0);
+  let status: BudgetSyncStatus;
+  if (!isTarget) status = "none";
+  else if (state === undefined) status = "unknown";
+  else if (state === null || state.mode === "off") status = "off";
+  else if (state.mode === "on") status = state.caughtUp && !sameValues ? "diverged" : "on";
+  else status = state.mode;
+
+  return {
+    status,
+    orderServer: input.orderServer,
+    servers: ordered,
+    sameValues,
+    differs,
+    pausedAt: status === "paused" ? (state?.pausedAt ?? null) : null,
+    stopReasons: status === "stopped" ? (state?.stopReasons ?? []) : [],
+  };
+}
+
+/** 목록 행 칩(UI-SPEC ④) — 값이 달라요 · 사람이 멈춤 · 저절로 멈춤만. 멈춘 계좌는 값이 달라도 멈춤 칩만(상태가 하나라서). */
+export function budgetSyncRowChipOf(view: BudgetSyncView):"diverged" | "paused" | "stopped" | null {
+  switch (view.status) {
+    case "diverged":
+    case "paused":
+    case "stopped":
+      return view.status;
+    default:
+      return null;
+  }
 }

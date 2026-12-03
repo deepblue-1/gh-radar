@@ -28,7 +28,7 @@
  */
 import { describe, expect, it } from "vitest";
 
-import type { AdminAccountCostRow, AdminAccountCostsRaw } from "../admin";
+import { budgetSyncKey, type AdminAccountCostRow, type AdminAccountCostsRaw, type AdminBudgetSyncAccount } from "../admin";
 import {
   buildSettlementAccounts,
   carryBasisLabel,
@@ -397,6 +397,81 @@ describe("buildSettlementAccounts (D-04)", () => {
       NOW,
     );
     expect(accounts[2]).toMatchObject({ state: "unset", budgetKrw: null, readAt: at });
+  });
+
+  describe("Phase 45 — 동기화 칸 sync · syncTarget · 따라잡음일 때만 mismatch (D-17 · D-19)", () => {
+    const twoServers: SettlementRawAccount = {
+      accKey: "kbG",
+      broker: "KB",
+      accountNo: "1001",
+      name: "",
+      links: [
+        {
+          dmaUserId: "a01",
+          servers: [
+            { serverKey: "KB120", state: "active", isOrder: false },
+            { serverKey: "KB121", state: "active", isOrder: false },
+          ],
+        },
+      ],
+    };
+    const raw2 = () => raw({ accounts: [twoServers, accountOf("kyH", "KYOBO", "2001", "KYOBO119")] });
+    const DIFF = { KB120: [costRow("a01", "1001", 845_000_000)], KB121: [costRow("a01", "1001", 840_000_000)] };
+    const sync = (s: Partial<AdminBudgetSyncAccount>): Record<string, AdminBudgetSyncAccount> => ({
+      [budgetSyncKey("KB", "1001")]: { mode: "on", pausedAt: null, stopReasons: [], caughtUp: false, ...s },
+    });
+    const kbG = (costs: AdminAccountCostsRaw | null) => buildSettlementAccounts(raw2(), costs, NOW).accounts[0];
+
+    it("모드 on · 따라잡지 않음 · 값 다름 → sync on · mismatch false(전달 중 수 초에는 뜨지 않는다)", () => {
+      expect(kbG({ servers: DIFF, budgetSync: sync({}) })).toMatchObject({ state: "known", sync: "on", mismatch: false });
+    });
+
+    it("모드 on · 따라잡음 · 값 다름 → mismatch true", () => {
+      expect(kbG({ servers: DIFF, budgetSync: sync({ caughtUp: true }) })).toMatchObject({ sync: "on", mismatch: true });
+    });
+
+    it("모드 paused · stopped → sync off · 값 다르면 mismatch true", () => {
+      expect(kbG({ servers: DIFF, budgetSync: sync({ mode: "paused", pausedAt: NOW }) })).toMatchObject({ sync: "off", mismatch: true });
+      expect(kbG({ servers: DIFF, budgetSync: sync({ mode: "stopped" }) })).toMatchObject({ sync: "off", mismatch: true });
+    });
+
+    it("맵은 있는데 그 계좌 행 없음 → sync off · 지금 규칙", () => {
+      expect(kbG({ servers: DIFF, budgetSync: {} })).toMatchObject({ sync: "off", mismatch: true });
+    });
+
+    it("costs 에 budgetSync 없음 · costs null → sync unknown · mismatch 지금 규칙 그대로(UI E8 error)", () => {
+      expect(kbG({ servers: DIFF })).toMatchObject({ sync: "unknown", mismatch: true });
+      expect(kbG(null)).toMatchObject({ sync: "unknown", mismatch: false });
+    });
+
+    it("active 등록 서버 2대 → syncTarget true · 1대 → false · 대응 없는 계좌 → false", () => {
+      const { accounts } = buildSettlementAccounts(raw2(), { servers: DIFF, budgetSync: {} }, NOW);
+      expect(accounts[0]).toMatchObject({ accKey: "kbG", syncTarget: true });
+      expect(accounts[1]).toMatchObject({ accKey: "kyH", syncTarget: false });
+      expect(accounts[3]).toMatchObject({ accKey: "kbH", syncTarget: false, sync: "off" });
+    });
+
+    it("syncTarget 은 연결 사용자 합집합 · removing 은 빼고 센다", () => {
+      const acc: SettlementRawAccount = {
+        ...twoServers,
+        links: [
+          { dmaUserId: "a01", servers: [{ serverKey: "KB120", state: "active", isOrder: false }] },
+          {
+            dmaUserId: "b02",
+            servers: [
+              { serverKey: "KB120", state: "active", isOrder: false },
+              { serverKey: "KB121", state: "removing", isOrder: false },
+            ],
+          },
+        ],
+      };
+      expect(buildSettlementAccounts(raw({ accounts: [acc] }), null, NOW).accounts[0]).toMatchObject({ syncTarget: false });
+      const acc2: SettlementRawAccount = {
+        ...acc,
+        links: [acc.links[0]!, { dmaUserId: "b02", servers: [{ serverKey: "KB121", state: "active", isOrder: false }] }],
+      };
+      expect(buildSettlementAccounts(raw({ accounts: [acc2] }), null, NOW).accounts[0]).toMatchObject({ syncTarget: true });
+    });
   });
 });
 

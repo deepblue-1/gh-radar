@@ -10,6 +10,7 @@ import {
   type AdminAccountCostRow,
   type AdminAccountCostsRaw,
   type AdminAccountFields,
+  type AdminBudgetSyncAccount,
   type AdminIntentRow,
   type AdminOrderEndpointRow,
   type AdminOrderEndpointsRaw,
@@ -496,6 +497,40 @@ describe("P36 costs 병합 (D-05 · D-04)", () => {
       ov.users.map((u) => ({ servers: u.servers, accounts: u.accounts.map((a) => a.servers), count: u.accountCount }));
     expect(chipsOf(withC)).toEqual(chipsOf(without));
     expect(withC.serverOnly).toEqual(without.serverOnly);
+  });
+});
+
+describe("P45 동기화 상태 · 끊긴 서버 통과 (사실 10 · 재량 — 상태를 웹으로)", () => {
+  const BUDGET_SYNC: Record<string, AdminBudgetSyncAccount> = {
+    "KB:1234567": { mode: "on", pausedAt: null, stopReasons: [], caughtUp: true },
+    "KB:2345678": {
+      mode: "stopped",
+      pausedAt: null,
+      stopReasons: [{ kind: "relay_error", servers: ["KB121"] }],
+      caughtUp: false,
+    },
+  };
+
+  it("costs.budgetSync → 개요 budgetSync 가 같은 객체", () => {
+    const ov = deriveAdminUsersOverview(raw(), null, { servers: {}, budgetSync: BUDGET_SYNC });
+    expect(ov.budgetSync).toBe(BUDGET_SYNC);
+  });
+
+  it("빈 맵도 그대로(상태를 읽었고 켜진 계좌가 없음)", () => {
+    const ov = deriveAdminUsersOverview(raw(), null, { servers: {}, budgetSync: {} });
+    expect(ov.budgetSync).toEqual({});
+  });
+
+  it("costs 에 키가 없거나 costs null · 생략 → 개요에 budgetSync 키 없음(「확인 전」)", () => {
+    expect(deriveAdminUsersOverview(raw(), null, { servers: {} })).not.toHaveProperty("budgetSync");
+    expect(deriveAdminUsersOverview(raw(), null, null)).not.toHaveProperty("budgetSync");
+    expect(deriveAdminUsersOverview(raw())).not.toHaveProperty("budgetSync");
+  });
+
+  it("costs.offline → 개요 offlineServers · 없으면 키 없음", () => {
+    expect(deriveAdminUsersOverview(raw(), null, { servers: {}, offline: ["KB117"] }).offlineServers).toEqual(["KB117"]);
+    expect(deriveAdminUsersOverview(raw(), null, { servers: {} })).not.toHaveProperty("offlineServers");
+    expect(deriveAdminUsersOverview(raw(), null, null)).not.toHaveProperty("offlineServers");
   });
 });
 

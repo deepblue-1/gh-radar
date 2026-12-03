@@ -1,5 +1,6 @@
 import {
   accountCostOf,
+  budgetSyncKey,
   indexAccountCosts,
   normalizeAccountNo,
   type AdminAccountCost,
@@ -137,13 +138,35 @@ export interface SettlementRawRead {
   readAt: string;
 }
 
-/** 예수금 반영을 못 한 이유 — unreachable 지금 값 모름 · below_one 목표 1원 미만 · no_server 보낼 서버 없음 · failed · timeout. */
-export type SettlementPendReason = "unreachable" | "below_one" | "no_server" | "failed" | "timeout";
+/**
+ * 예수금 반영을 못 한 이유 — unreachable 지금 값 모름 · below_one 목표 1원 미만 · no_server 보낼 서버 없음 · failed · timeout.
+ *
+ * Phase 45(D-07 ① · D-06 · 검토 Warning 3) — DB 는 자유 jsonb 라 마이그레이션 없음 · 기존 사유 · 기존 기록은 그대로 읽힌다:
+ * - `sync_busy` — 게이트에 거절(방금 체결 · 전달 중) · 어느 서버에도 안 감 · 목표값 null.
+ * - `sync_not_ready` — 게이트에 거절(체결 기록을 아직 확인 못 함) · 뜻과 다시 반영 계산은 `sync_busy` 와 같고 화면 사유 문장만 다르다.
+ * - `partial` — 일부 서버만 받음 · `servers: { ok, missed }` 를 남긴다(D-07 ②).
+ */
+export type SettlementPendReason =
+  | "unreachable"
+  | "below_one"
+  | "no_server"
+  | "failed"
+  | "timeout"
+  | "sync_busy"
+  | "sync_not_ready"
+  | "partial";
+
+/** 게이트에 거절되어 어느 서버에도 닿지 않은 미반영인가 — server 다시 반영(목표값 대조 없이 지금 값 ± 금액) · 웹 안내 줄이 같은 판정을 쓴다. */
+export function isGateRejectedPend(reason: SettlementPendReason): boolean {
+  return reason === "sync_busy" || reason === "sync_not_ready";
+}
 
 export interface SettlementPendEntry {
   deltaKrw: number;
   targetKrw: number | null;
   reason: SettlementPendReason;
+  /** `partial` 일 때 받은 서버(ok) · 못 받은 서버(missed) 키 · 등록 순. 그 밖 사유에는 없다. */
+  servers?: { ok: string[]; missed: string[] };
 }
 
 export type SettlementPend = Partial<Record<SettlementAccKey, SettlementPendEntry>>;
@@ -219,8 +242,18 @@ export interface SettlementAccountView {
   /** unset 이면 null. */
   budgetKrw: number | null;
   readAt: string | null;
-  /** 다른 (사용자, 서버) 자리의 예수금이 다르다(known 일 때만). */
+  /**
+   * 다른 (사용자, 서버) 자리의 예수금이 다르다(known 일 때만). Phase 45(D-17): 동기화가 켜진 계좌는 relay 가 따라잡았다고 할 때만
+   * 참이다 — 전달 중 수 초의 차이로 「서버마다 예수금이 다름」 줄을 띄우지 않는다.
+   */
   mismatch: boolean;
+  /**
+   * 서버 간 예수금 동기화(Phase 45 · D-17 · D-19 · UI-SPEC ⑤ ⑦) — on 켜짐(값이 다름 포함) · off 켜지지 않음(시작 전 · 멈춤) ·
+   * unknown 상태를 못 받음(켜지지 않은 계좌처럼 지금 규칙 그대로). 선택 칸(옛 픽스처 호환) — `buildSettlementAccounts` 는 늘 채운다.
+   */
+  sync?: "on" | "off" | "unknown";
+  /** active 등록 서버(연결 사용자 합집합)가 2대 이상 — 「계좌 메뉴에서 기준점 맞추기 ›」 링크 조건(상태와 무관 · UI E8 error). */
+  syncTarget?: boolean;
 }
 
 export interface SettlementView {
@@ -265,6 +298,13 @@ export interface SettlementWriteResponse {
   pend: SettlementPend;
   unreverted?: SettlementAccKey[];
   message?: string;
+  /**
+   * 이번 요청에서 게이트에 거절된 계좌가 있고 그 code 가 `BUDGET_SYNC_BUSY`(방금 체결 · 전달 중)면 true — 웹 「다시 반영도 거절」
+   * 문구 분기용(문장 대조 금지 · Phase 45).
+   */
+  syncBusy?: boolean;
+  /** 같은 자리에서 code 가 `BUDGET_SYNC_NOT_READY`(체결 기록을 아직 확인 못 함)면 true. */
+  syncNotReady?: boolean;
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -352,6 +392,8 @@ export function settlementBudgetOf(
  *   음수(실현손익으로 깎인 실제 손실 상태)도 known 이다 — 「미설정」 으로 바꾸면 손실이 「설정 안 됨」 으로 보인다(IN-03).
  *   DB 기록은 라우트가 음수를 빼고 남긴다(`settlement_budget_reads` CHECK ≥ 0).
  * - 못 읽음 → DB 의 마지막 값 — 0 보다 크면 stale(그 값 · 그 시각) · 0 이면 unset(그 시각) · 없으면 unset(시각 없음).
+ * - Phase 45(D-17 · D-19): `sync` = `costs.budgetSync` 가 없으면 unknown · 그 계좌 행이 없거나 모드가 on 이 아니면 off · on 이면 on.
+ *   `mismatch` = 기존 판정 && (sync 가 on 이 아니거나 relay 가 따라잡았다고 함). `syncTarget` = 연결 사용자들의 active 등록 서버 합집합 ≥ 2.
  */
 export function buildSettlementAccounts(
   raw: SettlementRaw,
@@ -359,13 +401,22 @@ export function buildSettlementAccounts(
   nowIso: string,
 ): { accounts: SettlementAccountView[]; reads: SettlementRawRead[] } {
   const reads: SettlementRawRead[] = [];
+  const syncMap = costs?.budgetSync;
   const accounts = SETTLEMENT_ACCOUNTS.map((def): SettlementAccountView => {
-    const base = { accKey: def.key, label: def.label, owner: def.owner, pool: def.pool };
     const acc = raw.accounts.find((a) => a.accKey === def.key);
+    const syncState = acc && syncMap ? syncMap[budgetSyncKey(acc.broker, acc.accountNo)] : undefined;
+    const sync: NonNullable<SettlementAccountView["sync"]> =
+      syncMap == null ? "unknown" : syncState?.mode === "on" ? "on" : "off";
+    const activeServers = new Set(
+      (acc?.links ?? []).flatMap((l) => l.servers.filter((s) => s.state === "active").map((s) => s.serverKey)),
+    );
+    const base = { accKey: def.key, label: def.label, owner: def.owner, pool: def.pool, sync, syncTarget: activeServers.size >= 2 };
     if (!acc) return { ...base, state: "unset", budgetKrw: null, readAt: null, mismatch: false };
 
     const pick = settlementBudgetOf(acc, raw.registry, costs);
     if (pick.state === "known") {
+      // 켜진 계좌는 따라잡았을 때만 「서버마다 예수금이 다름」(전달 중 수 초에는 뜨지 않는다 · D-17).
+      const mismatch = pick.mismatch && (sync !== "on" || syncState?.caughtUp === true);
       reads.push({
         accKey: def.key,
         budgetKrw: pick.budgetKrw,
@@ -374,7 +425,7 @@ export function buildSettlementAccounts(
         readAt: nowIso,
       });
       return pick.budgetKrw !== 0
-        ? { ...base, state: "known", budgetKrw: pick.budgetKrw, readAt: nowIso, mismatch: pick.mismatch }
+        ? { ...base, state: "known", budgetKrw: pick.budgetKrw, readAt: nowIso, mismatch }
         : { ...base, state: "unset", budgetKrw: null, readAt: nowIso, mismatch: false };
     }
 
@@ -908,6 +959,16 @@ export function nowBudgetsOfReads(reads: readonly Pick<SettlementRawRead, "accKe
   return now;
 }
 
+/** 계좌별 이번 읽기의 출처 서버 키(Phase 45 · 부분 반영 판정 입력). 출처를 모르는 계좌는 키가 없다. */
+export type SettlementNowSources = Partial<Record<SettlementAccKey, string>>;
+
+/** server — 이번 요청에서 relay 로 읽은 값의 출처 서버. `serverKey` 가 문자열인 읽기만(null 은 뺀다). */
+export function nowSourcesOfReads(reads: readonly Pick<SettlementRawRead, "accKey" | "serverKey">[]): SettlementNowSources {
+  const out: SettlementNowSources = {};
+  for (const r of reads) if (typeof r.serverKey === "string") out[r.accKey] = r.serverKey;
+  return out;
+}
+
 /** webapp — 화면 응답에서 이번 조회 때 읽은(known) 계좌만. 못 읽어 마지막 값을 보이는(stale) 계좌는 넣지 않는다. */
 export function nowBudgetsOfAccounts(accounts: readonly SettlementAccountView[]): SettlementNowBudgets {
   const now: SettlementNowBudgets = {};
@@ -929,13 +990,39 @@ export interface SettlementPendReconcile {
  * 목표값 대조(Pitfall 2 · CR-01) — op 6 은 「값 설정」 이라 timeout · 결과 기록 실패는 「들어갔는지 모름」 이다. 저장 때 남긴
  * 목표값(`targetKrw`)과 지금 값이 같으면 실제로 들어간 것으로 보고 pend 에서 뺀다. 목표값이 없는 항목(보내지 않음 — 못 읽음 ·
  * 1원 미만 · 서버 없음)은 늘 안 들어간 것이다. 다시 반영 · 고치기 · 지우기 · 정산 취소가 모두 이 한 판정을 쓴다.
+ *
+ * Phase 45(D-07 ① ② ③) — 네 소비처(다시 반영 · 고치기 · 지우기 · 정산 취소)가 같은 선택 인자 `sources` 를 넘긴다:
+ * - 게이트 거절(`sync_busy` · `sync_not_ready`)은 어느 서버에도 안 갔으므로 늘 안 들어간 것이다(`sources` 와 무관).
+ * - `partial` 이고 `sources` 가 주어지면 **기록된 사실로** 판정한다 — 이번 읽기의 출처 서버가 `servers.ok` 에 있으면 들어감 ·
+ *   `missed` 에 있으면 안 들어감 · 출처를 모르거나 어디에도 없거나 기록이 없으면 모름(남김). 체결로 값이 움직여도 흔들리지 않는다.
+ * - `sources` 를 안 주면 지금처럼 목표값 대조. `partial` 이 아닌 항목(목표값 있는 `failed` · `timeout` = 「보냈는데 결과 기록만
+ *   실패」 포함)은 Phase 44 규칙 그대로다(D-07 ③).
+ * 다시 반영은 `partial` 을 이 판정 전에 따로 뺀다(45-08 `retryPartial` — 못 받은 서버에만 받은 서버 값을 맞춘다).
  */
-export function reconcilePend(pend: SettlementPend, now: SettlementNowBudgets): SettlementPendReconcile {
+export function reconcilePend(
+  pend: SettlementPend,
+  now: SettlementNowBudgets,
+  sources?: SettlementNowSources,
+): SettlementPendReconcile {
   const out: SettlementPend = {};
   const landed: SettlementAccKey[] = [];
   const unknown: SettlementAccKey[] = [];
   for (const acc of pendAccKeys(pend)) {
     const e = pend[acc]!;
+    if (isGateRejectedPend(e.reason)) {
+      out[acc] = e;
+      continue;
+    }
+    if (e.reason === "partial" && sources !== undefined) {
+      const src = sources[acc];
+      if (src !== undefined && e.servers?.ok.includes(src)) {
+        landed.push(acc);
+        continue;
+      }
+      if (src === undefined || !e.servers?.missed.includes(src)) unknown.push(acc);
+      out[acc] = e;
+      continue;
+    }
     if (e.targetKrw !== null) {
       const v = now[acc];
       if (v === undefined) unknown.push(acc);
@@ -953,14 +1040,15 @@ export function reconcilePend(pend: SettlementPend, now: SettlementNowBudgets): 
  * 목표값 대조를 거친 `appliedEffect` — 그 거래로 지금 예수금에 들어가 있는 증감. 들어간 것으로 판정한 계좌는 「들어감」 으로 센다.
  * `unknownApplied` 가 true 면 들어갔는지 모르는 계좌도 「들어갔을 수 있음」 으로 센다 — 지우기 · 정산 취소는 그 계좌를 되돌림에
  * 넣어 「읽지 못해 되돌릴 수 없어요」(D-30)로 막고, 확인 창은 반영 상자를 보인다. 고치기 · 미리 보기는 false(기본).
+ * `sources`(Phase 45)는 `reconcilePend` 에 그대로 넘긴다 — `partial` 항목을 출처 서버로 판정한다.
  */
 export function appliedEffectAt(
   row: Pick<SettlementLedgerRow, "kind" | "fromAcc" | "toAcc" | "amountKrw" | "reflect" | "pend"> | null,
   now: SettlementNowBudgets,
-  opts: { unknownApplied?: boolean } = {},
+  opts: { unknownApplied?: boolean; sources?: SettlementNowSources } = {},
 ): SettlementEffect {
   if (!row) return {};
-  const r = reconcilePend(row.pend, now);
+  const r = reconcilePend(row.pend, now, opts.sources);
   let pend = r.pend;
   if (opts.unknownApplied && r.unknown.length > 0) {
     pend = { ...pend };
