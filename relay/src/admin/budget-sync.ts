@@ -373,6 +373,12 @@ export class BudgetSync {
     };
   }
 
+  /** 예수금 쓰기 직전 밀기(45-06 T2) — 골격. */
+  async prepareWrite(broker: DmaBroker, accountNo: string): Promise<void> {
+    void broker;
+    void accountNo;
+  }
+
   close(): void {
     this.#closed = true;
     this.#targets.clear();
