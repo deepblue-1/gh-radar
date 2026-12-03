@@ -528,6 +528,55 @@ export function assertRevertable(
   throw new ApiError(409, "REVERT_UNREADABLE", message);
 }
 
+/**
+ * D-08 「지우기 전에 확인」(Phase 45 · A-4 재량) — 지우기 · 정산 취소에서 예수금을 되돌릴 계좌(block 없는 계획)마다 relay 게이트
+ * 사전 확인(`POST …/budget-gate` · 바디 `{ registered }` · 쓰기 없음)을 **병렬**로 부르고, 하나라도 409 `BUDGET_SYNC_BUSY` 면
+ * 409 `BUDGET_SYNC_BUSY`(UI-SPEC ⑧), BUSY 없이 409 `BUDGET_SYNC_NOT_READY` 가 있으면 409 `BUDGET_SYNC_NOT_READY`(보충 N5 · N6)를
+ * 던진다 — 지우기 · 취소 RPC 0 · relay 쓰기 0. 그 밖의 결과(200 · relay 없음 · 5xx · 다른 409 · throw)는 막지 않는다(되돌림이
+ * 실패하면 기존 「예수금은 되돌리지 못했어요」 경로). 사전 확인과 실제 되돌림 사이에 체결이 끼어 되돌림만 거절되는 좁은 경합도 그
+ * 경로로 떨어진다(잔여 위험). `REVERT_UNREADABLE`(`assertRevertable`)이 이것보다 먼저 판정된다 — 호출 순서는 라우트가 지킨다.
+ * relay 게이트가 위치 없음을 만나면 사전 확인도 그 계좌 멈춤을 기록한다(45-16 — 의도).
+ * `read` 는 같은 읽기 한 벌에서 나온 계획임을 시그니처로 묶는다(호출부가 다른 읽기의 계획을 넘기지 않게).
+ */
+export async function assertGateOpen(
+  req: Request,
+  read: SettlementRead,
+  plan: readonly ReflectPlanItem[],
+  verb: "지워요" | "취소해요",
+): Promise<void> {
+  const relay = req.app.locals.relayAdmin as RelayAdminClient | undefined;
+  const targets = plan.filter((it) => it.block === null && it.targetKrw !== null);
+  if (!relay || targets.length === 0) return;
+  const codes = await Promise.all(
+    targets.map(async (it): Promise<GateCode | null> => {
+      try {
+        const res = await relay.checkAccountBudgetGate(it.broker, it.accountNo, { registered: it.servers }, req.adminEmail!);
+        const r = toProxyResult(res, [409]);
+        if (r.status !== 409) return null;
+        const code = (r.body as { error: { code: string } }).error.code;
+        return isBudgetSyncGateCode(code) ? code : null;
+      } catch {
+        return null;
+      }
+    }),
+  );
+  const rejected = targets.flatMap((it, i) => (codes[i] ? [`${it.accKey}:${codes[i]}`] : []));
+  if (rejected.length === 0) return;
+  audit(req, "settlement-revert-gate", verb === "지워요" ? "ledger" : "settle", { rejected, now: read.nowIso });
+  if (codes.includes(ADMIN_BUDGET_SYNC_BUSY)) {
+    throw new ApiError(
+      409,
+      ADMIN_BUDGET_SYNC_BUSY,
+      `지금은 체결 중이라 예수금을 되돌릴 수 없어요 — 스위치를 끄면 예수금은 그대로 두고 ${verb}`,
+    );
+  }
+  throw new ApiError(
+    409,
+    ADMIN_BUDGET_SYNC_NOT_READY,
+    `지금은 체결 기록을 확인하지 못해 예수금을 되돌릴 수 없어요 — 스위치를 끄면 예수금은 그대로 두고 ${verb}`,
+  );
+}
+
 /** 지운 · 취소한 뒤 보내기만 실패한 계좌의 문장(D-30) — 거래 지우기 · 정산 취소(44-08)가 같이 쓴다. */
 export function unrevertedMessage(accKeys: readonly SettlementAccKey[]): string {
   return `${accLabels(accKeys)} 예수금은 되돌리지 못했어요 — 계좌 메뉴에서 맞춰 주세요`;

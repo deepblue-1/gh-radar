@@ -43,6 +43,7 @@ import {
   type SettlementLedgerBodyT,
 } from "../schemas/settlement.js";
 import {
+  assertGateOpen,
   assertReconcilable,
   assertRevertable,
   nowOf,
@@ -433,7 +434,11 @@ adminSettlementRouter.delete("/settlement/ledger/:id", async (req, res, next) =>
       if (old.settleId !== null) throw SettleLinked();
       kind = old.kind;
       const revert = revertOf(read, [old]);
-      if (accountsOf(revert).length > 0) plan = assertRevertable(read, revert, "지워요");
+      if (accountsOf(revert).length > 0) {
+        plan = assertRevertable(read, revert, "지워요");
+        // D-08 — 되돌림이 게이트에 막힐 것을 지우기 전에 확인(체결 중이면 지우지 않고 409 · 스위치를 끄는 길 안내).
+        await assertGateOpen(req, read, plan, "지워요");
+      }
     }
 
     await remove();
@@ -622,7 +627,10 @@ adminSettlementRouter.post("/settlement/settles/:id/cancel", async (req, res, ne
         read,
         read.raw.ledger.filter((r) => r.settleId === id),
       );
-      if (accountsOf(revert).length > 0) assertRevertable(read, revert, "취소해요");
+      if (accountsOf(revert).length > 0) {
+        // D-08 — 못 읽음 · 0 이하(REVERT_UNREADABLE)를 먼저 보고, 그다음 게이트 사전 확인(체결 중이면 취소하지 않고 409).
+        await assertGateOpen(req, read, assertRevertable(read, revert, "취소해요"), "취소해요");
+      }
     }
 
     const { data, error } = await supabase.rpc("settlement_settle_cancel", { p_id: id, p_by: req.adminEmail! });
