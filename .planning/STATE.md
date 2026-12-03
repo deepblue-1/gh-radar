@@ -2,20 +2,20 @@
 gsd_state_version: "1.0"
 milestone: v1.1
 milestone_name: 운영 유지보수
-current_phase: 44
+current_phase: 45
+current_phase_name: 서버 간 예수금 동기화
 status: completed
 stopped_at: Phase 45 UI-SPEC approved
-last_updated: "2026-12-03T08:09:38.267Z"
+last_updated: "2026-12-03T13:13:24.343Z"
 last_activity: 2026-12-03
 last_activity_desc: Phase 44 complete
-state_head: 6bf89c2d8bfef11f592b4c9606aa5f6183ae7e9f
+state_head: d2826180a6eadb1dfaa44ccad5ab1de536fa6bf0
 progress:
   total_phases: 16
   completed_phases: 15
-  total_plans: 180
+  total_plans: 198
   completed_plans: 180
-  percent: 94
-current_phase_name: 어드민 정산
+  percent: 91
 ---
 
 # Project State
@@ -29,7 +29,7 @@ See: .planning/PROJECT.md (updated 2026-11-22 after Phase 44)
 
 ## Current Position
 
-Phase: 44
+Phase: 45 (서버 간 예수금 동기화) — READY TO EXECUTE
 Plan: Not started
 Status: All phases complete
 Phase 44 (어드민 정산): COMPLETE 2026-11-22 — 13/13 · 배포 11-20(DB 정산 4 마이그레이션 · server 00099 · webapp) · CR-01 수정 8ba37647 → 재배포 11-21 server a3ec92d0 · 검증 R1 gaps_found 10/13 → R2 13/13 passed(정본 승계) · UAT 7/7(사용자 11-22 · 운영 반영 → 고치기 → 지우기 · 두 탭 동시 확정) · 리뷰 11건 전부 수정 · 후속 quick 261121-gdx(UI 리뷰) · 261121-n1b(trader 정산 · 매매손익 메뉴 권한)
@@ -44,7 +44,7 @@ Previous: 2026-11-03 - Completed quick task 261103-j4d: 틱뷰어 목록 팀 당
 Earlier: 2026-10-30 — 35-11 완료: quick 261030-d7b 원격 적용(db push 20261030120000 · 20261030200000) · reproject projected 182 errors 0 · 인박스 두 노트 done · push d0a50e17
 Phase 36 (계좌별 주문가능 금액): COMPLETE 2026-10-28 — 10/10 · 배포(DB 20261028210000·210100 · relay 640ae663 · webapp 14:49) · UAT 8건(7 pass · WR-04 미룸) · 검증 passed · 리뷰 2라운드 수정
 
-Progress: [█████████░] 94% (15/15 phases · 180/180 plans)
+Progress: [█████████░] 91% (15/15 phases · 180/180 plans)
 
 ## Accumulated Context
 
