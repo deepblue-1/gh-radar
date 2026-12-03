@@ -269,6 +269,8 @@ export class BudgetSync {
    * 세대가 바뀌어도 지우지 않는다(위치 **값**이 아니라 「가진 적 있음」 사실 — 값은 여전히 새 87 에서만 읽는다).
    */
   readonly #heldEpochs = new Map<string, Set<string>>();
+  /** 상태 표 60초 미적재 error 로그를 이미 냈는가(적재되면 다시 무장 · 45-16 `health()`). */
+  #storeAlarmed = false;
   #closed = false;
 
   constructor(deps: BudgetSyncDeps) {
@@ -653,6 +655,146 @@ export class BudgetSync {
     logger.info({ broker, account: maskAccountNo(row.accountNo) }, "[budget-sync] 사람 멈춤");
   }
 
+  /**
+   * 계좌 추가 뒤 복사(D-13 개정 · B-2 (가) · 검토 Warning 3) — 새 서버 `serverKey` 에 그 계좌가 처음 생겼을 때 dispatcher 되싣기가
+   * op 6 보다 먼저 부른다(45-07). 결과: `not_on`(off · paused · stopped — 호출자가 지금처럼 op 6 · 새 서버가 구 서버라 그 자리에서
+   * 멈춘 계좌 포함 — 45-04 구 서버 규칙 ② (다)) · `skipped`(unknown · 게이트 닫힘 · 새 서버 확정 위치 쌍 null — 아무것도 보내지
+   * 않았다 · 새 서버 예수금은 0 으로 남고 members 밖이라 멈춤이 아니라 화면에 값 다름 · 자동 재시도 없음) · `copied`(쓰기 직전 밀기
+   * → 새 서버 op 6(출처 값) → 새 서버 ← 다른 참여 출처마다 위치 설정 · 다른 참여 서버 ← 새 서버 출처 위치 설정 → members 에 더함)
+   * · `failed`(하나라도 실패 — members 불변). op 7 은 다루지 않는다(호출자 몫).
+   */
+  async copyOnAdd(serverKey: string, accountNo: string, sourceBudgetKrw: number): Promise<"not_on" | "skipped" | "copied" | "failed"> {
+    const broker = this.#brokerOf(serverKey);
+    if (broker === undefined) return "not_on";
+    const key = budgetSyncKey(broker, accountNo);
+    const account = maskAccountNo(accountNo);
+    const mode = this.modeOf(broker, accountNo);
+    if (mode === "unknown") {
+      logger.warn({ server: serverKey, account }, "[budget-sync] 계좌 추가 복사 건너뜀 — 상태 표 확인 전 · 위치 있는 계좌");
+      return "skipped";
+    }
+    if (mode !== "on") return "not_on";
+    const row = this.#deps.store.get(broker, accountNo);
+    if (row === undefined) return "not_on";
+    const tN = this.#live(serverKey);
+    if (tN === undefined) {
+      logger.warn({ server: serverKey, account }, "[budget-sync] 계좌 추가 복사 건너뜀 — 새 서버 87 모름");
+      return "skipped";
+    }
+    // 구 서버 규칙 ② (다) — 새 서버가 옛 빌드면 그 계좌를 멈춘다(멈춘 계좌라 호출자가 지금처럼 op 6 값 복사 · op 11 0건)
+    if (tN.journalEpoch === null) {
+      await this.#stop(broker, accountNo, row, { kind: "legacy_server", servers: [serverKey] });
+      return "not_on";
+    }
+    const generation = tN.generation;
+    try {
+      if ((await this.#gateOn(row, [serverKey])) === null) return "not_on"; // ③ 이 멈춤을 기록했다
+    } catch (err) {
+      if (!(err instanceof BudgetSyncBusyError)) throw err;
+      logger.warn({ server: serverKey, account, reason: err.reason }, "[budget-sync] 계좌 추가 복사 건너뜀 — 게이트 닫힘");
+      return "skipped";
+    }
+    const writerN = this.#deps.pipelines.get(serverKey)?.writer;
+    const pairN0 = writerN?.committedPosition() ?? null;
+    if (pairN0 === null || pairN0.epoch === "") {
+      logger.warn({ server: serverKey, account }, "[budget-sync] 계좌 추가 복사 건너뜀 — 새 서버 확정 위치 쌍 모름");
+      return "skipped";
+    }
+    await this.prepareWrite(broker, accountNo);
+    const r6 = await this.#sendBudget(serverKey, broker, accountNo, BigInt(sourceBudgetKrw));
+    if (r6.outcome !== "ok") {
+      logger.warn({ server: serverKey, account, outcome: r6.outcome, code: r6.code }, "[budget-sync] 계좌 추가 복사 실패 — op 6");
+      return "failed";
+    }
+    // 새 서버 출처 쌍은 한 번만 읽어 모든 참여 서버에 같은 값으로 찍는다(검토 Blocker 2)
+    const pairN = writerN?.committedPosition() ?? null;
+    const others = this.#registryOrder(row.members.filter((m) => m !== serverKey && this.#isEnabled(m)));
+    for (const source of others) {
+      const pairS = this.#deps.pipelines.get(source)?.writer.committedPosition() ?? null;
+      const toNew = await this.#sendPositionSet(serverKey, source, broker, accountNo, generation, pairS);
+      const genS = this.#live(source)?.generation;
+      const toOld =
+        toNew !== null
+          ? toNew
+          : genS === undefined
+            ? { server: source, outcome: "offline" as const }
+            : await this.#sendPositionSet(source, serverKey, broker, accountNo, genS, pairN);
+      if (toOld !== null) {
+        logger.warn({ server: serverKey, other: source, account, outcome: toOld.outcome, code: toOld.code }, "[budget-sync] 계좌 추가 복사 실패 — 위치 설정");
+        return "failed";
+      }
+    }
+    const latest = this.#deps.store.get(broker, accountNo);
+    if (latest === undefined || !this.#isOnRow(latest)) {
+      logger.warn({ server: serverKey, account }, "[budget-sync] 계좌 추가 복사 — 그 사이 계좌가 켜짐이 아니게 됨 · members 불변");
+      return "failed";
+    }
+    const members = this.#registryOrder([...new Set([...latest.members, serverKey])]);
+    try {
+      await this.#deps.store.upsert({ ...latest, members, stopReasons: [], updatedBy: "relay" });
+    } catch (err) {
+      logger.warn({ server: serverKey, account, err: String(err) }, "[budget-sync] 계좌 추가 복사 — 참여 서버 표 쓰기 실패 · members 불변");
+      return "failed";
+    }
+    logger.info({ server: serverKey, account, members }, "[budget-sync] 계좌 추가 복사 — 값 · 위치 복사 · 참여");
+    return "copied";
+  }
+
+  /**
+   * 진단 계수(D-16 · 사실 13 · 검토 Warning 7 · pass-2 Warning 3 · 참고 2) — 계좌 · 사용자 식별자 없이 계수와 서버 키 목록 하나만.
+   * 부를 때 기록기 쌍 · 대상 87 을 잰다. 상태 표를 `BUDGET_SYNC_STORE_ALARM_MS` 넘게 못 읽으면 error 로그 1줄(한 번만 · 적재되면
+   * 다시 무장 — 타이머 아님).
+   */
+  health(): BudgetSyncHealth {
+    const store = this.#deps.store;
+    if (store.ready) {
+      this.#storeAlarmed = false;
+    } else {
+      const ms = store.notReadyForMs();
+      if (ms !== null && ms > BUDGET_SYNC_STORE_ALARM_MS && !this.#storeAlarmed) {
+        this.#storeAlarmed = true;
+        logger.error({ notReadyForMs: ms }, "[budget-sync] 상태 표를 60초 넘게 못 읽음 — 기준점을 맞춘 적 있는 계좌의 예수금 쓰기가 거절된다");
+      }
+    }
+    let accountsOn = 0;
+    let accountsPaused = 0;
+    let accountsStopped = this.#autoStopped.size;
+    const onRows: BudgetSyncRow[] = [];
+    for (const row of store.ready ? store.all() : []) {
+      if (this.#autoStopped.has(budgetSyncKey(row.broker, row.accountNo))) continue;
+      if (row.mode === "on") {
+        accountsOn += 1;
+        onRows.push(row);
+      } else if (row.mode === "paused") accountsPaused += 1;
+      else accountsStopped += 1;
+    }
+    let laggingPairs = 0;
+    for (const row of onRows) laggingPairs += this.#laggingPairsOf(row);
+    let epochInvalidSources = 0;
+    const legacyServerKeys: string[] = [];
+    for (const s of this.#deps.registry.all()) {
+      if (!s.enabled) continue;
+      const pos = this.#deps.pipelines.get(s.key)?.writer.committedPosition() ?? null;
+      if (pos !== null && pos.epoch !== "" && !BUDGET_SYNC_EPOCH_RE.test(pos.epoch)) epochInvalidSources += 1;
+      if (this.#live(s.key)?.journalEpoch === null) legacyServerKeys.push(s.key);
+    }
+    const c = this.counters();
+    return {
+      accountsOn,
+      accountsPaused,
+      accountsStopped,
+      inFlight: c.inFlight,
+      lastSentAgeSec: c.lastSentAtMs === null ? null : Math.max(0, Math.floor((this.#now() - c.lastSentAtMs) / 1000)),
+      codeCounts: c.codeCounts,
+      laggingPairs,
+      seqRegressionSources: c.seqRegressionSources,
+      epochInvalidSources,
+      legacyServers: legacyServerKeys.length,
+      legacyServerKeys,
+      storeReady: store.ready,
+    };
+  }
+
   close(): void {
     this.#closed = true;
     this.#targets.clear();
@@ -1009,6 +1151,31 @@ export class BudgetSync {
     this.#heldOf(target, key).add(pair.epoch);
     this.#learnFills(source, key, pair.epoch, BigInt(pair.seq), null);
     return null;
+  }
+
+  /**
+   * 켜진 계좌 하나의 뒤처진 참여 쌍 수(`health().laggingPairs`) — 붙은 참여 대상(87 에 그 계좌 · 예수금 > 0) × 다른 참여 출처 중
+   * relay 가 아는 그 출처의 그 계좌 마지막 체결 seq(이벤트로 안 정확한 값 · 같은 epoch)가 relay 가 아는 대상 위치보다 큰 쌍. 마지막
+   * 체결을 모르거나 합산이 알려 준 추정(`inferred` — 체결이 아니다)뿐이거나 그 epoch 위치를 모르면 세지 않는다(`caughtUp` 의
+   * 「모름 = false」 와 다르다).
+   */
+  #laggingPairsOf(row: BudgetSyncRow): number {
+    const key = budgetSyncKey(row.broker, row.accountNo);
+    const members = row.members.filter((m) => this.#isEnabled(m));
+    let n = 0;
+    for (const target of members) {
+      const t = this.#live(target);
+      const acct = t?.accounts.get(key);
+      if (t === undefined || acct === undefined || t.dropped.has(key) || this.#budgetOf(target, t, key, acct) <= 0) continue;
+      for (const source of members) {
+        if (source === target) continue;
+        const fill = this.#sources.get(source)?.lastFill.get(key);
+        if (fill === undefined || fill.inferred === true) continue;
+        const p = acct.positions.get(fill.epoch);
+        if (p !== undefined && fill.seq > p) n += 1;
+      }
+    }
+    return n;
   }
 
   // ----------------------------------------------------------
