@@ -14,6 +14,9 @@
  *   POST /rest/v1/rpc/dma_admin_apply_snapshot → 넣은 계좌 행 수(Phase 29-14 — 87 적재 · 반영 상태)
  *   POST /rest/v1/rpc/dma_account_order_servers → 시드한 계좌별 주문 서버 지정 행(기본 빈 배열 · Phase 29-33 — relay
  *                                                `AccountOrderServers` 부팅 즉시 + 주기. 빈 배열 = 지정 없음 = 종전 라우팅)
+ *   GET  /rest/v1/dma_budget_sync_accounts     → 빈 배열(Phase 45 — relay `BudgetSyncStore` 부팅 적재 · 행 없음 = 모든 계좌 시작 전)
+ *   POST /rest/v1/rpc/dma_budget_sync_sum      → `[{ delta_krw: 0, fills: 0, last_fill_seq: null }]`(Phase 45 — 체결 증감 합산 ·
+ *                                                행이 없을 때의 RPC 응답 그대로)
  *
  * Phase 29 (29-06) — 옛 신원 뷰 경로(`dma_visibility_identities`)는 소비자(`GatewayIdentities`)와 함께 뺐다. relay 가 다시
  * 부르면 `unknownRequests()` 에 드러난다(journal-boot 가 0 을 단언한다).
@@ -90,6 +93,8 @@ const KNOWN_PATHS: ReadonlySet<string> = new Set([
   "/rest/v1/dma_users",
   "/rest/v1/rpc/dma_admin_apply_snapshot",
   "/rest/v1/rpc/dma_account_order_servers",
+  "/rest/v1/dma_budget_sync_accounts",
+  "/rest/v1/rpc/dma_budget_sync_sum",
 ]);
 
 function parseBody(raw: string): unknown {
@@ -141,6 +146,12 @@ export async function startSupabaseStub(): Promise<SupabaseStub> {
           return;
         case "/rest/v1/rpc/dma_account_order_servers":
           json(200, accountOrderServers);
+          return;
+        case "/rest/v1/dma_budget_sync_accounts":
+          json(200, []);
+          return;
+        case "/rest/v1/rpc/dma_budget_sync_sum":
+          json(200, [{ delta_krw: 0, fills: 0, last_fill_seq: null }]);
           return;
         case "/rest/v1/dma_users": {
           // `dma_user_id=eq.<id>` 에서 값만 꺼낸다(maybeSingle — 늘 배열).

@@ -75,7 +75,8 @@
  *      새 배치를 받지 않는다 — Phase 19 D-13 · Phase 26). quote 연결의 로그인 타이머 · 재접속 백오프도 여기서 멈춘다.
  *      서버별 admin 연결(29-08 · role 2)도 `pipelines.stopAll()` 안에서 함께 stop 된다(별도 줄 없음).
  *   5. `pipelines.drainAll(2초)` — 전 서버 `writer` · `strategyWriter` drain **병렬** → `pipelines.closeAll()`(기록기 · `access` ·
- *      `status`) · 체결 앱 푸시 닫기(`pushNotifier` · Phase 40) · 87 적재(`adminSnapshotSink` — 재시도 타이머) · quote 상태 ·
+ *      `status`) · 체결 앱 푸시 닫기(`pushNotifier` · Phase 40) · 87 적재(`adminSnapshotSink` — 재시도 타이머) · 예수금 동기화
+ *      (`budgetSync` · 상태 표 `budgetSyncStore` 재시도 타이머 — Phase 45) · quote 상태 ·
  *      접근 맵 `close()`
  *      — 큐에 남은 레코드를 적용 RPC 로 보낸다. 2초 안에 못 끝내도 **유실은 없다** — 커서는 적용 RPC
  *      트랜잭션 안에서만 전진하므로 다음 부팅이 남은 구간을 재생한다(D-12).
@@ -119,6 +120,8 @@ import { createAccessCredentials } from "./store/credentials.js";
 import { createOrderApi } from "./order/order-api.js";
 import { AdminIntentStore } from "./admin/intent-store.js";
 import { AdminDispatcher } from "./admin/dispatcher.js";
+import { BudgetSync, type BudgetSyncSum } from "./admin/budget-sync.js";
+import { BudgetSyncStore } from "./admin/budget-sync-store.js";
 import { AdminSessionSync } from "./admin/session-sync.js";
 import { createAdminRouter } from "./admin/admin-api.js";
 import { LaunchPlanService, type LaunchTailProbeWire } from "./admin/launch-plan.js";
@@ -212,6 +215,48 @@ const pipelines = new ServerPipelines({
  * `pipelines.sync` 보다 먼저 만든다(첫 sync 의 onCreated 가 이 값을 쓴다).
  */
 const adminSnapshotSink = new AdminSnapshotSink({ supabase, accessOf: (key) => pipelines.get(key)?.access });
+
+/**
+ * 서버 간 예수금 동기화 (Phase 45 · D-21 · D-02 ① · 45-07 T2) — 계좌별 동기화 모드 상태 표(`dma_budget_sync_accounts`)를 부팅 때
+ * 읽고(`start` — 실패하면 백오프 재시도 · 그동안은 「확인 전」 fail closed), 서버마다 주문 기록기의 `committed` · `position` 과 admin
+ * 87 을 받아(`wirePipeline`) 다른 서버로 체결 증감(op 11)을 전한다. 합산은 RPC `dma_budget_sync_sum`(원 표 직접 · bigint 인자는
+ * 10진 문자열 — INT64 최댓값을 JS number 로 보내지 않는다). dispatcher 는 이 인스턴스로 op 6 쓰기를 거른다(게이트 · 복사).
+ * `pipelines.sync` · dispatcher 보다 먼저 만든다(첫 sync 의 `wirePipeline` 이 이 값을 쓴다). admin-api · order-api 연결은 45-17.
+ */
+const budgetSyncStore = new BudgetSyncStore({ supabase });
+budgetSyncStore.start();
+const budgetSyncSum: BudgetSyncSum = async ({ gateway, epoch, accountNo, afterSeq, uptoSeq }) => {
+  const { data, error } = await supabase.rpc("dma_budget_sync_sum", {
+    p_gateway: gateway,
+    p_epoch: epoch,
+    p_account_no: accountNo,
+    p_after_seq: afterSeq.toString(),
+    p_upto_seq: uptoSeq.toString(),
+  });
+  if (error) throw new Error(`dma_budget_sync_sum 실패: ${error.message}`);
+  const row = (Array.isArray(data) ? data[0] : data) as
+    | { delta_krw: number | string | null; fills: number | string | null; last_fill_seq: number | string | null }
+    | null
+    | undefined;
+  if (row === null || row === undefined) throw new Error("dma_budget_sync_sum 응답 행 없음");
+  return {
+    deltaKrw: BigInt(String(row.delta_krw ?? 0)),
+    fills: Number(row.fills ?? 0),
+    lastFillSeq: row.last_fill_seq === null ? null : BigInt(String(row.last_fill_seq)),
+  };
+};
+const budgetSync = new BudgetSync({
+  // 파이프라인을 좁힌 어댑터 — admin(87 · 세대 · 명령) · 주문 기록기(확정 위치 쌍 · 이전 epoch · 큐 · 역행 계수) · 관찰자 상태만.
+  pipelines: {
+    get: (key) => {
+      const p = pipelines.get(key);
+      return p === undefined ? undefined : { admin: p.admin, writer: p.writer, observer: p.observer };
+    },
+  },
+  registry,
+  store: budgetSyncStore,
+  sum: budgetSyncSum,
+});
 
 /** 부팅 때 KB 주문 서버 키의 현재 파이프라인(재생성되면 새 벌). */
 const primaryPipeline = (): ServerPipeline | undefined => (primaryKey === null ? undefined : pipelines.get(primaryKey));
@@ -577,6 +622,13 @@ function wirePipeline(p: ServerPipeline): void {
   // 연결 세대가 1 부터 다시 센다 — 옛 벌의 세대 눈금으로 첫 87 을 버리지 않게 지우고 붙인다.
   adminSnapshotSink.resetGeneration(p.server.key);
   p.admin.on("snapshot", (e) => adminSnapshotSink.onSnapshot(p.server.key, e));
+  // Phase 45 — 예수금 동기화. 기존 리스너 **뒤**에 붙인다(앞 리스너 throw 가 이 줄을 막을 수는 있어도 이 줄이 앞을 막지 않게 ·
+  // 핸들러는 예외를 스스로 삼킨다). 새 벌은 연결 세대가 1 부터라 87 적재와 같은 자리에서 그 서버 대상 기억을 비운다.
+  // 주문 기록기만 — 전략 기록기(`p.strategyWriter`)에는 체결 증감이 없다.
+  budgetSync.resetGeneration(p.server.key);
+  p.writer.on("committed", (e) => budgetSync.onCommitted(p.server.key, e));
+  p.writer.on("position", (pair) => budgetSync.onSourcePosition(p.server.key, pair));
+  p.admin.on("snapshot", (e) => budgetSync.onSnapshot(p.server.key, e));
 }
 
 wsServer.on("upgrade", (req, socket, head) => fanout.handleUpgrade(req, socket, head));
@@ -604,6 +656,8 @@ const adminDispatcher = new AdminDispatcher({
   sessions: sessionManager,
   // Phase 36 D-07 — op 3 뒤 되싣기의 출처 예수금은 그 서버 67 live(체결 조정 반영) · 단 87 보다 먼저 받은 live 면 87(WR-02).
   liveBudget: (k, a) => hub.liveBudgetOf(k, a),
+  // Phase 45 — op 6 길의 게이트 · 쓰기 직전 밀기 · op 3 뒤 복사 · 87 0 복구 모드(같은 미적재 정책).
+  budgetSync,
 });
 const adminRouter = createAdminRouter({
   store: adminStore,
@@ -819,6 +873,9 @@ async function shutdown(signal: string): Promise<void> {
     await pushNotifier.drain(PUSH_DRAIN_TIMEOUT_MS);
     pushNotifier.close();
     adminSnapshotSink.close();
+    // Phase 45 — 기록기 drain 뒤(마지막 committed 까지 받은 뒤) 닫는다. 비행 중 op 11 은 admin 연결 stop 으로 이미 offline.
+    budgetSync.close();
+    budgetSyncStore.close();
     quoteStatus.close();
     appAccess.close();
     accountOrderServers.close();
