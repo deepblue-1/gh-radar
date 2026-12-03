@@ -40,8 +40,15 @@ usersLength():number {
   return offset ? this.bb!.__vector_len(this.bb_pos + offset) : 0;
 }
 
+journalEpoch():string|null
+journalEpoch(optionalEncoding:flatbuffers.Encoding):string|Uint8Array|null
+journalEpoch(optionalEncoding?:any):string|Uint8Array|null {
+  const offset = this.bb!.__offset(this.bb_pos, 8);
+  return offset ? this.bb!.__string(this.bb_pos + offset, optionalEncoding) : null;
+}
+
 static startAdminUsersSnapshot(builder:flatbuffers.Builder) {
-  builder.startObject(2);
+  builder.startObject(3);
 }
 
 static addUsersRev(builder:flatbuffers.Builder, usersRev:bigint) {
@@ -64,15 +71,20 @@ static startUsersVector(builder:flatbuffers.Builder, numElems:number) {
   builder.startVector(4, numElems, 4);
 }
 
+static addJournalEpoch(builder:flatbuffers.Builder, journalEpochOffset:flatbuffers.Offset) {
+  builder.addFieldOffset(2, journalEpochOffset, 0);
+}
+
 static endAdminUsersSnapshot(builder:flatbuffers.Builder):flatbuffers.Offset {
   const offset = builder.endObject();
   return offset;
 }
 
-static createAdminUsersSnapshot(builder:flatbuffers.Builder, usersRev:bigint, usersOffset:flatbuffers.Offset):flatbuffers.Offset {
+static createAdminUsersSnapshot(builder:flatbuffers.Builder, usersRev:bigint, usersOffset:flatbuffers.Offset, journalEpochOffset:flatbuffers.Offset):flatbuffers.Offset {
   AdminUsersSnapshot.startAdminUsersSnapshot(builder);
   AdminUsersSnapshot.addUsersRev(builder, usersRev);
   AdminUsersSnapshot.addUsers(builder, usersOffset);
+  AdminUsersSnapshot.addJournalEpoch(builder, journalEpochOffset);
   return AdminUsersSnapshot.endAdminUsersSnapshot(builder);
 }
 }

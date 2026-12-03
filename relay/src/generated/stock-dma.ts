@@ -13,6 +13,7 @@ export { AccumPriceItem } from './stock-dma/accum-price-item.js';
 export { AccumSignal } from './stock-dma/accum-signal.js';
 export { AccumSnapshot } from './stock-dma/accum-snapshot.js';
 export { AdminAccount } from './stock-dma/admin-account.js';
+export { AdminBudgetSyncPos } from './stock-dma/admin-budget-sync-pos.js';
 export { AdminCommandReq } from './stock-dma/admin-command-req.js';
 export { AdminCommandResp } from './stock-dma/admin-command-resp.js';
 export { AdminUser } from './stock-dma/admin-user.js';

@@ -4,6 +4,9 @@
 
 import * as flatbuffers from 'flatbuffers';
 
+import { AdminBudgetSyncPos } from '../stock-dma/admin-budget-sync-pos.js';
+
+
 export class AdminAccount {
   bb: flatbuffers.ByteBuffer|null = null;
   bb_pos = 0;
@@ -84,8 +87,18 @@ sellTaxPpm():number {
   return offset ? this.bb!.readUint32(this.bb_pos + offset) : 0;
 }
 
+budgetSync(index: number, obj?:AdminBudgetSyncPos):AdminBudgetSyncPos|null {
+  const offset = this.bb!.__offset(this.bb_pos, 24);
+  return offset ? (obj || new AdminBudgetSyncPos()).__init(this.bb!.__indirect(this.bb!.__vector(this.bb_pos + offset) + index * 4), this.bb!) : null;
+}
+
+budgetSyncLength():number {
+  const offset = this.bb!.__offset(this.bb_pos, 24);
+  return offset ? this.bb!.__vector_len(this.bb_pos + offset) : 0;
+}
+
 static startAdminAccount(builder:flatbuffers.Builder) {
-  builder.startObject(10);
+  builder.startObject(11);
 }
 
 static addAccountNo(builder:flatbuffers.Builder, accountNoOffset:flatbuffers.Offset) {
@@ -128,12 +141,28 @@ static addSellTaxPpm(builder:flatbuffers.Builder, sellTaxPpm:number) {
   builder.addFieldInt32(9, sellTaxPpm, 0);
 }
 
+static addBudgetSync(builder:flatbuffers.Builder, budgetSyncOffset:flatbuffers.Offset) {
+  builder.addFieldOffset(10, budgetSyncOffset, 0);
+}
+
+static createBudgetSyncVector(builder:flatbuffers.Builder, data:flatbuffers.Offset[]):flatbuffers.Offset {
+  builder.startVector(4, data.length, 4);
+  for (let i = data.length - 1; i >= 0; i--) {
+    builder.addOffset(data[i]!);
+  }
+  return builder.endVector();
+}
+
+static startBudgetSyncVector(builder:flatbuffers.Builder, numElems:number) {
+  builder.startVector(4, numElems, 4);
+}
+
 static endAdminAccount(builder:flatbuffers.Builder):flatbuffers.Offset {
   const offset = builder.endObject();
   return offset;
 }
 
-static createAdminAccount(builder:flatbuffers.Builder, accountNoOffset:flatbuffers.Offset, nameOffset:flatbuffers.Offset, branchNoOffset:flatbuffers.Offset, traderIdOffset:flatbuffers.Offset, priority:number, orderIpOffset:flatbuffers.Offset, orderMacOffset:flatbuffers.Offset, budgetKrw:bigint, feePpm:number, sellTaxPpm:number):flatbuffers.Offset {
+static createAdminAccount(builder:flatbuffers.Builder, accountNoOffset:flatbuffers.Offset, nameOffset:flatbuffers.Offset, branchNoOffset:flatbuffers.Offset, traderIdOffset:flatbuffers.Offset, priority:number, orderIpOffset:flatbuffers.Offset, orderMacOffset:flatbuffers.Offset, budgetKrw:bigint, feePpm:number, sellTaxPpm:number, budgetSyncOffset:flatbuffers.Offset):flatbuffers.Offset {
   AdminAccount.startAdminAccount(builder);
   AdminAccount.addAccountNo(builder, accountNoOffset);
   AdminAccount.addName(builder, nameOffset);
@@ -145,6 +174,7 @@ static createAdminAccount(builder:flatbuffers.Builder, accountNoOffset:flatbuffe
   AdminAccount.addBudgetKrw(builder, budgetKrw);
   AdminAccount.addFeePpm(builder, feePpm);
   AdminAccount.addSellTaxPpm(builder, sellTaxPpm);
+  AdminAccount.addBudgetSync(builder, budgetSyncOffset);
   return AdminAccount.endAdminAccount(builder);
 }
 }

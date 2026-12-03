@@ -1,7 +1,7 @@
 // ============================================================
 // SYNC MARKER — 이 블록만 보면 동기화 상태를 알 수 있다
-// server-repo-commit: dcf612e0
-// synced-date:        2026-12-02
+// server-repo-commit: b80f3117
+// synced-date:        2026-12-03
 // flatc-version:      25.12.19
 // source:             server/src/protocol/StockDMA.fbs
 // ============================================================
@@ -2012,7 +2012,16 @@ table UserSettings {             // 42/84 공용 본문 — 사용자(dma_user_i
 // 94 LaunchPlanSnapshot 말미 tail_probes([LaunchTailProbe]) · 새 테이블 LaunchTailProbe — MsgType · Envelope 슬롯 · AdminCode 무변경
 // Phase 50(2026-11-25): 44 AdminCommandReq 말미 launch_tail_probe_offsets_us([int]) append(op 10 목록 모드), 94 LaunchTailProbe 말미
 // market · offsets_us · LaunchPlanSnapshot 말미 kyobo_q16_combined append — MsgType · Envelope 슬롯 · AdminCode 무변경
+// Phase 53(2026-12-03): 44 AdminCommandReq 말미 budget_delta_krw · budget_sync_epoch · budget_sync_seq · budget_sync_prev_seq · budget_sync_set
+// append(op 11 AdjustAccountBudget), 86 AdminCommandResp 말미 budget_sync_epoch · budget_sync_seq · budget_krw, 87 AdminAccount 말미
+// budget_sync · AdminUsersSnapshot 말미 journal_epoch, 새 테이블 AdminBudgetSyncPos, AdminCode 14 ~ 17 말미 append —
+// MsgType · Envelope 슬롯 · 기존 필드 · 기존 code 무변경
 // ============================================================================
+
+table AdminBudgetSyncPos {       // 87 계좌 행의 서버 간 예수금 동기화 반영 위치 1건 (Phase 53 D-10)
+    epoch: string;               // 출처 서버 저널 epoch(YYYYMMDD-32hex 소문자)
+    seq: ulong;                  // 그 epoch 의 seq 공간에서 마지막으로 반영한 seq
+}
 
 table AdminAccount {             // 계좌 1행 — 44 의 account · 87 의 AdminUser.accounts 공용
     account_no: string;          // 계좌번호. 서버가 NormalizeAccountNo(앞 0 제거, ≤12자)로 정규화하고 87 에는 정규화값이 실린다
@@ -2033,6 +2042,14 @@ table AdminAccount {             // 계좌 1행 — 44 의 account · 87 의 Adm
     sell_tax_ppm: uint;          // 87 에 실린다, 0 = 미설정(차감 없음). 같은 account_no 전 행 같은 값. 44 op 7 전용 — op 3 은 읽지 않는다
                                  // (갱신 보존 · 이 서버 다른 유저가 가진 계좌를 추가 = 복사 · 처음 = 0, budget_krw 와 같은 규칙).
                                  // 66/67 AccountState 에는 싣지 않는다 (Phase 41 D-27·D-28)
+    // === 이하 Phase 53 추가 (말미 append) ===
+    budget_sync: [AdminBudgetSyncPos];
+                                 // 87 에만 실린다 — 서버 간 예수금 동기화 반영 위치 목록((계좌, 출처 epoch) → 마지막 반영 seq).
+                                 // 같은 account_no 전 행 같은 값(relay 는 첫 행 값을 쓴다). **길이 0 = 위치 없음** 하나만 뜻한다
+                                 // (칸 자체가 없으면 구 서버 — 구 서버 판정은 AdminUsersSnapshot.journal_epoch 칸으로 한다).
+                                 // **44 의 account 입력에서는 읽지 않는다** — 위치는 op 11 로만 바뀐다.
+                                 // op 1 신규 · op 3 추가는 이 서버 다른 유저가 가진 계좌면 위치를 복사한다(한도와 같은 규칙),
+                                 // op 4 로 마지막 행이 사라지면 위치도 사라진다 (Phase 53 D-10 · D-14)
 }
 
 table AdminCommandReq {          // 44 본문 — admin 관찰자 연결 전용 명령 (D-04, D-09~D-16)
@@ -2044,6 +2061,8 @@ table AdminCommandReq {          // 44 본문 — admin 관찰자 연결 전용 
                                  //   — 위 줄의 「8 이상」 은 Phase 43 전 서술
                                  // · 10 SetLaunchTailProbe(Phase 47 — launch_profile + 말미 launch_tail_probe_count · launch_tail_probe_step_us).
                                  //   11 이상은 86 code 1 — 위 줄의 「10 이상」 은 Phase 47 전 서술
+                                 // · 11 AdjustAccountBudget(Phase 53 — account.account_no + 말미 budget_* 다섯 칸). 12 이상은 86 code 1
+                                 //   — 위 줄의 「11 이상」 은 Phase 53 전 서술
     user_id: string;             // 대상 users.toml user_id (op 1~4). op 5 는 읽지 않는다
     password: string;            // op 1 만 — 기존 유저 + 빈 문자열 = 비밀번호 유지, 신규 유저는 필수(빈 값이면 code 3)
     account: AdminAccount;       // op 3(추가 또는 같은 account_no 갱신) · op 4(account_no 만 읽음) ·
@@ -2106,6 +2125,21 @@ table AdminCommandReq {          // 44 본문 — admin 관찰자 연결 전용 
                                  //   N 값이 범위 밖               → 「뒤탐침 시각 범위 밖(-2000~2000µs)」
                                  //   값이 앞 값보다 작다          → 「뒤탐침 시각 목록은 같거나 커지는 순서(서버가 정렬하지 않음)」
                                  // 성공 · 멱등 · 저장 실패 문구는 op 8 · Phase 47 그대로. 다른 op 는 이 칸을 읽지 않는다
+    // === 이하 Phase 53 추가 (말미 append) ===
+    // op 11 AdjustAccountBudget 전용 다섯 칸 — 다른 서버 체결 증감을 이 서버 계좌 한도에 한 번만 반영한다 (Phase 53 D-04 ~ D-07 · D-23).
+    // 키는 account.account_no(정규화) · user_id · password 는 읽지 않는다. 묶음 단위는 (계좌, 출처 epoch)별 합친 증감 +
+    // 「여기까지」 seq 다 — 증감 0 + seq 전진도 정상 요청(위치만 전진). 위치 설정이 아닌 요청의 판정 순서:
+    //   budget_sync_seq ≤ 서버 위치 → code 0 「이미 반영」(무변경) → budget_sync_prev_seq ≠ 서버 위치 → code 17(무변경)
+    //   → 같으면 반영 + 위치 전진. 위치 없음 = code 14(위치 설정이 먼저 — 「위치 없음 = 0」 해석 금지).
+    // 위치 설정(budget_sync_set = true)은 budget_sync_prev_seq 를 읽지 않고 이미 있는 위치도 덮어쓴다(뒤로 가는 것 포함),
+    // 증감이 0 이 아니면 code 1. 출처 epoch 가 이 서버 자기 저널이면 code 15, 이 서버 저널이 안 열렸으면 code 16.
+    // 한도 미설정(0) 계좌는 증감을 버리고 위치만 전진, 1원 하한에 걸려도 위치는 전진한다(D-12).
+    // users_rev 불변 · 87 없음 · 한도가 바뀌면 그 계좌 세션에 67 한도 전용 델타. 다른 op 는 이 다섯 칸을 읽지 않는다
+    budget_delta_krw: long;      // 부호 있는 증감(원) — 출처 서버 저널 E 레코드 realized_pnl_krw 합
+    budget_sync_epoch: string;   // 출처 서버 저널 epoch — YYYYMMDD-32hex(소문자) 엄격, 칸 없음 · 빈 값 · 형식 밖은 code 1
+    budget_sync_seq: ulong;      // 「여기까지」 seq(그 epoch 의 seq 공간) — 0 ~ 9223372036854775807, 위는 code 1
+    budget_sync_prev_seq: ulong; // relay 가 아는 서버 위치(「여기부터」 대조, D-23) — 위치 설정에서는 읽지 않는다
+    budget_sync_set: bool;       // 참 = 위치 설정 전용(위치 = budget_sync_seq, 증감 0 필수)
 }
 
 table AdminCommandResp {         // 86 본문 — 44 응답 (요청 연결에만 Notice)
@@ -2119,10 +2153,21 @@ table AdminCommandResp {         // 86 본문 — 44 응답 (요청 연결에만
                                  //   10 PERSIST_FAILED(파일 저장 실패 — 메모리도 그대로) · 11 NOT_ADMIN(사용자 세션 연결) ·
                                  //   12 LAST_ACCOUNT(op 4 마지막 계좌 제거 — 사용자 삭제로 처리 · op 2 마지막 사용자 삭제 — 사용자 0명 파일은 기동 거부) ·
                                  //   13 BAD_ORDER_ENDPOINT(order_ip/order_mac 형식 오류 또는 둘 중 하나만 — KB 만, quick-261010-vfn)
+                                 //   14 BUDGET_SYNC_NO_POSITION(op 11 — 그 (계좌, 출처 epoch) 위치 없음, 위치 설정이 먼저, Phase 53) ·
+                                 //   15 BUDGET_SYNC_SELF_EPOCH(op 11 — 출처가 이 서버 자기 저널) ·
+                                 //   16 BUDGET_SYNC_NO_JOURNAL(op 11 — 이 서버 저널이 안 열려 자기 epoch 를 모른다) ·
+                                 //   17 BUDGET_SYNC_POS_MISMATCH(op 11 — budget_sync_prev_seq ≠ 서버 위치, 응답의 위치부터 다시)
     message: string;            // 한국어 사용자 문장(Admin 화면 표시용 — 예 「미체결 2건 · 상따 1건 · VI 1건 등록 — 먼저 정리」).
                                  // 분기는 code 로 한다
     users_rev: ulong;            // 목록 리비전 — 기동 1 · 실제 변경마다 +1 (메모리 카운터, 재기동 시 1 로 복귀 —
                                  // relay 는 접속마다 op 5 로 전체 대조). 멱등(무변경)은 code 0 · rev 불변 · 파일 안 씀 (D-06/D-09)
+    // === 이하 Phase 53 추가 (말미 append) ===
+    // op 11 응답에만 싣는다 (Phase 53 D-09). 이미 반영 = code 0 + 현재 위치 · 현재 한도, code 17 에도 현재 위치 · 현재 한도.
+    // 위치 없음(14) · 입력 오류(1) · 자기 epoch(15) · 저널 없음(16) · 없는 계좌(8) 에는 세 칸을 싣지 않는다.
+    // relay 는 code + 돌려준 위치로 분기한다(message 문구는 표시용). users_rev 는 현재 값 그대로(op 11 은 올리지 않는다)
+    budget_sync_epoch: string;   // **칸이 있으면 「위치 있음」** — 요청의 출처 epoch 에코
+    budget_sync_seq: ulong;      // 반영 뒤 또는 현재 위치(relay 는 이 다음 seq 부터 읽는다)
+    budget_krw: ulong;           // 반영 뒤 또는 현재 한도(원, 0 = 미설정)
 }
 
 table AdminUser {                // 87 의 유저 1행 — 비밀번호는 어디에도 싣지 않는다 (D-07)
@@ -2133,6 +2178,10 @@ table AdminUser {                // 87 의 유저 1행 — 비밀번호는 어�
 table AdminUsersSnapshot {       // 87 본문 — users.toml 전체 (WinForms 전용 유저 포함, D-16)
     users_rev: ulong;            // 이 목록의 리비전 (86 의 users_rev 와 같은 카운터)
     users: [AdminUser];          // 유저는 파일 순 · 계좌는 priority 오름차순. 유저 0명이면 빈 벡터
+    // === 이하 Phase 53 추가 (말미 append) ===
+    journal_epoch: string;       // 이 서버 자기 저널 epoch (Phase 53 D-10) — 칸 없음(null) = 구 서버 · 빈 문자열 = 새 서버인데
+                                 // 저널 안 열림 · 값 = 이 서버 자기 epoch. **새 서버는 빈 문자열도 반드시 칸을 만든다**.
+                                 // relay 는 op 11 을 보내기 전에 이 값으로 구 서버 · 자기 epoch 출처 · 저널 없음을 거른다
 }
 
 // === 이하 Phase 43 추가 (발사 계획 — 94 본문, 43-CONTEXT D-02·D-13) ===
@@ -2587,4 +2636,24 @@ root_type Envelope;
 // 비트(bit0 ~ bit10)를 서버가 판정 원자값으로 계산해 싣는다(표시 전용 — 주문 판정 무변경). 스키마 전체를 이 페이즈 첫 플랜에서
 // 한 번에 정의한다 — 뒤 플랜은 값만 채운다. 기존 번호 · 슬롯 · 필드 무변경 — append-only.
 // 구 클라 · 구 relay 는 모르는 MsgType 으로 무시하므로 배포 순서 무관(서버 먼저 안전). 번호 96 · 슬롯 116 은 폐기해도 재사용 금지.
+// ============================================================================
+
+// ============================================================================
+// === Phase 53 (서버 간 예수금 동기화) 변경 요약: 44 말미 budget_delta_krw · budget_sync_epoch · budget_sync_seq ·
+//     budget_sync_prev_seq · budget_sync_set · 86 말미 budget_sync_epoch · budget_sync_seq · budget_krw ·
+//     새 테이블 AdminBudgetSyncPos · 87 AdminAccount 말미 budget_sync · AdminUsersSnapshot 말미 journal_epoch · AdminCode 14 ~ 17 ===
+//
+// Phase 53(2026-12-03, D-04 · D-07 · D-09 · D-10 · D-11 · D-23 — gh-radar-17 합의): 44 op 11 AdjustAccountBudget 이 다른 서버 체결의
+// 한도 증감을 (계좌, 출처 저널 epoch)별 위치로 한 번만 반영한다. 새 vtable 슬롯(sync-client-schema.sh --update-expected 실제 출력):
+//   AdminCommandReq  budget_delta_krw 32 · budget_sync_epoch 34 · budget_sync_seq 36 · budget_sync_prev_seq 38 · budget_sync_set 40
+//   AdminCommandResp budget_sync_epoch 14 · budget_sync_seq 16 · budget_krw 18
+//   AdminBudgetSyncPos epoch 4 · seq 6 (새 테이블, AdminAccount 앞 선언)
+//   AdminAccount     budget_sync 24
+//   AdminUsersSnapshot journal_epoch 8
+// 86 code 말미 append: 14 BUDGET_SYNC_NO_POSITION · 15 BUDGET_SYNC_SELF_EPOCH · 16 BUDGET_SYNC_NO_JOURNAL · 17 BUDGET_SYNC_POS_MISMATCH.
+// 입력 오류(epoch 형식 · seq 범위 · 위치 설정 + 증감)는 code 1 + 서로 다른 고정 문구. op 11 은 users_rev 를 올리지 않고 87 을 보내지 않는다.
+// MsgType · Envelope 슬롯 · 기존 필드 · 기존 code 무변경 — append-only.
+// 배포 순서: 서버 먼저 안전 — 구 relay 는 새 칸을 무시하고 op 11 을 보내지 않는다. relay 먼저면 구 서버가 op 11 에 code 1
+// 「알 수 없는 명령입니다」 로 답하지만, relay 는 87 의 journal_epoch 칸 없음으로 구 서버를 미리 알고 보내지 않는다.
+// 새 vtable 슬롯(32 · 34 · 36 · 38 · 40 · 14 · 16 · 18 · 4 · 6 · 24 · 8)과 code 14 ~ 17 은 폐기해도 재사용 금지.
 // ============================================================================
