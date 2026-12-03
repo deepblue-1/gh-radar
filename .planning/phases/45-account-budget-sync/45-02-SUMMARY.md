@@ -144,9 +144,12 @@ status: complete
 - **Verification:** pgTAP 29/29
 - **Committed in:** `2972ea2b`
 
+**2. [기록 — 미수정] 열 COMMENT 3개 빠짐**
+- action ④ 는 「열마다 COMMENT」 인데 `broker` · `account_no` · `updated_at` 에는 COMMENT 가 없다(뜻이 이름 그대로인 열). 동작 · 권한 영향 없음. 커밋한 마이그레이션은 고치지 않는다(메모 6) — 필요하면 뒤 플랜이 새 버전 파일로 더한다.
+
 ---
 
-**Total deviations:** 1 auto-fixed (Rule 1)
+**Total deviations:** 1 auto-fixed (Rule 1) · 1 기록(미수정)
 **Impact on plan:** 시험 픽스처 seq 하나. 계약 · 이름 · 범위 변화 없음.
 
 ## Issues Encountered
