@@ -8,6 +8,7 @@ import {
   type AdminAccountCostRow,
   type AdminAccountInput,
   type AdminAccountCostsRaw,
+  type AdminBudgetSyncAccount,
   type AdminOrderEndpointRow,
   type AdminOrderEndpointsRaw,
   type AdminUsersRaw,
@@ -298,8 +299,38 @@ function isAccountCostRow(r: unknown): r is AdminAccountCostRow {
   );
 }
 
-/** relay `servers` 를 서버 · 행 단위로 거른다(`sanitizeOrderEndpoints` 와 같은 규칙) — 버린 그 서버 · 계좌는 「확인 전」. */
-function sanitizeAccountCosts(servers: object): AdminAccountCostsRaw {
+const BUDGET_SYNC_MODES: ReadonlySet<unknown> = new Set(["off", "on", "paused", "stopped"]);
+const BUDGET_SYNC_STOP_KINDS: ReadonlySet<unknown> = new Set(["no_position", "legacy_server", "same_epoch", "relay_error"]);
+
+const isStringArray = (v: unknown): v is string[] => Array.isArray(v) && v.every((s) => typeof s === "string");
+
+/**
+ * 계좌 하나의 동기화 상태 모양(Phase 45 · shared `AdminBudgetSyncAccount`) — mode 넷 · pausedAt 문자열|null · stopReasons 배열
+ * (원소 kind 넷 · servers 문자열 배열) · caughtUp 불리언.
+ */
+function isBudgetSyncAccount(v: unknown): v is AdminBudgetSyncAccount {
+  if (!v || typeof v !== "object" || Array.isArray(v)) return false;
+  const o = v as Record<string, unknown>;
+  return (
+    BUDGET_SYNC_MODES.has(o.mode) &&
+    (o.pausedAt === null || typeof o.pausedAt === "string") &&
+    Array.isArray(o.stopReasons) &&
+    o.stopReasons.every((r) => {
+      if (!r || typeof r !== "object") return false;
+      const x = r as Record<string, unknown>;
+      return BUDGET_SYNC_STOP_KINDS.has(x.kind) && isStringArray(x.servers);
+    }) &&
+    typeof o.caughtUp === "boolean"
+  );
+}
+
+/**
+ * relay `servers` 를 서버 · 행 단위로 거른다(`sanitizeOrderEndpoints` 와 같은 규칙) — 버린 그 서버 · 계좌는 「확인 전」.
+ * Phase 45 — `budgetSync` 가 객체면 계좌 항목별로 걸러 그대로 싣고(키 = `budgetSyncKey` · 모양 위반 항목만 버림), 객체가 아니면
+ * 키를 싣지 않는다(키 없음 = 「확인 전」). `offline` 은 문자열 배열일 때만. 버린 동기화 항목 수는 같은 warn 줄에 `droppedSync`
+ * 로 더한다 — 계좌 키(계좌번호)는 로그에 싣지 않는다.
+ */
+function sanitizeAccountCosts(servers: object, budgetSync?: unknown, offline?: unknown): AdminAccountCostsRaw {
   const out: AdminAccountCostsRaw["servers"] = {};
   let droppedServers = 0;
   let droppedRows = 0;
@@ -312,13 +343,34 @@ function sanitizeAccountCosts(servers: object): AdminAccountCostsRaw {
     droppedRows += rows.length - kept.length;
     out[key] = kept;
   }
-  if (droppedServers > 0 || droppedRows > 0) {
+  let sync: Record<string, AdminBudgetSyncAccount> | undefined;
+  let droppedSync = 0;
+  if (budgetSync && typeof budgetSync === "object" && !Array.isArray(budgetSync)) {
+    sync = {};
+    for (const [key, state] of Object.entries(budgetSync)) {
+      if (isBudgetSyncAccount(state)) sync[key] = state;
+      else droppedSync += 1;
+    }
+  }
+  if (droppedServers > 0 || droppedRows > 0 || droppedSync > 0) {
     logger.warn(
-      { relay: { op: "account-costs", status: 200, droppedServers, droppedRows } },
+      {
+        relay: {
+          op: "account-costs",
+          status: 200,
+          droppedServers,
+          droppedRows,
+          ...(droppedSync > 0 ? { droppedSync } : {}),
+        },
+      },
       "[admin] relay 예수금·비용률 응답 일부가 모양 위반 — 해당 서버 · 계좌는 「확인 전」 으로",
     );
   }
-  return { servers: out };
+  return {
+    servers: out,
+    ...(sync ? { budgetSync: sync } : {}),
+    ...(isStringArray(offline) ? { offline } : {}),
+  };
 }
 
 /**
@@ -333,7 +385,10 @@ export async function fetchAccountCosts(req: Request): Promise<AdminAccountCosts
     const r = await relay.accountCosts(req.adminEmail!);
     status = r.status;
     const servers: unknown = r.status === 200 ? r.data?.servers : undefined;
-    if (servers && typeof servers === "object" && !Array.isArray(servers)) return sanitizeAccountCosts(servers);
+    if (servers && typeof servers === "object" && !Array.isArray(servers)) {
+      // Phase 45 — 동기화 상태 · 끊긴 서버도 같은 응답에서 함께(왕복 추가 없음 · 정산 readSettlement 도 이 함수를 쓴다).
+      return sanitizeAccountCosts(servers, r.data?.budgetSync, r.data?.offline);
+    }
   } catch {
     // 닿지 못함과 같게 본다(status 0) — 개요는 200 으로 「확인 전」.
   }
