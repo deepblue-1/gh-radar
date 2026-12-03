@@ -5,7 +5,13 @@
  */
 import { describe, expect, it } from "vitest";
 import {
+  ADMIN_BUDGET_SYNC_BUSY,
+  ADMIN_BUDGET_SYNC_NOT_READY,
   REFLECT_LABEL,
+  budgetSyncKey,
+  budgetSyncRowChipOf,
+  budgetSyncViewOf,
+  isBudgetSyncGateCode,
   deriveAdminUsersOverview,
   diffServerAccounts,
   findSharedAccountHolders,
@@ -15,6 +21,9 @@ import {
   normalizeAccountNo,
   type AdminAccountFields,
   type AdminAccountView,
+  type AdminBudgetSyncAccount,
+  type BudgetSyncStatus,
+  type BudgetSyncViewInput,
   type AdminIntentRow,
   type AdminUserView,
   type AdminUsersRaw,
@@ -539,5 +548,191 @@ describe("P30 공유 계좌 전파는 drift 가 아니다 (D-18)", () => {
         { serverKey: "KB120", dmaUserId: "kimtr", ...SHARED },
       ]),
     ).toEqual([{ dmaUserId: "kimtr", servers: ["KB120"] }]);
+  });
+});
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Phase 45 (45-03 T1) — 서버 간 예수금 동기화 상태 판정 한 벌(D-14 · D-15 · D-18 · UI-SPEC 상태 판정표)
+// ─────────────────────────────────────────────────────────────────────────────
+
+describe("budgetSyncKey — 증권사 + 정규화 계좌번호", () => {
+  it("구분 기호 · 앞 0 · 앞뒤 공백이 달라도 같은 키", () => {
+    expect(budgetSyncKey("KB", "377-28502-101")).toBe(budgetSyncKey("KB", "37728502101"));
+    expect(budgetSyncKey("KB", " 0037728502101 ")).toBe(budgetSyncKey("KB", "37728502101"));
+    expect(budgetSyncKey("KB", "37728502101")).toBe("KB:37728502101");
+  });
+
+  it("증권사가 다르면 다른 키", () => {
+    expect(budgetSyncKey("KB", "37728502101")).not.toBe(budgetSyncKey("KYOBO", "37728502101"));
+  });
+});
+
+describe("ADMIN_BUDGET_SYNC_* · isBudgetSyncGateCode (검토 Warning 3 — 문구와 기계 code 분리)", () => {
+  it("code 값", () => {
+    expect(ADMIN_BUDGET_SYNC_BUSY).toBe("BUDGET_SYNC_BUSY");
+    expect(ADMIN_BUDGET_SYNC_NOT_READY).toBe("BUDGET_SYNC_NOT_READY");
+  });
+
+  it("게이트 거절 code 둘만 참", () => {
+    expect(isBudgetSyncGateCode("BUDGET_SYNC_BUSY")).toBe(true);
+    expect(isBudgetSyncGateCode("BUDGET_SYNC_NOT_READY")).toBe(true);
+    expect(isBudgetSyncGateCode("BUDGET_SYNC_NOT_ON")).toBe(false);
+    expect(isBudgetSyncGateCode("RELAY_FAILED")).toBe(false);
+    expect(isBudgetSyncGateCode(undefined)).toBe(false);
+    expect(isBudgetSyncGateCode(null)).toBe(false);
+  });
+});
+
+describe("interpretAdminResult — op 11 AdjustAccountBudget", () => {
+  it("code 0 = ok · 17(위치 불일치) = failed", () => {
+    expect(interpretAdminResult(11, 0)).toBe("ok");
+    expect(interpretAdminResult(11, 17)).toBe("failed");
+  });
+});
+
+describe("budgetSyncViewOf — 블록 상태 9종 판정", () => {
+  const ON: AdminBudgetSyncAccount = { mode: "on", pausedAt: null, stopReasons: [], caughtUp: false };
+  const OFF: AdminBudgetSyncAccount = { mode: "off", pausedAt: null, stopReasons: [], caughtUp: false };
+  const srv = (serverKey: string, budgetKrw: number | null, connected = true) => ({ serverKey, budgetKrw, connected });
+  const TWO_DIFF = [srv("KB117", 383_602_554), srv("KB120", 387_401_657)];
+  const TWO_SAME = [srv("KB117", 387_401_657), srv("KB120", 387_401_657)];
+  const view = (over: Partial<BudgetSyncViewInput>) =>
+    budgetSyncViewOf({ state: OFF, servers: TWO_DIFF, orderServer: "KB120", ...over });
+
+  it("서버 1대 → none", () => {
+    expect(view({ servers: [srv("KB120", 387_401_657)] }).status).toBe("none");
+  });
+
+  it("서버 2대 · 모든 값 0 또는 모름 → none (상태를 못 읽어도 none 이 먼저)", () => {
+    expect(view({ servers: [srv("KB117", 0), srv("KB120", null)] }).status).toBe("none");
+    expect(view({ state: undefined, servers: [srv("KB117", 0), srv("KB120", 0)] }).status).toBe("none");
+  });
+
+  it("상태 undefined(못 읽음) → unknown · 값 비교는 그대로 계산", () => {
+    const v = view({ state: undefined });
+    expect(v.status).toBe("unknown");
+    expect(v.sameValues).toBe(false);
+  });
+
+  it("모드 off · 값 다름 → off · sameValues false · differs(그 서버 − 주문 서버) · 서버는 주문 서버 먼저", () => {
+    const v = view({});
+    expect(v.status).toBe("off");
+    expect(v.orderServer).toBe("KB120");
+    expect(v.sameValues).toBe(false);
+    expect(v.differs).toEqual([{ serverKey: "KB117", budgetKrw: 383_602_554, deltaKrw: -3_799_103 }]);
+    expect(v.servers.map((s) => s.serverKey)).toEqual(["KB120", "KB117"]);
+  });
+
+  it("상태 null(행 없음) → off", () => {
+    expect(view({ state: null }).status).toBe("off");
+  });
+
+  it("모드 off · 같은 값 → off · sameValues true · differs 빈 배열", () => {
+    const v = view({ servers: TWO_SAME });
+    expect(v.status).toBe("off");
+    expect(v.sameValues).toBe(true);
+    expect(v.differs).toEqual([]);
+  });
+
+  it("모드 on · 따라잡지 않음 · 값 다름 → on (전달 중 차이는 경고하지 않음 · D-15)", () => {
+    const v = view({ state: ON });
+    expect(v.status).toBe("on");
+    expect(v.sameValues).toBe(false);
+  });
+
+  it("모드 on · 따라잡음 · 값 다름 → diverged", () => {
+    expect(view({ state: { ...ON, caughtUp: true } }).status).toBe("diverged");
+  });
+
+  it("모드 on · 따라잡음 · 값 같음 → on", () => {
+    expect(view({ state: { ...ON, caughtUp: true }, servers: TWO_SAME }).status).toBe("on");
+  });
+
+  it("모드 on · 따라잡음 · KB117 끊김(값 다름) → on (끊긴 서버는 비교에서 뺀다 · D-09)", () => {
+    const v = view({ state: { ...ON, caughtUp: true }, servers: [srv("KB117", 383_602_554, false), srv("KB120", 387_401_657)] });
+    expect(v.status).toBe("on");
+    expect(v.sameValues).toBe(true);
+    expect(v.differs).toEqual([]);
+  });
+
+  it("KB117 값 모름(null) → 비교에서 뺀다", () => {
+    const v = view({ state: { ...ON, caughtUp: true }, servers: [srv("KB117", null), srv("KB120", 387_401_657)] });
+    expect(v.status).toBe("on");
+    expect(v.sameValues).toBe(true);
+  });
+
+  it("KB117 값 0(미설정) → 아는 값 0 으로 견준다", () => {
+    const v = view({ state: { ...ON, caughtUp: true }, servers: [srv("KB117", 0), srv("KB120", 387_401_657)] });
+    expect(v.status).toBe("diverged");
+    expect(v.differs).toEqual([{ serverKey: "KB117", budgetKrw: 0, deltaKrw: -387_401_657 }]);
+  });
+
+  it("모드 paused → paused · pausedAt 그대로 · 값 비교는 계속(다른 값 글자색)", () => {
+    const at = "2026-12-03T02:10:00.000Z";
+    const v = view({ state: { mode: "paused", pausedAt: at, stopReasons: [], caughtUp: false } });
+    expect(v.status).toBe("paused");
+    expect(v.pausedAt).toBe(at);
+    expect(v.stopReasons).toEqual([]);
+    expect(v.sameValues).toBe(false);
+  });
+
+  it("모드 stopped · 이유 2개 → stopped · 이유 순서 · 서버 키 그대로", () => {
+    const reasons = [
+      { kind: "legacy_server" as const, servers: ["KB117"] },
+      { kind: "no_position" as const, servers: ["KB120", "KB117"] },
+    ];
+    const v = view({ state: { mode: "stopped", pausedAt: null, stopReasons: reasons, caughtUp: false } });
+    expect(v.status).toBe("stopped");
+    expect(v.stopReasons).toEqual(reasons);
+    expect(v.pausedAt).toBeNull();
+  });
+
+  it("주문 서버 null → sameValues true · differs 빈 배열 · 서버는 등록 순 그대로", () => {
+    const v = view({ orderServer: null, state: { ...ON, caughtUp: true } });
+    expect(v.orderServer).toBeNull();
+    expect(v.sameValues).toBe(true);
+    expect(v.differs).toEqual([]);
+    expect(v.status).toBe("on");
+    expect(v.servers.map((s) => s.serverKey)).toEqual(["KB117", "KB120"]);
+  });
+
+  it("주문 서버가 끊김 · 값 모름 · 목록에 없음 → 기준이 없어 sameValues true · differs 빈 배열", () => {
+    const caught = { ...ON, caughtUp: true };
+    for (const servers of [
+      [srv("KB117", 383_602_554), srv("KB120", 387_401_657, false)],
+      [srv("KB117", 383_602_554), srv("KB120", null)],
+    ]) {
+      const v = view({ state: caught, servers });
+      expect(v.sameValues).toBe(true);
+      expect(v.differs).toEqual([]);
+      expect(v.status).toBe("on");
+    }
+    const missing = view({ state: caught, orderServer: "KB121" });
+    expect(missing.sameValues).toBe(true);
+    expect(missing.differs).toEqual([]);
+  });
+
+  it("세 서버 — differs 는 등록 순", () => {
+    const v = view({ servers: [srv("KB117", 1), srv("KB120", 10), srv("KB121", 3)] });
+    expect(v.differs).toEqual([
+      { serverKey: "KB117", budgetKrw: 1, deltaKrw: -9 },
+      { serverKey: "KB121", budgetKrw: 3, deltaKrw: -7 },
+    ]);
+    expect(v.servers.map((s) => s.serverKey)).toEqual(["KB120", "KB117", "KB121"]);
+  });
+});
+
+describe("budgetSyncRowChipOf — 목록 행 칩(UI-SPEC ④)", () => {
+  const of = (status: BudgetSyncStatus) =>
+    budgetSyncRowChipOf({ status, orderServer: null, servers: [], sameValues: true, differs: [], pausedAt: null, stopReasons: [] });
+
+  it("diverged · paused · stopped 만 칩", () => {
+    expect(of("diverged")).toBe("diverged");
+    expect(of("paused")).toBe("paused");
+    expect(of("stopped")).toBe("stopped");
+  });
+
+  it("none · unknown · off · on → 칩 없음", () => {
+    for (const s of ["none", "unknown", "off", "on"] as const) expect(of(s)).toBeNull();
   });
 });
