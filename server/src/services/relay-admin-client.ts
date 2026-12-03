@@ -5,7 +5,12 @@ import type { Duplex } from "node:stream";
 import axios, { type AxiosInstance } from "axios";
 import type {
   AdminAccountBudgetBody,
+  AdminAccountBudgetByAccountBody,
+  AdminAccountBudgetByAccountResponse,
   AdminAccountCostsRaw,
+  AdminBudgetGateBody,
+  AdminBudgetSyncBaselineRelayBody,
+  AdminBudgetSyncBaselineResponse,
   AdminAccountFeeBody,
   AdminCommandResponse,
   AdminDmaInput,
@@ -241,6 +246,36 @@ export type RelayAdminClient = {
     body: AdminAccountBudgetBody,
     adminEmail: string,
   ): Promise<RelayAdminResponse<AdminCommandResponse>>;
+  /**
+   * 계좌 단위 예수금 저장(Phase 45 · D-04 · D-05) — `PUT /internal/admin/accounts/:broker/:accountNo/budget`. 연결 사용자마다가 아니라
+   * 계좌당 1회 — relay 가 게이트를 한 번 판정하고 대상 서버마다 op 6 → 서버별 결과. 거절은 409 `BUDGET_SYNC_BUSY` ·
+   * `BUDGET_SYNC_NOT_READY`(어느 서버에도 안 감). 상한은 기존 예수금 쓰기와 같은 기본값.
+   */
+  setAccountBudgetByAccount(
+    broker: DmaBroker,
+    accountNo: string,
+    body: AdminAccountBudgetByAccountBody,
+    adminEmail: string,
+  ): Promise<RelayAdminResponse<AdminAccountBudgetByAccountResponse>>;
+  /**
+   * 계좌 예수금 게이트 확인(Phase 45 · 45-09 정산 반영 전) — `POST …/budget-gate` → 200 `{ ok: true }` · 거절 409 두 code.
+   * relay 응답을 그대로 돌려준다(해석은 호출부).
+   */
+  checkAccountBudgetGate(
+    broker: DmaBroker,
+    accountNo: string,
+    body: AdminBudgetGateBody,
+    adminEmail: string,
+  ): Promise<RelayAdminResponse<{ ok: true }>>;
+  /** 기준점 맞추기(Phase 45 · D-10 · D-11) — `POST …/budget-sync/baseline` → `{ ok: true, results }`(옛 빌드 서버면 빈 배열). */
+  budgetSyncBaseline(
+    broker: DmaBroker,
+    accountNo: string,
+    body: AdminBudgetSyncBaselineRelayBody,
+    adminEmail: string,
+  ): Promise<RelayAdminResponse<AdminBudgetSyncBaselineResponse>>;
+  /** 동기화 멈춤(Phase 45) — `POST …/budget-sync/pause`(바디 `{}`) → `{ ok: true }` · 켜져 있지 않으면 409 `BUDGET_SYNC_NOT_ON`. */
+  budgetSyncPause(broker: DmaBroker, accountNo: string, adminEmail: string): Promise<RelayAdminResponse<{ ok: true }>>;
   /** 계좌 수수료 · 매도세 ppm(Phase 36 · op 7 · 36-02 계약) — 두 값을 함께. 범위 검사 없음(gh-trade code 1 이 말한다). */
   setAccountFee(
     dmaUserId: string,
@@ -450,6 +485,9 @@ export function relayAdminClientFrom(request: RelayAdminRequest): RelayAdminClie
   const user = (dma: string) => `/internal/admin/dma-users/${encodeURIComponent(dma)}`;
   const account = (dma: string, broker: DmaBroker, accountNo: string) =>
     `${user(dma)}/accounts/${encodeURIComponent(broker)}/${encodeURIComponent(accountNo)}`;
+  // Phase 45 — 계좌 단위 경로(DMA id 없음 · 인코딩 동일).
+  const byAccount = (broker: DmaBroker, accountNo: string) =>
+    `/internal/admin/accounts/${encodeURIComponent(broker)}/${encodeURIComponent(accountNo)}`;
   return {
     request,
     reloadAccess: (adminEmail) =>
@@ -472,6 +510,19 @@ export function relayAdminClientFrom(request: RelayAdminRequest): RelayAdminClie
       }),
     setAccountBudget: (dma, broker, accountNo, body, adminEmail) =>
       request<AdminCommandResponse>("PUT", `${account(dma, broker, accountNo)}/budget`, adminEmail, body),
+    setAccountBudgetByAccount: (broker, accountNo, body, adminEmail) =>
+      request<AdminAccountBudgetByAccountResponse>("PUT", `${byAccount(broker, accountNo)}/budget`, adminEmail, body),
+    checkAccountBudgetGate: (broker, accountNo, body, adminEmail) =>
+      request<{ ok: true }>("POST", `${byAccount(broker, accountNo)}/budget-gate`, adminEmail, body),
+    budgetSyncBaseline: (broker, accountNo, body, adminEmail) =>
+      request<AdminBudgetSyncBaselineResponse>(
+        "POST",
+        `${byAccount(broker, accountNo)}/budget-sync/baseline`,
+        adminEmail,
+        body,
+      ),
+    budgetSyncPause: (broker, accountNo, adminEmail) =>
+      request<{ ok: true }>("POST", `${byAccount(broker, accountNo)}/budget-sync/pause`, adminEmail, {}),
     setAccountFee: (dma, broker, accountNo, body, adminEmail) =>
       request<AdminCommandResponse>("PUT", `${account(dma, broker, accountNo)}/fee`, adminEmail, body),
     deleteDmaUser: (dma, adminEmail, opts) =>

@@ -1,11 +1,15 @@
-import { Router, type Router as RouterT } from "express";
+import { Router, type Request, type Router as RouterT } from "express";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import {
+  isBudgetSyncGateCode,
   maskDmaUserId,
+  type AdminAccountBudgetByAccountResponse,
   type AdminAccountFanout,
   type AdminAccountSaveResponse,
   type AdminAccountsOverview,
+  type AdminBudgetSyncBaselineResponse,
   type AdminCommandResponse,
+  type AdminServerResult,
   type DmaBroker,
 } from "@gh-radar/shared";
 
@@ -17,11 +21,19 @@ import {
   AdminAccountCreateSchema,
   AdminAccountFeeSchema,
   AdminAccountSaveSchema,
+  AdminBudgetSyncBaselineSchema,
+  AdminBudgetSyncPauseSchema,
   accountMasterParam,
   kbAccountIssues,
 } from "../schemas/admin.js";
-import type { RelayAdminClient, RelayAdminResponse } from "../services/relay-admin-client.js";
-import { DbError, audit, parseOrThrow, relayResults } from "./admin.js";
+import {
+  RELAY_FAILED_MESSAGE,
+  toProxyResult,
+  type RelayAdminClient,
+  type RelayAdminResponse,
+  type RelayErrorBody,
+} from "../services/relay-admin-client.js";
+import { DbError, audit, parseOrThrow, relayFailed, relayResults, requireRelayAdmin } from "./admin.js";
 
 /**
  * quick 261106-lwu (D-03 · D-06 · D-07 · D-08) — 어드민 계좌 마스터 API. `/admin/accounts` 화면이 부른다.
@@ -39,9 +51,17 @@ import { DbError, audit, parseOrThrow, relayResults } from "./admin.js";
  *                                          active 서버가 없는 링크(removing 만)는 부르지 않는다(relay 는 빈 servers 를 거부).
  *                                          quick 261106-ntl N-02 — 바디에 `orderEndpoint`(KB 만 · 교보면 400)가 있으면 각 사용자
  *                                          putAccount 바디에 그대로 싣는다(없으면 키 자체를 넣지 않는다 = 87 IP/MAC 보존).
- * - PUT    /accounts/:broker/:accountNo/budget : 예수금(quick 261106-ntl N-01) — `{ budgetKrw }` → RPC `admin_accounts_raw` 1회로
- *                                          그 계좌의 active 등록 서버가 있는 사용자를 찾아 사용자마다 기존 relay
- *                                          `…/dma-users/:dma/accounts/:broker/:accountNo/budget`(op 6) 1회 → 200 `{ ok, fanout }`.
+ * - PUT    /accounts/:broker/:accountNo/budget : 예수금(quick 261106-ntl N-01 → Phase 45 D-04 · D-05) — `{ budgetKrw }` → RPC
+ *                                          `admin_accounts_raw` 1회로 연결 사용자와 그 active 등록 서버를 모아 relay 계좌 단위 경로
+ *                                          `PUT /internal/admin/accounts/:broker/:accountNo/budget`(`{ budgetKrw, registered: 합집합 }`)
+ *                                          **계좌당 1회**(게이트가 사용자 수만큼 판정되면 일부 서버만 쓰인 상태가 생긴다) → 서버 결과를
+ *                                          사용자마다 되접어 200 `{ ok, fanout }`(응답 모양은 그대로). relay 409 `BUDGET_SYNC_BUSY` ·
+ *                                          `BUDGET_SYNC_NOT_READY` 는 409 code 그대로(fanout 으로 접지 않는다 · 웹이 code 로 문구를 고른다).
+ * - POST   /accounts/:broker/:accountNo/budget-sync/baseline : 기준점 맞추기(Phase 45 · D-10 · D-11) — `{ budgetKrw }`(1 ~ 13자리)
+ *                                          → relay `…/budget-sync/baseline`(`{ budgetKrw, registered }`) → 200 `{ ok, results }`.
+ * - POST   /accounts/:broker/:accountNo/budget-sync/pause    : 동기화 멈춤(Phase 45) → relay `…/budget-sync/pause` → 200 `{ ok }`.
+ *                                          두 경로 모두 relay 409(게이트 두 code · `BUDGET_SYNC_NOT_ON`)만 code 그대로, 그 밖 relay 비200 은
+ *                                          502 `RELAY_FAILED` · relay 클라이언트 없음 503.
  * - PUT    /accounts/:broker/:accountNo/fee    : 수수료 · 매도세(quick 261106-ntl N-01) — `{ feePpm, sellTaxPpm }` → 같은 팬아웃(op 7).
  *                                          0~10000 범위 검사는 하지 않는다(gh-trade code 1 경로 — per-user 경로와 같은 계약).
  * - DELETE /accounts/:broker/:accountNo  : 삭제 — 연결 0명만. 연결 있으면 409 `ACCOUNT_IN_USE`(RPC · FK 23503 모두).
@@ -118,8 +138,8 @@ adminAccountsRouter.post("/accounts", async (req, res, next) => {
 
 /**
  * 사용자 1명 relay 호출 → 팬아웃 1건. 거부(409) · 실패(502) · 클라이언트 없음은 그 항목 `error` 로 접는다(D-08 — 전체 실패로
- * 만들지 않는다). 계좌 저장(putAccount) · 예수금(op 6) · 수수료(op 7) 팬아웃이 함께 쓴다(quick 261106-ntl).
- * Phase 44 정산 예수금 반영(`services/settlement-budget.ts`)도 그대로 쓴다.
+ * 만들지 않는다). 계좌 저장(putAccount) · 수수료(op 7) 팬아웃이 함께 쓴다(quick 261106-ntl).
+ * Phase 44 정산 예수금 반영(`services/settlement-budget.ts`)도 그대로 쓴다. 계좌 메뉴 예수금은 Phase 45 부터 계좌 단위 1회(아래).
  */
 export async function fanoutOne(
   relay: RelayAdminClient | undefined,
@@ -155,19 +175,52 @@ export function fanoutAudit(fanout: AdminAccountFanout[]): string[] {
   );
 }
 
+/** 계좌를 쓰는 사용자 1명과 그 사용자의 active 등록 서버 키(RPC 순). */
+type ActiveLink = { dmaUserId: string; servers: string[] };
+
 /**
- * quick 261106-ntl N-01 — 계좌를 쓰는 사용자 중 active 등록 서버가 있는 DMA id(RPC 정렬 = DMA id 오름차순). 기존 RPC
- * `admin_accounts_raw` 1회를 재사용한다(새 RPC · 표 직접 조회 없음). 목록에 없는 계좌 → 404.
+ * quick 261106-ntl N-01 → Phase 45 — 계좌를 쓰는 사용자 중 active 등록 서버가 있는 사용자와 그 active 서버 키(RPC 정렬 = DMA id
+ * 오름차순). 기존 RPC `admin_accounts_raw` 1회를 재사용한다(새 RPC · 표 직접 조회 없음). 목록에 없는 계좌 → 404.
  */
-async function activeLinkUsers(supabase: SupabaseClient, broker: DmaBroker, accountNo: string): Promise<string[]> {
+async function activeLinksOf(supabase: SupabaseClient, broker: DmaBroker, accountNo: string): Promise<ActiveLink[]> {
   const { data, error } = await supabase.rpc("admin_accounts_raw");
   if (error) throw DbError("계좌 조회에 실패했습니다.", error);
   const raw = data as Partial<AdminAccountsOverview> | null;
   if (!raw || typeof raw !== "object" || !Array.isArray(raw.accounts)) throw DbError("계좌 조회에 실패했습니다.");
   const account = raw.accounts.find((a) => a.broker === broker && a.accountNo === accountNo);
   if (!account) throw NoSuchAccount();
-  return account.users.filter((u) => u.servers.some((s) => s.state === "active")).map((u) => u.dmaUserId);
+  return account.users
+    .map((u) => ({
+      dmaUserId: u.dmaUserId,
+      servers: u.servers.filter((s) => s.state === "active").map((s) => s.serverKey),
+    }))
+    .filter((l) => l.servers.length > 0);
 }
+
+/** relay 계좌 경로에 넘길 `registered` — 연결 사용자들의 active 서버 합집합(중복 없음 · 처음 나온 순 = RPC 순). */
+function registeredOf(links: ActiveLink[]): string[] {
+  return [...new Set(links.flatMap((l) => l.servers))];
+}
+
+/**
+ * relay 의 서버 키별 결과 → 그 서버가 active 인 연결 사용자마다 복제해 되접는다(Phase 45 · A-14 — 응답 모양 `{ ok, fanout }` 과
+ * 칩 라벨 「<DMA id> · <서버>」 유지). 순서는 relay 결과 순. 그 사용자에게 없는 서버 결과는 싣지 않는다.
+ */
+function refoldByUsers(results: AdminServerResult[], links: ActiveLink[]): AdminAccountFanout[] {
+  return links.map((l) => ({
+    dmaUserId: l.dmaUserId,
+    results: results.filter((r) => l.servers.includes(r.server)),
+    error: null,
+  }));
+}
+
+/** 계좌 단위 호출이 통째로 실패했을 때 — 사용자 항목마다 같은 error 로 접는다(지금 `fanoutOne` 과 같은 모양). */
+function failEach(links: ActiveLink[], error: { code: string; message: string }): AdminAccountFanout[] {
+  return links.map((l) => ({ dmaUserId: l.dmaUserId, results: [], error }));
+}
+
+/** relay 비200 해석 결과의 오류 본문(`toProxyResult` 가 늘 이 모양으로 준다). */
+const errorOf = (body: unknown) => (body as RelayErrorBody).error;
 
 // --- PUT /accounts/:broker/:accountNo — 계좌 저장 + 연결 사용자 팬아웃 (D-08) ---
 adminAccountsRouter.put("/accounts/:broker/:accountNo", async (req, res, next) => {
@@ -240,24 +293,100 @@ adminAccountsRouter.put("/accounts/:broker/:accountNo", async (req, res, next) =
   }
 });
 
-// --- PUT /accounts/:broker/:accountNo/budget — 예수금 팬아웃 (quick 261106-ntl N-01 · op 6) ---
+// --- PUT /accounts/:broker/:accountNo/budget — 예수금 계좌 단위 1회 (quick 261106-ntl N-01 → Phase 45 D-04 · D-05 · op 6) ---
 adminAccountsRouter.put("/accounts/:broker/:accountNo/budget", async (req, res, next) => {
   try {
     const { broker, accountNo } = parseOrThrow(accountMasterParam, req.params);
     const { budgetKrw } = parseOrThrow(AdminAccountBudgetSchema, req.body ?? {});
     const supabase = req.app.locals.supabase as SupabaseClient;
-    const users = await activeLinkUsers(supabase, broker, accountNo);
+    const links = await activeLinksOf(supabase, broker, accountNo);
     const relay = req.app.locals.relayAdmin as RelayAdminClient | undefined;
-    const fanout = await Promise.all(
-      users.map((dma) =>
-        fanoutOne(relay, dma, "account-budget", (r) =>
-          r.setAccountBudget(dma, broker, accountNo, { budgetKrw }, req.adminEmail!),
-        ),
-      ),
-    );
-    audit(req, "account-budget", broker, { budgetKrw, users: users.length, fanout: fanoutAudit(fanout) });
+
+    let fanout: AdminAccountFanout[];
+    if (links.length === 0) {
+      fanout = [];
+    } else if (!relay) {
+      fanout = failEach(links, { code: "RELAY_UNAVAILABLE", message: "relay 연결이 설정되지 않아 처리할 수 없어요." });
+    } else {
+      const res0 = await relay.setAccountBudgetByAccount(
+        broker,
+        accountNo,
+        { budgetKrw, registered: registeredOf(links) },
+        req.adminEmail!,
+      );
+      const r = toProxyResult(res0, [400, 404, 409]);
+      if (r.status === 200) {
+        const results = (r.body as Partial<AdminAccountBudgetByAccountResponse>).results;
+        fanout = Array.isArray(results)
+          ? refoldByUsers(results, links)
+          : failEach(links, { code: "RELAY_FAILED", message: RELAY_FAILED_MESSAGE });
+      } else {
+        const { code, message } = errorOf(r.body);
+        // 게이트 거절(방금 체결 · 체결 기록 확인 전) = 어느 서버에도 안 감 → 409 code 그대로(웹 `useFieldSave.errorCode` 가 문구를 고른다).
+        if (r.status === 409 && isBudgetSyncGateCode(code)) {
+          audit(req, "account-budget", broker, { budgetKrw, users: links.length, rejected: code });
+          throw new ApiError(409, code, message);
+        }
+        fanout = failEach(links, { code, message });
+      }
+    }
+    audit(req, "account-budget", broker, { budgetKrw, users: links.length, fanout: fanoutAudit(fanout) });
     const out: AdminAccountSaveResponse = { ok: true, fanout };
     res.json(out);
+  } catch (e) {
+    next(e);
+  }
+});
+
+/** 기준점 · 멈춤 공통 — relay 409 만 code 그대로(감사 rejected), 그 밖 비200(400 · 404 포함)은 502 `RELAY_FAILED`. 200 이면 본문. */
+function budgetSyncProxy<T>(req: Request, op: string, broker: DmaBroker, res0: RelayAdminResponse<T>): T {
+  const r = toProxyResult(res0, [409]);
+  if (r.status === 200) return r.body as T;
+  const { code, message } = errorOf(r.body);
+  if (code === "RELAY_FAILED") throw relayFailed(op, res0.status);
+  audit(req, op, broker, { rejected: code });
+  throw new ApiError(r.status, code, message);
+}
+
+// --- POST /accounts/:broker/:accountNo/budget-sync/baseline — 기준점 맞추기 (Phase 45 · D-10 · D-11 · D-21) ---
+adminAccountsRouter.post("/accounts/:broker/:accountNo/budget-sync/baseline", async (req, res, next) => {
+  const op = "account-budget-sync-baseline";
+  try {
+    const { broker, accountNo } = parseOrThrow(accountMasterParam, req.params);
+    const { budgetKrw } = parseOrThrow(AdminBudgetSyncBaselineSchema, req.body ?? {});
+    const relay = requireRelayAdmin(req);
+    const supabase = req.app.locals.supabase as SupabaseClient;
+    // registered 는 예수금 저장과 같은 합집합 — 연결 사용자가 없어도 relay 에 넘긴다(relay 가 87 기준 서버를 더한다).
+    const links = await activeLinksOf(supabase, broker, accountNo);
+    const res0 = await relay.budgetSyncBaseline(
+      broker,
+      accountNo,
+      { budgetKrw, registered: registeredOf(links) },
+      req.adminEmail!,
+    );
+    const body = budgetSyncProxy(req, op, broker, res0);
+    const results = (body as Partial<AdminBudgetSyncBaselineResponse> | null)?.results;
+    // 빈 배열은 정상(옛 빌드 서버로 켜지지 않음 — relay 가 이유를 상태에 싣는다). 배열이 아니면 계약 위반.
+    if (!Array.isArray(results)) throw relayFailed(op, res0.status);
+    audit(req, op, broker, { budgetKrw, results: results.map((x) => `${x.server}:${x.outcome}`) });
+    const out: AdminBudgetSyncBaselineResponse = { ok: true, results };
+    res.json(out);
+  } catch (e) {
+    next(e);
+  }
+});
+
+// --- POST /accounts/:broker/:accountNo/budget-sync/pause — 동기화 멈춤 (Phase 45) ---
+//   registered 가 필요 없어 RPC 를 부르지 않는다(Supabase 왕복 0) — 켜져 있지 않은 계좌는 relay 가 409 BUDGET_SYNC_NOT_ON.
+adminAccountsRouter.post("/accounts/:broker/:accountNo/budget-sync/pause", async (req, res, next) => {
+  const op = "account-budget-sync-pause";
+  try {
+    const { broker, accountNo } = parseOrThrow(accountMasterParam, req.params);
+    parseOrThrow(AdminBudgetSyncPauseSchema, req.body ?? {});
+    const relay = requireRelayAdmin(req);
+    budgetSyncProxy(req, op, broker, await relay.budgetSyncPause(broker, accountNo, req.adminEmail!));
+    audit(req, op, broker, { result: "ok" });
+    res.json({ ok: true });
   } catch (e) {
     next(e);
   }
@@ -269,7 +398,7 @@ adminAccountsRouter.put("/accounts/:broker/:accountNo/fee", async (req, res, nex
     const { broker, accountNo } = parseOrThrow(accountMasterParam, req.params);
     const { feePpm, sellTaxPpm } = parseOrThrow(AdminAccountFeeSchema, req.body ?? {});
     const supabase = req.app.locals.supabase as SupabaseClient;
-    const users = await activeLinkUsers(supabase, broker, accountNo);
+    const users = (await activeLinksOf(supabase, broker, accountNo)).map((l) => l.dmaUserId);
     const relay = req.app.locals.relayAdmin as RelayAdminClient | undefined;
     const fanout = await Promise.all(
       users.map((dma) =>
