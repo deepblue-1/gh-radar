@@ -2763,15 +2763,17 @@ describe("Phase 29 admin 코덱 (44 조립 · 86/87 파싱 · role 2)", () => {
         {
           userId: "kb-user",
           accounts: [
-            { accountNo: SAMPLE_ACCOUNT_NO, name: "위탁종합", branchNo: "00000", traderId: "000000", priority: 0, budgetKrw: 0, feePpm: 0, sellTaxPpm: 0 },
-            { accountNo: "1234567802", name: "연금", branchNo: "00000", traderId: "000000", priority: 1, budgetKrw: 0, feePpm: 0, sellTaxPpm: 0 },
+            { accountNo: SAMPLE_ACCOUNT_NO, name: "위탁종합", branchNo: "00000", traderId: "000000", priority: 0, budgetKrw: 0, feePpm: 0, sellTaxPpm: 0, budgetSync: [] },
+            { accountNo: "1234567802", name: "연금", branchNo: "00000", traderId: "000000", priority: 1, budgetKrw: 0, feePpm: 0, sellTaxPpm: 0, budgetSync: [] },
           ],
         },
         {
           userId: "kyobo-user",
-          accounts: [{ accountNo: "1234567803", name: "위탁종합", branchNo: "", traderId: "", priority: 0, budgetKrw: 0, feePpm: 0, sellTaxPpm: 0 }],
+          accounts: [{ accountNo: "1234567803", name: "위탁종합", branchNo: "", traderId: "", priority: 0, budgetKrw: 0, feePpm: 0, sellTaxPpm: 0, budgetSync: [] }],
         },
       ],
+      // Phase 45 — journal_epoch 칸 없음(구 서버) = null 보존.
+      journalEpoch: null,
     });
     expect(droppedEnvelopeCount()).toBe(0);
   });
@@ -2816,12 +2818,14 @@ describe("Phase 29 admin 코덱 (44 조립 · 86/87 파싱 · role 2)", () => {
               budgetKrw: 0,
               feePpm: 0,
               sellTaxPpm: 0,
+              budgetSync: [],
             },
-            { accountNo: "1234567802", name: "연금", branchNo: "00000", traderId: "000000", priority: 1, budgetKrw: 0, feePpm: 0, sellTaxPpm: 0 },
-            { accountNo: "1234567804", name: "빈값", branchNo: "00000", traderId: "000000", priority: 2, budgetKrw: 0, feePpm: 0, sellTaxPpm: 0 },
+            { accountNo: "1234567802", name: "연금", branchNo: "00000", traderId: "000000", priority: 1, budgetKrw: 0, feePpm: 0, sellTaxPpm: 0, budgetSync: [] },
+            { accountNo: "1234567804", name: "빈값", branchNo: "00000", traderId: "000000", priority: 2, budgetKrw: 0, feePpm: 0, sellTaxPpm: 0, budgetSync: [] },
           ],
         },
       ],
+      journalEpoch: null,
     });
     const [withIp, legacy, blank] = snap!.users[0]!.accounts;
     expect("orderIp" in legacy! || "orderMac" in legacy!).toBe(false);

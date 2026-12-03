@@ -175,6 +175,8 @@ describe("AdminConn 실 TCP — 가짜 게이트웨이 admin 모드 · 실 DmaCl
       budgetKrw: 0,
       feePpm: 0,
       sellTaxPpm: 0,
+      // Phase 45 — 87 예수금 동기화 위치도 늘 키가 있다(칸 없는 구 서버 = 빈 배열).
+      budgetSync: [],
     });
 
     // 더 기다려도 op 5 는 접속당 1건이다.

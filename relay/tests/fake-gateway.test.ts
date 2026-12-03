@@ -417,7 +417,8 @@ describe("Phase 29 admin 모드", () => {
   const OBS_BASE = { secret: "s", sinceSeq: 0, epoch: "", client: "radar-admin", strategySinceSeq: 0 };
   const KB_ACC = { accountNo: SAMPLE_ACCOUNT_NO, name: "위탁종합", branchNo: "00000", traderId: "000000", priority: 0 };
   /** 87 파서가 늘 싣는 예수금 · 비용률(Phase 36) — 필드 없는 87 은 0. */
-  const NO_COST = { budgetKrw: 0, feePpm: 0, sellTaxPpm: 0 };
+  // Phase 45 — 87 파서는 계좌 행 예수금 동기화 위치도 늘 싣는다(칸 없음 · 길이 0 = 빈 배열).
+  const NO_COST = { budgetKrw: 0, feePpm: 0, sellTaxPpm: 0, budgetSync: [] };
 
   /** 다음 프레임을 화이트리스트(수신 대역)로 읽는다 — 79 · 86 · 87 은 전부 INBOUND 다. */
   async function next(c: TestClient): Promise<{ msgType: number; env: Envelope }> {
@@ -502,8 +503,9 @@ describe("Phase 29 admin 모드", () => {
 
     expect(gateway.adminCommandRequests()).toEqual([
       // budgetKrw · feePpm · sellTaxPpm(Phase 36 op 6/7 슬롯) — 부재 = 0. launch_profile · 뒤탐침 count · step_us(Phase 47) — 부재 = "" · 0.
-      { requestId: 2n ** 63n + 5n, op: 1, userId: "new-user", password: "pw-test", account: KB_ACC, budgetKrw: 0n, feePpm: 0, sellTaxPpm: 0, launchProfile: "", launchTailProbeCount: 0, launchTailProbeStepUs: 0, launchMarket: "", launchTailProbeOffsetsUs: null },
-      { requestId: 8n, op: 5, userId: "", password: "", account: null, budgetKrw: 0n, feePpm: 0, sellTaxPpm: 0, launchProfile: "", launchTailProbeCount: 0, launchTailProbeStepUs: 0, launchMarket: "", launchTailProbeOffsetsUs: null },
+      // op 11 다섯 칸(Phase 45) — 부재 = 0n · null(epoch 칸 없음) · false.
+      { requestId: 2n ** 63n + 5n, op: 1, userId: "new-user", password: "pw-test", account: KB_ACC, budgetKrw: 0n, feePpm: 0, sellTaxPpm: 0, launchProfile: "", launchTailProbeCount: 0, launchTailProbeStepUs: 0, launchMarket: "", launchTailProbeOffsetsUs: null, budgetDeltaKrw: 0n, budgetSyncEpoch: null, budgetSyncSeq: 0n, budgetSyncPrevSeq: 0n, budgetSyncSet: false },
+      { requestId: 8n, op: 5, userId: "", password: "", account: null, budgetKrw: 0n, feePpm: 0, sellTaxPpm: 0, launchProfile: "", launchTailProbeCount: 0, launchTailProbeStepUs: 0, launchMarket: "", launchTailProbeOffsetsUs: null, budgetDeltaKrw: 0n, budgetSyncEpoch: null, budgetSyncSeq: 0n, budgetSyncPrevSeq: 0n, budgetSyncSet: false },
     ]);
   });
 
@@ -528,7 +530,7 @@ describe("Phase 29 admin 모드", () => {
     gateway.respondAdminCommand(sock, { requestId: 12n, ok: false, code: ADMIN_CODE.PersistFailed, message: "저장 실패" });
     gateway.pushAdminSnapshot(sock, { usersRev: 5n, users: [] });
     expect(parseAdminCommandResp((await next(client)).env)).toMatchObject({ requestId: 12n, code: 10, message: "저장 실패" });
-    expect(parseAdminUsersSnapshot((await next(client)).env)).toEqual({ usersRev: 5n, users: [] });
+    expect(parseAdminUsersSnapshot((await next(client)).env)).toEqual({ usersRev: 5n, users: [], journalEpoch: null });
   });
 
   it("defaultAdminHandler — op 5 는 87 만 · 변경 성공은 86(rev+1) 뒤 87 · 무변경은 86 code 0 · rev 불변 · 87 없음", async () => {
@@ -553,6 +555,7 @@ describe("Phase 29 admin 모드", () => {
           ],
         },
       ],
+      journalEpoch: null,
     });
     await expectSilence(client);
 

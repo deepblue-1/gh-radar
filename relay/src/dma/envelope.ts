@@ -100,6 +100,7 @@ import { JournalRecord as WireJournalRecord } from "../generated/stock-dma/journ
 import { ObserverAccount } from "../generated/stock-dma/observer-account.js";
 import { ObserverLoginReq } from "../generated/stock-dma/observer-login-req.js";
 import { AdminAccount as WireAdminAccount } from "../generated/stock-dma/admin-account.js";
+import { AdminBudgetSyncPos as WireAdminBudgetSyncPos } from "../generated/stock-dma/admin-budget-sync-pos.js";
 import { AdminCommandReq } from "../generated/stock-dma/admin-command-req.js";
 import { AdminUser as WireAdminUser } from "../generated/stock-dma/admin-user.js";
 import { LaunchPlanEntry as WireLaunchPlanEntry } from "../generated/stock-dma/launch-plan-entry.js";
@@ -115,6 +116,7 @@ import type {
 } from "../journal/types.js";
 import type {
   AdminAccount,
+  AdminBudgetSyncPos,
   AdminCommandInput,
   AdminCommandResult,
   AdminSnapshotUser,
@@ -123,7 +125,7 @@ import type {
   LaunchPlanSnapshot,
   LaunchTailProbeWireRow,
 } from "../admin/types.js";
-import { ADMIN_OP } from "../admin/types.js";
+import { ADMIN_OP, BUDGET_SYNC_EPOCH_RE } from "../admin/types.js";
 import { MIN_ENVELOPE_SIZE, logDroppedFrame } from "./codec.js";
 import { MSG, INBOUND_MSG_TYPES, OUT_OF_SCOPE_INBOUND_MSG_TYPES } from "./msg-type.js";
 
@@ -193,6 +195,8 @@ export const MAX_OBSERVER_ACCOUNT_COUNT = 1024;
 export const MAX_ADMIN_ACCOUNTS_PER_USER = 64;
 /** admin 유저 스냅샷(87) 유저 벡터 상한 (Phase 29). users.toml 전체 — 실사용은 수십 명이다. */
 export const MAX_ADMIN_USERS = 2000;
+/** 87 계좌 행 `budget_sync` 위치 벡터 상한 (Phase 45). 실사용은 출처 서버 수(한 자릿수) — 깨진 길이로 순회 폭주만 막는다. */
+export const MAX_ADMIN_BUDGET_SYNC_POS = 64;
 /** 발사 계획 스냅샷(94) 칸 벡터 상한 (35-16). 서버는 4행 고정 — 깨진 길이로 순회 폭주만 막는다. */
 export const MAX_LAUNCH_PLAN_ENTRIES = 16;
 /** 발사 계획 한 칸의 offsets 벡터 상한 (35-16). 서버 `max_pieces` 허용 1~64(119/120 = 10). */
@@ -3660,6 +3664,10 @@ function buildWireAdminAccount(b: flatbuffers.Builder, a: AdminAccount): flatbuf
  *   vtable 20 · 22 · 24). offsets 는 int32 정수여야 한다 — 밖이면 RangeError(requestId 가드와 같은 문형). 길이 · 범위 · 순서 ·
  *   profile/market 값은 서버 설정으로 서버가 판정한다(code 1 고정 문구) — relay 는 검사하지 않고 그대로 중계한다.
  *   op 9(GetLaunchPlan)는 op 번호만 — 서버는 request_id 외 필드를 읽지 않는다.
+ * - 예수금 동기화 다섯 칸 `budgetDeltaKrw` · `budgetSyncEpoch` · `budgetSyncSeq` · `budgetSyncPrevSeq` · `budgetSyncSet` 은 **op 11
+ *   (AdjustAccountBudget) 일 때만** 싣는다(Phase 45 · gh-trade 53 · vtable 32 ~ 40). 그 밖 op 에는 실리지 않는다. 보내기 전 가드
+ *   (RangeError · 칸 이름): 증감 int64 밖 · seq · prev_seq 가 0 ~ INT64_MAX 밖 · 위치 설정인데 증감 ≠ 0 · epoch 가
+ *   `BUDGET_SYNC_EPOCH_RE` 밖 — 서버 code 1 고정 문구 세 갈래를 relay 가 먼저 막는다. 계좌는 account_no 만 싣는다(op 6 과 같다).
  */
 export function buildAdminCommandReq(input: AdminCommandInput): Uint8Array {
   const { requestId } = input;
@@ -3707,10 +3715,17 @@ export function buildAdminCommandReq(input: AdminCommandInput): Uint8Array {
       }
     }
   }
+  const budgetSync = input.op === ADMIN_OP.AdjustAccountBudget ? budgetSyncFieldsOf(input) : null;
   const b = new flatbuffers.Builder(256);
   const userId = b.createString(input.userId);
   const password = b.createString(input.op === ADMIN_OP.UpsertUser ? (input.password ?? "") : "");
-  const account = input.account !== undefined ? buildWireAdminAccount(b, input.account) : null;
+  // op 11 은 account_no 만 읽는다 — 나머지 계좌 칸은 비워서 싣는다(호출자가 87 행을 통째로 넘겨도 와이어에는 번호만).
+  const accountIn =
+    input.account !== undefined && budgetSync !== null
+      ? { accountNo: input.account.accountNo, name: "", branchNo: "", traderId: "", priority: 0 }
+      : input.account;
+  const account = accountIn !== undefined ? buildWireAdminAccount(b, accountIn) : null;
+  const budgetSyncEpoch = budgetSync !== null ? b.createString(budgetSync.epoch) : null;
   // 문자열 · 벡터는 startAdminCommandReq **앞에서** 만든다(FlatBuffers 중첩 제약).
   const launch =
     launchOffsets !== null
@@ -3748,6 +3763,14 @@ export function buildAdminCommandReq(input: AdminCommandInput): Uint8Array {
     if (tailMarket !== null) AdminCommandReq.addLaunchMarket(b, tailMarket);
     if (tailOffsets !== null) AdminCommandReq.addLaunchTailProbeOffsetsUs(b, tailOffsets);
   }
+  if (budgetSync !== null && budgetSyncEpoch !== null) {
+    // 0 · false 는 기본값이라 바이트에서 빠질 수 있다 — 서버는 부재를 0 · false 로 읽는다(같은 뜻).
+    AdminCommandReq.addBudgetDeltaKrw(b, budgetSync.delta);
+    AdminCommandReq.addBudgetSyncEpoch(b, budgetSyncEpoch);
+    AdminCommandReq.addBudgetSyncSeq(b, budgetSync.seq);
+    AdminCommandReq.addBudgetSyncPrevSeq(b, budgetSync.prevSeq);
+    AdminCommandReq.addBudgetSyncSet(b, budgetSync.set);
+  }
   const table = AdminCommandReq.endAdminCommandReq(b);
 
   Envelope.startEnvelope(b);
@@ -3757,21 +3780,48 @@ export function buildAdminCommandReq(input: AdminCommandInput): Uint8Array {
   return b.asUint8Array();
 }
 
+const INT64_MAX = (1n << 63n) - 1n;
+const INT64_MIN = -(1n << 63n);
+
+/** op 11 다섯 칸 검사 — 서버가 code 1 로 거부할 입력을 보내기 전에 RangeError 로 막는다(호출자 버그). */
+function budgetSyncFieldsOf(input: AdminCommandInput): { delta: bigint; epoch: string; seq: bigint; prevSeq: bigint; set: boolean } {
+  const delta = input.budgetDeltaKrw ?? 0n;
+  const epoch = input.budgetSyncEpoch ?? "";
+  const seq = input.budgetSyncSeq ?? 0n;
+  const prevSeq = input.budgetSyncPrevSeq ?? 0n;
+  const set = input.budgetSyncSet === true;
+  if (typeof delta !== "bigint" || delta < INT64_MIN || delta > INT64_MAX) {
+    throw new RangeError(`admin budget_delta_krw 가 int64 범위가 아니다: ${String(delta)}`);
+  }
+  for (const [label, v] of [["budget_sync_seq", seq], ["budget_sync_prev_seq", prevSeq]] as const) {
+    if (typeof v !== "bigint" || v < 0n || v > INT64_MAX) throw new RangeError(`admin ${label} 가 0 ~ INT64_MAX 범위가 아니다: ${String(v)}`);
+  }
+  if (set && delta !== 0n) throw new RangeError(`admin budget_sync_set 위치 설정에는 budget_delta_krw 를 실을 수 없다: ${String(delta)}`);
+  if (typeof epoch !== "string" || !BUDGET_SYNC_EPOCH_RE.test(epoch)) {
+    throw new RangeError(`admin budget_sync_epoch 형식 밖(YYYYMMDD- + 소문자 16진 32자): 길이 ${String(epoch).length}`);
+  }
+  return { delta, epoch, seq, prevSeq, set };
+}
+
 /**
  * admin 명령 응답 (86 · `admin_command_resp` 슬롯 94). total 하다 — throw 하지 않는다.
  * `message` 는 화면 표시용 한국어 그대로 · 분기는 `code`(D-23 ④).
+ * op 11 위치 칸(Phase 45) — `budget_sync_epoch` 칸이 있을 때만(빈 문자열 포함) `budgetSync` 키를 둔다. 위치 있음 판정은 칸 존재로만
+ * (seq · budget_krw 0 은 바이트에 없을 수 있다). bigint 그대로 — 숫자 변환은 화면 · JSON 경계에서만.
  */
 export function parseAdminCommandResp(env: Envelope): AdminCommandResult | null {
   const msgType = MSG.AdminCommandResp;
   try {
     const r = env.adminCommandResp();
     if (r === null) return dropField("slot-null", msgType, { slot: "admin_command_resp" });
+    const syncEpoch = r.budgetSyncEpoch();
     return {
       requestId: r.requestId(),
       ok: r.ok(),
       code: r.code(),
       message: r.message() ?? "",
       usersRev: r.usersRev(),
+      ...(syncEpoch !== null ? { budgetSync: { epoch: syncEpoch, seq: r.budgetSyncSeq(), budgetKrw: r.budgetKrw() } } : {}),
     };
   } catch (err) {
     return dropField("parse-throw", msgType, { error: err instanceof Error ? err.name : "unknown" });
@@ -3787,6 +3837,8 @@ export function parseAdminCommandResp(env: Envelope): AdminCommandResult | null 
  * - 예수금 · 비용률(Phase 36 · D-05) `budgetKrw`(toNum) · `feePpm` · `sellTaxPpm` 은 **늘** 싣는다 — 필드 없는 구 서버 = 0.
  * - `request_id` 가 없다 — 86 직후 같은 연결 순서로 짝짓는다(29-08).
  * - 원소 null 은 건너뛴다(구조 이상 — 로그에는 인덱스만, 계좌번호 없음). 상한 초과는 앞 N건(`takeCount` 경고).
+ * - 예수금 동기화(Phase 45): `journalEpoch` 는 **null 보존**(칸 없음 = 구 서버 · "" = 저널 안 열림 · 값 = 자기 epoch — `?? ""` 금지 ·
+ *   Pitfall 7). 계좌 행 `budgetSync` 는 늘 배열(길이 0 = 위치 없음 · 원소 seq 는 bigint 그대로). 자기 epoch 원소를 거르지 않는다(소비자 몫).
  */
 export function parseAdminUsersSnapshot(env: Envelope): AdminUsersSnapshot | null {
   const msgType = MSG.AdminUsersSnapshot;
@@ -3827,14 +3879,34 @@ export function parseAdminUsersSnapshot(env: Envelope): AdminUsersSnapshot | nul
           budgetKrw: toNum(a.budgetKrw(), "admin_account.budget_krw"),
           feePpm: a.feePpm(),
           sellTaxPpm: a.sellTaxPpm(),
+          budgetSync: readBudgetSync(a, i, j),
         });
       }
       users.push({ userId, accounts });
     }
-    return { usersRev: r.usersRev(), users };
+    return { usersRev: r.usersRev(), users, journalEpoch: r.journalEpoch() };
   } catch (err) {
     return dropField("parse-throw", msgType, { error: err instanceof Error ? err.name : "unknown" });
   }
+}
+
+/** 87 계좌 행 `budget_sync` 벡터 → 배열(길이 0 = 위치 없음). 원소 null 은 건너뛰고 warn 1줄(인덱스만 — 계좌번호 없이). */
+function readBudgetSync(a: WireAdminAccount, userIndex: number, accountIndex: number): AdminBudgetSyncPos[] {
+  const scratch = new WireAdminBudgetSyncPos();
+  const n = takeCount(a.budgetSyncLength(), MAX_ADMIN_BUDGET_SYNC_POS, "admin 유저 스냅샷 예수금 동기화 위치");
+  const out: AdminBudgetSyncPos[] = [];
+  for (let k = 0; k < n; k += 1) {
+    const p = a.budgetSync(k, scratch);
+    if (p === null) {
+      logger.warn(
+        { msgType: MSG.AdminUsersSnapshot, index: userIndex, accountIndex, posIndex: k },
+        "[DMA] admin 유저 스냅샷 예수금 동기화 위치 항목 null — 건너뜀",
+      );
+      continue;
+    }
+    out.push({ epoch: p.epoch() ?? "", seq: p.seq() });
+  }
+  return out;
 }
 
 /**
