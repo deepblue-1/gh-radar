@@ -1563,3 +1563,60 @@ describe("(45-09 · D-08) DELETE /api/admin/settlement/ledger/:id — 되돌림 
     expect(gateCalls(relay.calls)).toHaveLength(0);
   });
 });
+
+describe("(45-09) 다시 반영 — partial 받은 서버 고르기 · 일부만 더 받음", () => {
+  const retry = (app: Parameters<typeof request>[0], id: number) =>
+    auth(request(app).post(`/api/admin/settlement/ledger/${id}/retry`)).send({});
+  const contrib = (id: number, pend: SettlementPend) =>
+    row(id, { txDate: "2026-11-19", kind: "contribute", who: "H", toAcc: "kbG", amountKrw: 100_000_000, reflect: true, pend });
+
+  it("이번 읽기 출처(KB117)가 missed 에 있으면 ok 중 첫 서버(KB120) 값을 보낸다 — 출처 값 845,000,000 이 아니라 951,234,000", async () => {
+    const partial = {
+      deltaKrw: 100_000_000,
+      targetKrw: 945_000_000,
+      reason: "partial" as const,
+      servers: { ok: ["KB120"], missed: ["KB117"] },
+    };
+    const relay = relayOf({ costs: costs2(951_234_000, 845_000_000) });
+    const { app } = makeApp({ raw: RAW2({ ledger: [...LEDGER, contrib(22, { kbG: partial })], srcKB117: true }) }, relay.client);
+    const res = await retry(app, 22);
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ ok: true, id: 22, pend: {} });
+    expect(budgetCalls(relay.calls)).toEqual([
+      {
+        broker: "KB",
+        accountNo: NO.kbG,
+        body: {
+          budgetKrw: 951_234_000,
+          registered: ["KB120", "KB117"],
+          only: ["KB117"],
+          basis: { serverKey: "KB120", budgetKrw: 951_234_000 },
+        },
+      },
+    ]);
+  });
+
+  it("missed 두 대 중 KB117 만 받음(KB118 timeout) → partial 그대로 · ok 에 KB117 더함 · missed [KB118] · 목표값 그대로", async () => {
+    const partial = {
+      deltaKrw: 100_000_000,
+      targetKrw: 945_000_000,
+      reason: "partial" as const,
+      servers: { ok: ["KB120"], missed: ["KB117", "KB118"] },
+    };
+    const relay = relayOf({
+      costs: costs2(951_234_000, 845_000_000),
+      budget: () => results(["KB117", "ok"], ["KB118", "timeout"]),
+    });
+    const { app, rec } = makeApp({ raw: RAW2({ ledger: [...LEDGER, contrib(24, { kbG: partial })] }) }, relay.client);
+    const res = await retry(app, 24);
+    expect(res.status).toBe(200);
+    expect(budgetCalls(relay.calls).map((c) => c.body.only)).toEqual([["KB117", "KB118"]]);
+    const want = {
+      kbG: { ...partial, servers: { ok: ["KB120", "KB117"], missed: ["KB118"] } },
+    };
+    expect(res.body.pend).toEqual(want);
+    expect(res.body.syncBusy).toBeUndefined();
+    expect(res.body.syncNotReady).toBeUndefined();
+    expect(paramsOf<SetPendParams>(rec, "settlement_set_pend")).toEqual([{ p_pends: [{ id: 24, pend: want }] }]);
+  });
+});
