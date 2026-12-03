@@ -796,13 +796,13 @@ Plans:
   - relay 쪽 약속: 위치 설정은 세 절차(기준점 맞추기 · op 3 뒤 값 + 위치 복사 · epoch 변경 seq 0)에서만 · 값은 그 출처 DB 커서 last_seq(관찰자 live + 기록기 큐 빔 + 조용함 10초) · 호출은 `applied` 가 깨울 때 + 접속 직후만(주기 타이머 없음) · 「증감 0 + 전진」 은 위치가 2,000 seq(잠정) 넘게 뒤처졌을 때 (계좌, 출처)당 많아야 1분에 1번 · 「따라잡음」 = 위치 뒤에 그 계좌 E 행 없음.
 **배포 순서**: gh-trade 서버 4대(120 · 117 · 119 · 112 같은 빌드) → gh-radar DB → relay → webapp push.
 **규모 예상**: relay(동기화 모듈 · 코덱 op 11 · 86/87 확장 · op 6 게이트 · /healthz) + DB(범위 합산 RPC 1 · 새 표 없음) + 웹(어드민 「기준점 맞추기」 · 동기화 상태 · 대조 경고) + mock 게이트웨이 2대 시나리오 — 플랜 5 ~ 8개.
-**Plans:** 18 plans
+**Plans:** 3/18 plans executed
 
 Plans:
 **Wave 1**
-- [ ] 45-01-PLAN.md — 생성물 동기화(b80f3117 · 노트 vtable 대조 · D-03 첫 태스크) → op 11 와이어 트레이서(실 AdminConn ↔ 가짜 게이트웨이) → AdminConn op 11 · 코덱 경계 시험 (W1)
-- [ ] 45-02-PLAN.md — DB: 체결 증감 합산 RPC · 계좌별 동기화 상태 표 · pgTAP(push 는 45-15 · 부분 인덱스는 45-15 가 장 마감 뒤 따로) (W1)
-- [ ] 45-03-PLAN.md — shared: 동기화 상태 타입 · 블록/행 칩 판정 한 벌 · 게이트 거절 두 code · 정산 미반영 sync_busy · sync_not_ready · partial · 출처 서버 판정 (W1)
+- [x] 45-01-PLAN.md — 생성물 동기화(b80f3117 · 노트 vtable 대조 · D-03 첫 태스크) → op 11 와이어 트레이서(실 AdminConn ↔ 가짜 게이트웨이) → AdminConn op 11 · 코덱 경계 시험 (W1)
+- [x] 45-02-PLAN.md — DB: 체결 증감 합산 RPC · 계좌별 동기화 상태 표 · pgTAP(push 는 45-15 · 부분 인덱스는 45-15 가 장 마감 뒤 따로) (W1)
+- [x] 45-03-PLAN.md — shared: 동기화 상태 타입 · 블록/행 칩 판정 한 벌 · 게이트 거절 두 code · 정산 미반영 sync_busy · sync_not_ready · partial · 출처 서버 판정 (W1)
 
 **Wave 2** *(blocked on Wave 1 completion)*
 - [ ] 45-04-PLAN.md — relay 동기화 입력 · 상태: 기록기 committed 이벤트 · 확정 위치 한 쌍 · 상태 표 저장소 · 87 위치 · 구 서버/같은 epoch 멈춤(빈 epoch 는 기다림) (W2)
