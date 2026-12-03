@@ -497,6 +497,16 @@ describe('② 패널 — 열기 · 고르기', () => {
     expect(customInput().value).toBe('1,234,567,890,123');
   });
 
+  it('직접 입력 칸은 「직접 입력」 을 골랐을 때만 탭 순서에 든다(서버 값을 고른 채 Tab 으로 실행에 갈 수 있게)', () => {
+    renderOff();
+    openPanel();
+    expect(checkedNames()).toEqual(['KB120']);
+    expect(customInput()).toHaveAttribute('tabindex', '-1');
+    fireEvent.keyDown(option('KB120'), { key: 'End' });
+    expect(checkedNames()).toEqual(['custom']);
+    expect(customInput()).toHaveAttribute('tabindex', '0');
+  });
+
   it('주문 서버 값을 모름 → 미리 선택 없음 · 실행 비활성 · 다른 서버를 고르면 켜짐', () => {
     renderOff({ KB120: null, KB117: LOWER });
     openPanel();

@@ -477,6 +477,9 @@ function BaselinePanel({
               autoComplete="off"
               aria-label={T.customAria}
               placeholder="0"
+              // 서버 값을 고른 채 Tab 으로 실행 단추에 가다가 칸에 들러 「직접 입력」 으로 바뀌지 않게 — 칸은 「직접 입력」 을 골랐을 때만
+              // 탭 순서에 든다(누르기 · 탭하기는 그대로 칸을 잡고 고른다).
+              tabIndex={choiceId === CUSTOM ? 0 : -1}
               readOnly={running}
               value={customText}
               onFocus={() => pick(CUSTOM)}
