@@ -25,7 +25,7 @@ current_phase_name: 어드민 정산
 See: .planning/PROJECT.md (updated 2026-11-22 after Phase 44)
 
 **Core value:** 트레이더가 급등 종목을 빠르게 포착하고, 해당 종목의 시장 심리를 AI 요약으로 즉시 파악할 수 있어야 한다
-**Current focus:** Phase 45 서버 간 예수금 동기화(2026-12-03 추가 · 논의 완료 12-03 — `45-CONTEXT.md` D-01 ~ D-21 · 목업 B 채택 · gh-trade 확정본 노트(53-04) 대기 → `/gsd-plan-phase 45`)
+**Current focus:** Phase 45 서버 간 예수금 동기화(2026-12-03 추가 · 논의 완료 12-03 — `45-CONTEXT.md` D-01 ~ D-21 · 목업 B 채택 · gh-trade 확정본 노트 도착(기준 커밋 b80f3117) → `/gsd-plan-phase 45`)
 
 ## Current Position
 

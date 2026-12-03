@@ -25,7 +25,7 @@
 
 **용어:** 화면 이름은 「예수금」(Phase 36 사용자 결정) — 이 문서의 「예수금」 은 전부 `budget_krw` 다. 「기준점 맞추기」 = 한 계좌의 서버 값을 하나로 맞추고 시작 위치를 찍는 절차(= 그 계좌의 동기화 켜기). 사용자에게 보이는 문구에는 op · epoch · seq · code 같은 내부 이름을 쓰지 않는다.
 
-**계약 상태(2026-12-03):** gh-trade 가 예고본 인계 노트 `docs/inbox/from-gh-trade/261203-budget-sync-op11.md`(status open · fbs_sync_marker dcf612e0)를 놓았다. gh-trade 53-01 이 병합 · push 됐고(와이어 커밋 `b80f3117` · vtable 슬롯은 예고본 예상값과 모두 일치한다고 gh-trade-05 가 통보), **확정본 노트는 gh-trade 53-04 에서 따로 온다.** 확정본이 오기 전에는 `sync-relay-schema.sh` 를 돌리지 않는다.
+**계약 상태(2026-12-03):** gh-trade 인계 노트 `docs/inbox/from-gh-trade/261203-budget-sync-op11.md` 가 **확정본**으로 교체됐다(status open · 논의 중에는 예고본이었고 같은 날 gh-trade Phase 53 구현 완료 뒤 같은 파일을 통째로 바꿨다). 생성물 재동기화 기준 = gh-trade 와이어 커밋 `b80f3117dc4c28c34f6352d09c3e32813879843f`(vtable 12칸 모두 예고본 예상값과 같음 · relay 생성물 SYNC MARKER `dcf612e0` 은 그 조상). 칸 이름 · code · 판정 순서는 논의 때와 달라진 것이 없다. gh-trade 서버 4대 배포는 아직이다(장 마감 뒤 사용자 지시 때 120 → 117 → 119 → 112). `sync-relay-schema.sh` 는 이 논의에서 돌리지 않았다 — 플랜 첫 태스크다(D-03).
 
 </domain>
 
@@ -36,7 +36,7 @@
 
 - **D-01:** 서버 쪽 와이어는 인계 노트 `261203-budget-sync-op11.md` 그대로다 — 44 op 11 `AdjustAccountBudget` 말미 다섯 칸 · 86 말미 세 칸 · 87 `AdminBudgetSyncPos` / `AdminAccount.budget_sync` / `AdminUsersSnapshot.journal_epoch` · AdminCode 14 ~ 17 · 판정 순서 ① ~ ⑬ · 「relay 가 지켜야 할 것 여섯」. 분기는 code 로만 하고 message 는 표시용이다(Phase 29 D-23 ④). — **Reversibility:** one-way — gh-trade 가 발행한 fbs 계약(append-only)이고 relay 생성물과 짝이다. 바꾸려면 gh-trade 와 새 칸을 합의해야 한다.
 - **D-02:** relay 쪽 약속은 ROADMAP Phase 45 「계약 요지」 1 ~ 7 과 「와이어 확정」 의 relay 쪽 약속 그대로다. 요지: ① 증감은 `applied` 가 깨울 때 DB 에서 읽는다(주기 타이머 없음 · 접속 직후 1회) ② 위치의 정본은 서버(86 · 재접속 뒤 87) — relay 는 마지막 86 을 기억해 쓰지 않는다 ③ 위치 설정은 세 절차(기준점 맞추기 · op 3 뒤 값 + 위치 복사 · epoch 변경 seq 0)에서만 ④ 「위치 없음 = 0」 해석 금지 ⑤ 예수금 미설정(0) 계좌 · 구 서버 · 자기 epoch 는 보내기 전에 87 로 거른다 ⑥ 두 서버 epoch 가 같으면 멈추고 경고. gh-trade-05 에 답한 호출 양(잠정): 실제 증감 op 11 은 (계좌, 출처) → 대상 서버마다 적재 배치당 많아야 1건 · 「증감 0 + 위치 전진」 은 위치가 약 2,000 seq 넘게 뒤처졌을 때 (계좌, 출처)당 많아야 1분에 1번. 이 숫자를 바꾸면 gh-trade 에 다시 알린다. **단 요지 4 · 5 의 「모든 서버 따라잡음」 은 이 논의의 D-04 · D-09 로 「붙어 있는 서버가 모두 따라잡음」 으로 좁힌다**(서버 한 대가 끊겨 있어도 예수금 쓰기와 대조 판정을 한다 — 끊긴 서버는 돌아온 뒤 대조한다). 서버 계약(D-01)에는 닿지 않는 relay 쪽 판정이다.
-- **D-03:** 확정본 노트 대조는 플래너 의무다. 플랜 첫 태스크에서 `docs/inbox/from-gh-trade/` 의 확정본(53-04) 도착 여부를 확인하고, 도착했으면 enum 이름 · 문구 원문 · vtable 슬롯 · 서버 로그 줄을 대조한 뒤 생성물을 동기화한다. 미도착이면 생성물 동기화 태스크를 확정본 도착에 걸어 둔다(예고본만으로 코덱을 손으로 쓰지 않는다).
+- **D-03:** 확정본 노트가 도착했으므로(2026-12-03) 플랜 첫 태스크는 **생성물 동기화 + 노트 대조**다. 노트 「생성물 재동기화」 절 그대로 — 실행 직전에 relay 생성 디렉터리의 SYNC MARKER 가 기준 커밋 `b80f3117` 의 조상인지와 `git status --short relay/src/generated` 에 작업 변경이 없는지를 보고, `RELAY` 는 절대 경로로 주고, 실행 뒤 지워진 파일(`D` 줄)이 없는지 본다. 코덱 · `ADMIN_CODE` 는 노트의 enum 이름(`BUDGET_SYNC_NO_POSITION` 등) · 고정 문구 원문 · 「seq · 한도 0 은 바이트에 안 실릴 수 있다 — 위치 있음 판정은 `budget_sync_epoch` 칸 존재로만」 에 맞춘다. 노트는 Phase 45 라이브 UAT 뒤 `status: done` · `done_commit` 으로 닫는다.
 
 ### 장중 예수금 고치기 막힘
 
@@ -65,8 +65,8 @@
 
 ### 켜는 순서와 끄는 수단
 
-- **D-20:** **네 서버의 대상 계좌를 첫날 장 마감 뒤 모두 켠다**(사용자가 권고안 「KB 먼저」 대신 고름). 선행 조건: **KYOBO112 의 12/2 「수수료 · 세금 · 손익 0」 E 행 묶음의 원인 확인(비용률 설정 포함)** — gh-trade 53-CONTEXT specifics 가 gh-radar 착수 때 할 일로 넘겼다. 원인은 아직 모른다(비용률 미설정은 가설 하나). 같은 태스크에서 네 서버 대상 계좌의 예수금이 설정돼 있는지도 본다(0 = 미설정 계좌는 동기화 대상에서 빠진다 — D-02 ⑤). 플랜에 확인 태스크를 넣고, 켜기 전에 끝낸다. UAT 는 KB · 교보 계좌 전부 기준이다.
-- **D-21:** **계좌별 「멈춤」 단추.** 누르면 그 계좌의 전달만 멈춘다. 멈춘 동안은 지금처럼 서버마다 따로 가고 예수금 고치기에 게이트가 없다. **다시 켜려면 「기준점 맞추기」 를 다시 누른다** — 멈춘 동안 밀린 증감은 이어 보내지 않고 버린다(값을 맞춘 뒤 새 시작 위치). 멈춤 상태는 relay 재시작 뒤에도 유지되어야 한다(저절로 다시 켜지면 안 된다). 「전체 비상 스위치」 · 「둘 다」 는 기각.
+- **D-20:** **네 서버의 대상 계좌를 첫날 장 마감 뒤 모두 켠다**(사용자가 권고안 「KB 먼저」 대신 고름). 선행 조건: **KYOBO112 의 12/2 「수수료 · 세금 · 손익 0」 E 행 묶음의 원인 확인(비용률 설정 포함)** — gh-trade 53-CONTEXT specifics 가 gh-radar 착수 때 할 일로 넘겼다. 원인은 아직 모른다(비용률 미설정은 가설 하나). 같은 태스크에서 네 서버 대상 계좌의 예수금이 설정돼 있는지도 본다(0 = 미설정 계좌는 동기화 대상에서 빠진다 — D-02 ⑤). 플랜에 확인 태스크를 넣고, 켜기 전에 끝낸다. 확정본 노트가 더한 확인 하나: 네 서버의 저널 epoch 가 `YYYYMMDD-` + 소문자 16진 32자 형식인지(형식 밖이면 상대 서버가 code 1 로 거부한다). UAT 는 KB · 교보 계좌 전부 기준이다.
+- **D-21:** **계좌별 「멈춤」 단추.** 누르면 그 계좌의 전달만 멈춘다. 멈춘 동안은 지금처럼 서버마다 따로 가고 예수금 고치기에 게이트가 없다. **다시 켜려면 「기준점 맞추기」 를 다시 누른다** — 멈춘 동안 밀린 증감은 이어 보내지 않고 버린다(값을 맞춘 뒤 새 시작 위치). 멈춤 상태는 relay 재시작 뒤에도 유지되어야 한다(저절로 다시 켜지면 안 된다). gh-trade 확인(확정본 노트 「질문」 둘째): 다시 켤 때의 위치 덮어쓰기는 서버가 warn 한 줄(`[Budget] 동기화 위치 덮어씀`)을 남길 뿐 충돌이 없다. 「전체 비상 스위치」 · 「둘 다」 는 기각.
 
 ### Claude's Discretion
 
@@ -86,7 +86,7 @@
 **Downstream agents MUST read these before planning or implementing.**
 
 ### gh-trade 계약 (정본)
-- `docs/inbox/from-gh-trade/261203-budget-sync-op11.md` — **예고본 인계 노트**(status open). op 11 칸 · 86/87 말미 · AdminCode 14 ~ 17 · 고정 문구 · 판정 순서 ① ~ ⑬ · relay 가 지켜야 할 것 여섯 · 배포 순서 · 확인 방법. **확정본(gh-trade 53-04)이 오면 그 노트가 대체한다 — D-03.** 처리 뒤 `status: done` · `done_commit`.
+- `docs/inbox/from-gh-trade/261203-budget-sync-op11.md` — **확정본 인계 노트**(status open · 기준 커밋 `b80f3117`). op 11 칸 · 86/87 말미 · AdminCode 14 ~ 17 enum 이름 · 고정 문구 원문 · 판정 순서 ① ~ ⑬ · 서버 `[Budget]` 로그 줄 원문과 수준 · users.toml `budget_sync` 모양 · 같은 서버 안 위치 수명(op 1 · 3 복사 · op 2 · 4 소멸 · op 6 무관) · relay 가 지켜야 할 것 여섯 · 생성물 재동기화 절차 · 배포 순서 · 확인 방법. 처리 뒤 `status: done` · `done_commit`(D-03).
 - `docs/inbox/from-gh-trade/README.md` — 노트 형식 · done 처리 규칙(경로 지정 커밋).
 - `/Users/alex/repos/gh-trade/.planning/phases/53-account-budget-sync/53-CONTEXT.md` — gh-trade 쪽 결정 D-01 ~ D-23(범위 밖 · 한계 여섯 · 서버 저장 · 로그 수준 · 배포 순서).
 - `/Users/alex/repos/gh-trade/docs/features/account-budget.md` — 예수금 정본 · 자동 조정 식 · 한계(서버 간 동기화 절은 gh-trade 53 에서 추가).
