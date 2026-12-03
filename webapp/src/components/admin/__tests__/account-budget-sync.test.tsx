@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import {
   budgetSyncKey,
@@ -402,5 +402,265 @@ describe('서버 문구 · 내부 이름을 보이지 않는다(재량 12)', () 
       }
       unmount();
     }
+  });
+});
+
+// ─────────────────────────────────────────────────────────────────────────────
+// ② 「기준점 맞추기」 패널
+// ─────────────────────────────────────────────────────────────────────────────
+
+const panel = () => document.querySelector<HTMLElement>('[data-slot="account-budget-sync-panel"]');
+const option = (name: string) => within(panel()!).getByRole('radio', { name: new RegExp(`^${name}`) });
+const checkedNames = () =>
+  within(panel()!)
+    .getAllByRole('radio')
+    .filter((r) => r.getAttribute('aria-checked') === 'true')
+    .map((r) => r.dataset.option);
+const customInput = () => within(panel()!).getByRole('textbox', { name: '직접 입력 금액(원)' }) as HTMLInputElement;
+const runButton = () => within(panel()!).getByRole('button', { name: /맞추고 시작$/ });
+const panelChips = () => Array.from(panel()!.querySelectorAll('[data-slot="reflect-chip"]')).map((c) => c.textContent);
+const openPanel = (label = '기준점 맞추기') => fireEvent.click(within(block()!).getByRole('button', { name: label }));
+
+describe('② 패널 — 열기 · 고르기', () => {
+  const renderOff = (costs: Record<string, number | null> = { KB120: ORDER, KB117: LOWER }, extra: Partial<OvOpts> = {}) =>
+    renderBlock(master(Object.keys(costs)), overview({ costs, sync: null, ...extra }));
+
+  it('「기준점 맞추기」 → 패널 · 머리 단추 · 상태 줄 숨김 · 서버 값 줄 그대로 · 포커스 패널 · 주문 서버 미리 선택', () => {
+    renderOff();
+    openPanel();
+    expect(panel()).not.toBeNull();
+    expect(document.querySelector('[data-slot="account-budget-sync-actions"]')).toBeNull();
+    expect(statusBox()).toBeNull();
+    expect(serverKeys()).toEqual(['KB120', 'KB117']);
+    expect(document.activeElement).toBe(panel());
+    expect(checkedNames()).toEqual(['KB120']);
+    expect(runButton()).toHaveTextContent('387,401,657원으로 맞추고 시작');
+    expect(runButton()).toBeEnabled();
+    expect(within(panel()!).getByRole('radiogroup', { name: '맞출 값' })).toBeInTheDocument();
+  });
+
+  it('설명 — 두 서버 · 세 서버', () => {
+    const { unmount } = renderOff();
+    openPanel();
+    expect(panel()).toHaveTextContent('고른 값으로 두 서버의 예수금을 맞추고, 지금부터의 체결만 서로 전달해요.');
+    unmount();
+    renderOff({ KB120: ORDER, KB117: LOWER, KB121: ORDER });
+    openPanel();
+    expect(panel()).toHaveTextContent('고른 값으로 세 서버의 예수금을 맞추고, 지금부터의 체결만 서로 전달해요.');
+  });
+
+  it('「기준점 맞추고 다시 켜기」 도 같은 패널(제목 「기준점 맞추기」)', () => {
+    renderBlock(
+      master(['KB120', 'KB117']),
+      overview({ costs: { KB120: ORDER, KB117: ORDER }, sync: sync({ mode: 'paused', pausedAt: '2026-12-04T01:12:00Z' }) }),
+    );
+    openPanel('기준점 맞추고 다시 켜기');
+    expect(panel()).toHaveTextContent('기준점 맞추기');
+    expect(checkedNames()).toEqual(['KB120']);
+  });
+
+  it('방향키 — 값 모름 · 끊긴 서버는 건너뜀(aria-disabled) · 마지막에서 「직접 입력」', () => {
+    renderOff({ KB120: ORDER, KB117: null, KB121: ORDER }, { offline: ['KB121'] });
+    openPanel();
+    expect(option('KB117')).toHaveAttribute('aria-disabled', 'true');
+    expect(option('KB121')).toHaveAttribute('aria-disabled', 'true');
+    expect(option('KB117')).toHaveTextContent('확인 전');
+    expect(option('KB121')).toHaveTextContent('서버 연결 안 됨');
+    fireEvent.keyDown(option('KB120'), { key: 'ArrowDown' });
+    expect(checkedNames()).toEqual(['custom']);
+    fireEvent.keyDown(option('직접 입력'), { key: 'ArrowUp' });
+    expect(checkedNames()).toEqual(['KB120']);
+  });
+
+  it('방향키 아래 → 다음 고를 수 있는 서버', () => {
+    renderOff();
+    openPanel();
+    fireEvent.keyDown(option('KB120'), { key: 'ArrowDown' });
+    expect(checkedNames()).toEqual(['KB117']);
+    expect(runButton()).toHaveTextContent('383,602,554원으로 맞추고 시작');
+  });
+
+  it('직접 입력 — 포커스면 선택 · 빈 칸 · 0 은 「맞추고 시작」 비활성 · 콤마 · 13자리 상한', () => {
+    renderOff();
+    openPanel();
+    fireEvent.focus(customInput());
+    expect(checkedNames()).toEqual(['custom']);
+    expect(runButton()).toHaveTextContent(/^맞추고 시작$/);
+    expect(runButton()).toBeDisabled();
+    fireEvent.change(customInput(), { target: { value: '0' } });
+    expect(runButton()).toBeDisabled();
+    fireEvent.change(customInput(), { target: { value: '1234567' } });
+    expect(customInput().value).toBe('1,234,567');
+    expect(runButton()).toHaveTextContent('1,234,567원으로 맞추고 시작');
+    expect(runButton()).toBeEnabled();
+    fireEvent.change(customInput(), { target: { value: '12345678901234' } });
+    expect(customInput().value).toBe('1,234,567,890,123');
+  });
+
+  it('주문 서버 값을 모름 → 미리 선택 없음 · 실행 비활성 · 다른 서버를 고르면 켜짐', () => {
+    renderOff({ KB120: null, KB117: LOWER });
+    openPanel();
+    expect(checkedNames()).toEqual([]);
+    expect(runButton()).toBeDisabled();
+    fireEvent.click(option('KB117'));
+    expect(checkedNames()).toEqual(['KB117']);
+    expect(runButton()).toHaveTextContent('383,602,554원으로 맞추고 시작');
+    expect(runButton()).toBeEnabled();
+  });
+
+  it('「취소」 → 패널 닫힘 · 요청 0 · 다시 열면 주문 서버 미리 선택', () => {
+    renderOff();
+    openPanel();
+    fireEvent.click(option('KB117'));
+    fireEvent.click(within(panel()!).getByRole('button', { name: '취소' }));
+    expect(panel()).toBeNull();
+    expect(baselineMock).not.toHaveBeenCalled();
+    expect(within(block()!).getByRole('button', { name: '기준점 맞추기' })).toBeInTheDocument();
+    openPanel();
+    expect(checkedNames()).toEqual(['KB120']);
+  });
+});
+
+describe('② 패널 — 장중 줄', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+  const MARKET = '장 마감 뒤에 하는 것이 안전해요 — 맞추는 순간 체결이 겹치면 다시 어긋날 수 있어요.';
+  const at = (iso: string) => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date(iso));
+    renderBlock(master(['KB120', 'KB117']), overview({ costs: { KB120: ORDER, KB117: LOWER }, sync: null }));
+    openPanel();
+  };
+
+  it('평일 10:00 KST → 보임', () => {
+    at('2026-12-03T01:00:00Z');
+    expect(panel()).toHaveTextContent(MARKET);
+  });
+  it('평일 21:00 KST → 안 보임', () => {
+    at('2026-12-03T12:00:00Z');
+    expect(panel()).not.toHaveTextContent(MARKET);
+  });
+  it('토요일 10:00 KST → 안 보임', () => {
+    at('2026-12-05T01:00:00Z');
+    expect(panel()).not.toHaveTextContent(MARKET);
+  });
+});
+
+describe('② 패널 — 실행', () => {
+  const renderOff = (costs: Record<string, number | null> = { KB120: ORDER, KB117: LOWER }) =>
+    renderBlock(master(Object.keys(costs)), overview({ costs, sync: null }));
+
+  it('실행 → baseline 1회 · 실행 중 실행 · 취소 disabled · 실행 aria-busy · 서버마다 「· 보내는 중」 칩', async () => {
+    let resolve!: (v: unknown) => void;
+    baselineMock.mockReturnValue(new Promise((r) => (resolve = r)));
+    const { onChanged } = renderOff();
+    openPanel();
+    fireEvent.click(runButton());
+    expect(baselineMock).toHaveBeenCalledTimes(1);
+    expect(baselineMock).toHaveBeenCalledWith('KB', NO, ORDER);
+    expect(runButton()).toBeDisabled();
+    expect(runButton()).toHaveAttribute('aria-busy', 'true');
+    expect(runButton()).toHaveTextContent('387,401,657원으로 맞추고 시작');
+    expect(within(panel()!).getByRole('button', { name: '취소' })).toBeDisabled();
+    expect(panelChips()).toEqual(['KB120 · 보내는 중', 'KB117 · 보내는 중']);
+    resolve({
+      ok: true,
+      results: [
+        { server: 'KB120', outcome: 'ok', code: 0, message: '' },
+        { server: 'KB117', outcome: 'ok', code: 0, message: '' },
+      ],
+    });
+    await waitFor(() => expect(panel()).toBeNull());
+    expect(onChanged).toHaveBeenCalledTimes(1);
+    expect(document.activeElement).toBe(within(block()!).getByRole('button', { name: '기준점 맞추기' }));
+  });
+
+  it('결과 0건(옛 빌드 서버) → 전부 ok 와 같이 패널 닫힘 · onChanged 1회 · 칩 · 실패 줄 없음', async () => {
+    baselineMock.mockResolvedValue({ ok: true, results: [] });
+    const { onChanged } = renderOff();
+    openPanel();
+    fireEvent.click(runButton());
+    await waitFor(() => expect(panel()).toBeNull());
+    expect(onChanged).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('일부 실패 → 패널 유지 · 칩 「KB120」 · 「KB117 · 실패」 · 일부 실패 줄(alert) · onChanged 1회 · title 에 원문 없음', async () => {
+    baselineMock.mockResolvedValue({
+      ok: true,
+      results: [
+        { server: 'KB120', outcome: 'ok', code: 0, message: '' },
+        { server: 'KB117', outcome: 'failed', code: 1, message: '예수금 동기화 위치 없음 — 위치 설정이 먼저 필요합니다' },
+      ],
+    });
+    const { onChanged } = renderOff();
+    openPanel();
+    fireEvent.click(runButton());
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent('KB117 에는 맞추지 못했어요 — 다시 누르면 고른 값으로 모든 서버를 다시 맞춰요');
+    expect(alert).toHaveAttribute('data-slot', 'account-budget-sync-partial');
+    expect(panel()).not.toBeNull();
+    expect(panelChips()).toEqual(['KB120', 'KB117 · 실패']);
+    expect(onChanged).toHaveBeenCalledTimes(1);
+    const titles = Array.from(panel()!.querySelectorAll('[title]')).map((e) => e.getAttribute('title')).join(' ');
+    expect(titles).not.toContain('위치 설정');
+    expect(block()!.textContent).not.toContain('위치 설정');
+  });
+
+  it('둘 실패 → 「KB117 · KB121 에는 …」 · 응답 없음 · 서버 연결 안 됨 낱말 칩', async () => {
+    baselineMock.mockResolvedValue({
+      ok: true,
+      results: [
+        { server: 'KB120', outcome: 'ok', code: 0, message: '' },
+        { server: 'KB117', outcome: 'timeout', code: 0, message: '' },
+        { server: 'KB121', outcome: 'offline', code: 0, message: '' },
+      ],
+    });
+    renderOff({ KB120: ORDER, KB117: LOWER, KB121: ORDER });
+    openPanel();
+    fireEvent.click(runButton());
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent('KB117 · KB121 에는 맞추지 못했어요 — 다시 누르면 고른 값으로 모든 서버를 다시 맞춰요');
+    expect(panelChips()).toEqual(['KB120', 'KB117 · 응답 없음', 'KB121 · 서버 연결 안 됨']);
+  });
+
+  it('409 BUDGET_SYNC_BUSY → 패널 · 선택 유지 · 거절 줄(alert) · 선택을 바꾸면 줄이 사라짐', async () => {
+    baselineMock.mockRejectedValue(new ApiClientError({ code: 'BUDGET_SYNC_BUSY', message: 'relay busy epoch', status: 409 }));
+    const { onChanged } = renderOff();
+    openPanel();
+    fireEvent.click(runButton());
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent('방금 체결이 있어 지금은 맞출 수 없어요 — 체결이 멈춘 뒤 다시 눌러 주세요');
+    expect(alert).toHaveAttribute('data-slot', 'account-budget-sync-reject');
+    expect(checkedNames()).toEqual(['KB120']);
+    expect(onChanged).not.toHaveBeenCalled();
+    expect(block()!.textContent).not.toContain('epoch');
+    fireEvent.click(option('KB117'));
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('409 BUDGET_SYNC_NOT_READY → 보충 N2 문구 · 「방금 체결」 문장 없음', async () => {
+    baselineMock.mockRejectedValue(new ApiClientError({ code: 'BUDGET_SYNC_NOT_READY', message: 'x', status: 409 }));
+    renderOff();
+    openPanel();
+    fireEvent.click(runButton());
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent('체결 기록을 아직 확인하지 못해 지금은 맞출 수 없어요 — 잠시 뒤 다시 눌러 주세요');
+    expect(panel()).not.toHaveTextContent('방금 체결이 있어');
+  });
+
+  it('그 밖 실패(502 · 네트워크) → 「기준점을 맞추지 못했어요 — 다시 눌러 주세요」 · 다시 누르면 줄 지움', async () => {
+    baselineMock.mockRejectedValueOnce(new ApiClientError({ code: 'RELAY_FAILED', message: '위치 설정 실패', status: 502 }));
+    renderOff();
+    openPanel();
+    fireEvent.click(runButton());
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent('기준점을 맞추지 못했어요 — 다시 눌러 주세요');
+    expect(alert).toHaveAttribute('data-slot', 'account-budget-sync-failed');
+    expect(block()!.textContent).not.toContain('위치 설정');
+    baselineMock.mockReturnValue(new Promise(() => {}));
+    fireEvent.click(runButton());
+    expect(screen.queryByRole('alert')).toBeNull();
   });
 });
