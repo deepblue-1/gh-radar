@@ -25,6 +25,9 @@
  *
  *   quick 261121-n1b — `PATCH /api/admin/users/:email { adminMenus }`(trader 에게 매매손익 · 정산 메뉴 열기).
  *
+ *   Phase 45 — `POST /api/admin/accounts/:broker/:accountNo/budget-sync/baseline { budgetKrw }`(서버 간 동기화 기준점 맞추기 ·
+ *   `baselineAdminAccountBudgetSync`) · `POST …/budget-sync/pause`(동기화 멈춤 · `pauseAdminAccountBudgetSync`) — 둘 다 relay 를 거쳐 `RELAY_TIMEOUT_MS`.
+ *
  * ③ 경로 조각은 전부 `encodeURIComponent`
  *   이메일(`@` · `+`) · DMA id · 계좌번호 · 서버 키가 경로에 들어간다. Express 5 가 퍼센트 디코딩을 한 번
  *   하므로(29-10 결정) 여기서 한 번만 인코딩한다.
@@ -40,6 +43,8 @@
 
 import type {
   AdminAccountBudgetBody,
+  AdminBudgetSyncBaselineBody,
+  AdminBudgetSyncBaselineResponse,
   AdminAccountCreateBody,
   AdminAccountSaveBody,
   AdminAccountSaveResponse,
@@ -317,6 +322,30 @@ export function setAdminAccountBudget(
   return authFetch<AdminAccountSaveResponse>(
     `${accountPath(broker, accountNo)}/budget`,
     jsonInit("PUT", body, { timeoutMs: RELAY_TIMEOUT_MS }),
+  );
+}
+
+/**
+ * 서버 간 동기화 기준점 맞추기(Phase 45 · D-10 · D-11) — 고른 값(원 · 1 ~ 13자리)으로 그 계좌의 등록 서버 예수금을 맞추고 그때부터
+ * 체결을 서로 전달한다. 게이트 거절은 409 `BUDGET_SYNC_BUSY` · `BUDGET_SYNC_NOT_READY`(`ApiClientError.code` — 문장 대조 금지).
+ */
+export function baselineAdminAccountBudgetSync(
+  broker: DmaBroker,
+  accountNo: string,
+  budgetKrw: number,
+): Promise<AdminBudgetSyncBaselineResponse> {
+  const body: AdminBudgetSyncBaselineBody = { budgetKrw };
+  return authFetch<AdminBudgetSyncBaselineResponse>(
+    `${accountPath(broker, accountNo)}/budget-sync/baseline`,
+    jsonInit("POST", body, { timeoutMs: RELAY_TIMEOUT_MS }),
+  );
+}
+
+/** 서버 간 동기화 멈춤(Phase 45 · D-21) — 확인 없이 바로 1건 · 멈춘 동안 밀린 증감은 버린다. */
+export function pauseAdminAccountBudgetSync(broker: DmaBroker, accountNo: string): Promise<{ ok: true }> {
+  return authFetch<{ ok: true }>(
+    `${accountPath(broker, accountNo)}/budget-sync/pause`,
+    jsonInit("POST", {}, { timeoutMs: RELAY_TIMEOUT_MS }),
   );
 }
 

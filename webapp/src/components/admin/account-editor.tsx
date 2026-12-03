@@ -427,9 +427,9 @@ const ERROR_LINE = "mt-1.5 text-[12.5px] break-keep text-[var(--destructive)]";
 const ORDER_SEGMENT_ITEM = cn(ADMIN_SEGMENT_ITEM, "px-2.5 text-[12.5px] disabled:opacity-100");
 const ORDER_ITEM_OFF = "line-through text-[var(--faint)]";
 const ORDER_ITEM_OFF_ON = "line-through text-[var(--led-latent)]! data-[state=on]:text-[var(--led-latent)]!";
-const WARN_LINE = "mt-1.5 text-[12px] leading-[1.5] break-keep text-[var(--led-latent)]";
+export const WARN_LINE = "mt-1.5 text-[12px] leading-[1.5] break-keep text-[var(--led-latent)]";
 /** 세 칸 아래 오류 줄(Phase 30 UI-SPEC 유일한 새 상수) — 12px(캡션 자리와 같은 크기 · `BusyLines` err 줄과 같은 조합). */
-const EDIT_ERROR_LINE = "mt-1.5 text-[12px] leading-[1.5] break-keep text-[var(--destructive)]";
+export const EDIT_ERROR_LINE = "mt-1.5 text-[12px] leading-[1.5] break-keep text-[var(--destructive)]";
 /** 주문자 IP/MAC 읽기 줄(Phase 30 D-09) — 12px · muted · 숫자 tabular · 값은 600 · --fg-2. */
 const IPMAC_LINE = "mt-1 text-[12px] leading-[1.5] break-keep text-[var(--muted-fg)] tabular-nums";
 const IPMAC_VALUE = "font-semibold text-[var(--fg-2)]";
@@ -548,7 +548,7 @@ function OrderEndpointMismatchLines({ summary, tail }: { summary: OrderEndpointS
 const KO_NUM = new Intl.NumberFormat("ko-KR");
 
 /** 예수금 입력 — 숫자만 남기고(최대 13자리 · `BUDGET_KRW_MAX`) 콤마로 다시 쓴다(수동주문 폼 `formatDigits` 결). */
-function formatBudgetInput(raw: string): string {
+export function formatBudgetInput(raw: string): string {
   const digits = raw.replace(/\D/g, "").replace(/^0+(?=\d)/, "").slice(0, 13);
   return digits === "" ? "" : KO_NUM.format(Number(digits));
 }
@@ -570,7 +570,7 @@ function pctFieldText(ppm: number): string {
 }
 
 /** 비용 행 칩 1개 — 톤 · 보이는 글자 · title(서버 message 원문) · 보내는 중(스피너). */
-interface CostChip {
+export interface CostChip {
   server: string;
   tone: ReflectTone;
   text: string;
@@ -582,7 +582,7 @@ interface CostChip {
  * 응답 결과 1개 → 비용 행 칩(36-UI-SPEC ① 칩 표). ok = 키만 · failed = 「키 · 실패」(code 1 이면 title 「서버 미지원 · <message>」) ·
  * timeout · offline 은 기존 `RESULT_CHIP` 낱말 · skipped = 「키 · 미반영」. code 0 은 message 가 무엇이든 ok(D-06 — 문장 대조 없음).
  */
-function costChipOf(r: AdminServerResult): CostChip {
+export function costChipOf(r: AdminServerResult): CostChip {
   const chip = chipOfResult(r);
   const T = ACCOUNT_EDITOR_TEXT;
   const label = r.outcome === "failed" ? T.costFailed : chip.label;
@@ -621,7 +621,7 @@ function costResultLines(results: readonly AdminServerResult[]): CostLine[] {
 }
 
 /** 칩 하나 — `ReflectChip` 과 같은 틀(톤 · `title`) + 보내는 중이면 9px CSS 스피너(글자와 4px · 움직임 줄이기면 정지). */
-function CostChipView({ chip }: { chip: CostChip }) {
+export function CostChipView({ chip }: { chip: CostChip }) {
   return (
     <span
       data-slot="reflect-chip"
