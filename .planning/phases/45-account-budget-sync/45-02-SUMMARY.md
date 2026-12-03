@@ -166,3 +166,8 @@ None — 원격 적용은 45-15 메인 세션 `supabase db push --linked --yes` 
 ---
 *Phase: 45-account-budget-sync*
 *Completed: 2026-12-03*
+
+## Self-Check: PASSED
+
+- FOUND: supabase/migrations/20261203100000_budget_sync.sql · supabase/tests/budget_sync.test.sql
+- FOUND: 2972ea2b · 0ddcc2d5 (HEAD 조상)
