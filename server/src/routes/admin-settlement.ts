@@ -214,6 +214,15 @@ async function recordPend(req: Request, pends: { id: number; pend: SettlementPen
 
 const accountsOf = (e: SettlementEffect) => Object.keys(e) as SettlementAccKey[];
 
+/** 고치기에서 증감이 0 인(금액 · 계좌가 그대로인) 계좌의 옛 `partial` 항목 — 새 pend 에 그대로 옮긴다(Phase 45 사용자 결정 2026-12-04). */
+function carriedPartial(oldPend: SettlementPend, deltas: SettlementEffect): SettlementPend {
+  const out: SettlementPend = {};
+  for (const [acc, e] of Object.entries(oldPend) as [SettlementAccKey, SettlementPend[SettlementAccKey]][]) {
+    if (e?.reason === "partial" && (deltas[acc] ?? 0) === 0) out[acc] = e;
+  }
+  return out;
+}
+
 /**
  * 지우기 · 정산 취소의 되돌림 증감(CR-01) — 줄들이 지금 예수금에 넣어 둔 증감의 반대. pend 는 목표값으로 대조한다:
  * 지금 값 = 목표값인 계좌는 들어간 것이라 되돌리고, 보냈지만 지금 못 읽은 계좌는 「들어갔을 수 있음」 으로 넣어
@@ -324,6 +333,9 @@ async function saveLedger(
 
   const read = await readSettlement(req);
   let deltas: SettlementEffect;
+  // Phase 45 사용자 결정(2026-12-04) — 금액이 안 바뀐 고치기(메모 등)는 옛 `partial` 기록을 그대로 남긴다. partial 은 출처
+  // 서버 기준 「들어감」 이라 증감이 0 이 되어 계획에서 빠지는데, 그대로 두면 「못 받은 서버」 기록이 사라져 다시 반영할 길이 없다.
+  let carried: SettlementPend = {};
   if (id === null) {
     deltas = reflectEffect(body);
   } else {
@@ -333,14 +345,15 @@ async function saveLedger(
     // CR-01 — 옛 pend 를 목표값으로 대조한 뒤 계산한다(이미 들어간 증감을 다시 보내지 않는다). 모르는 계좌가 있으면 409.
     assertReconcilable(read, old.pend);
     deltas = effectDiff(appliedEffectAt(old, nowOf(read), { sources: nowSourcesOfReads(read.reads) }), reflectEffect(body));
+    carried = carriedPartial(old.pend, deltas);
   }
   const plan = planReflect(read, deltas);
 
-  const { data, error } = await save(planPend(plan));
+  const { data, error } = await save({ ...carried, ...planPend(plan) });
   if (error) throw ledgerRpcError(error, "거래 저장에 실패했습니다.");
   const rowId = savedId(data);
 
-  const pend = await sendReflect(req, plan);
+  const pend = { ...carried, ...(await sendReflect(req, plan)) };
   await recordPend(req, [{ id: rowId, pend }]);
   audit(req, op, body.kind, { id: rowId, reflect: true, accounts: accountsOf(deltas) });
   return { ok: true, id: rowId, pend };

@@ -1377,14 +1377,27 @@ describe("(45-09) 고치기 · 지우기 — partial 은 이번 읽기 출처 �
   });
   const editBody = () => body({ txDate: "2026-11-19", memo: "메모만" });
 
-  it("고치기 · 출처 KB120 ∈ ok → 옛 증감을 들어간 것으로 센다 · 메모만 고침 → 보내지 않음 · pend {}", async () => {
+  it("고치기 · 출처 KB120 ∈ ok → 옛 증감을 들어간 것으로 센다 · 메모만 고침 → 보내지 않음 · partial 기록은 그대로 남김(사용자 결정 2026-12-04)", async () => {
     const relay = relayOf({ costs: costs2(900_000_000, 845_000_000) });
     const { app, rec } = makeApp({ raw: RAW2({ ledger: [...LEDGER, PARTIAL_ROW] }) }, relay.client);
     const res = await auth(request(app).put("/api/admin/settlement/ledger/22")).send(editBody());
     expect(res.status).toBe(200);
-    expect(res.body).toEqual({ ok: true, id: 22, pend: {} });
+    expect(res.body).toEqual({ ok: true, id: 22, pend: PARTIAL_ROW.pend });
     expect(budgetCalls(relay.calls)).toHaveLength(0);
-    expect(paramsOf<SaveParams>(rec, "settlement_ledger_save")[0]!.p_row.pend).toEqual({});
+    expect(paramsOf<SaveParams>(rec, "settlement_ledger_save")[0]!.p_row.pend).toEqual(PARTIAL_ROW.pend);
+  });
+
+  it("고치기 · 출처 KB120 ∈ ok · 금액을 바꿈(1억 → 1.2억) → 차이(2천만)만 보내고 옛 partial 은 새 결과로 바뀜", async () => {
+    const relay = relayOf({ costs: costs2(900_000_000, 845_000_000) });
+    const { app, rec } = makeApp({ raw: RAW2({ ledger: [...LEDGER, PARTIAL_ROW] }) }, relay.client);
+    const res = await auth(request(app).put("/api/admin/settlement/ledger/22")).send(
+      body({ txDate: "2026-11-19", amountKrw: 120_000_000 }),
+    );
+    expect(res.status).toBe(200);
+    expect(budgetCalls(relay.calls)).toHaveLength(1);
+    expect(budgetCalls(relay.calls)[0]!.body.budgetKrw).toBe(920_000_000);
+    const saved = paramsOf<SaveParams>(rec, "settlement_ledger_save")[0]!.p_row.pend as SettlementPend;
+    expect(saved.kbG?.reason).not.toBe("partial");
   });
 
   it("고치기 · 출처 KB117 ∈ missed → 안 센다 · 메모만 고침 → 지금(KB117 845,000,000) + 1억 보냄", async () => {
