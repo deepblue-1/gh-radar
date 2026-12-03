@@ -1071,6 +1071,56 @@ describe("BudgetSync — P45 전달(45-05)", () => {
     expect(h.pipe("KB117").admin.command).toHaveBeenCalledTimes(1);
   });
 
+  it("송신 자리 재확인 — 합산 동안 KB117 세대가 바뀌면 op 11 을 보내지 않는다", async () => {
+    const h = base();
+    const held = deferred<Awaited<ReturnType<BudgetSyncSum>>>();
+    answerOk(h.pipe("KB117").admin);
+    h.sum.mockImplementationOnce(() => held.promise);
+    ready120(h);
+    commit120(h);
+    await flush();
+    h.pipe("KB117").admin.generation = 4; // 다시 붙음 — 새 87 전
+    held.resolve(FILL);
+    await flush();
+    expect(h.sum).toHaveBeenCalledTimes(1);
+    expect(h.pipe("KB117").admin.command).not.toHaveBeenCalled();
+  });
+
+  it("합산 동안 계좌가 멈춤(paused)으로 바뀌면 op 11 을 보내지 않는다", async () => {
+    const h = base();
+    const held = deferred<Awaited<ReturnType<BudgetSyncSum>>>();
+    answerOk(h.pipe("KB117").admin);
+    h.sum.mockImplementationOnce(() => held.promise);
+    ready120(h);
+    commit120(h);
+    await flush();
+    await h.store.upsert(onRow({ mode: "paused", pausedAt: "2026-12-03T12:00:00.000Z" }));
+    held.resolve(FILL);
+    await flush();
+    expect(h.pipe("KB117").admin.command).not.toHaveBeenCalled();
+  });
+
+  it("예수금은 87 값과 86 기억 중 나중 것 — 86 예수금 0 뒤 쉼 · 같은 세대 87 이 값을 주면 다시 보낸다", async () => {
+    const h = base();
+    const admin = h.pipe("KB117").admin;
+    answerOk(admin, 0n); // 86 이 한도 0 을 돌려준다
+    h.sum.mockResolvedValue(FILL);
+    ready120(h);
+    commit120(h);
+    await flush();
+    expect(admin.command).toHaveBeenCalledTimes(1);
+    ready120(h, 130);
+    commit120(h, 130, 130);
+    await flush();
+    expect(h.sum).toHaveBeenCalledTimes(1); // 86 기억(0)이 87(1,000,000)보다 나중 — ⑨ 에서 쉼
+    h.deliver("KB117", snap("KB117", [{ accountNo: ACCT, budgetKrw: 500_000, budgetSync: [{ epoch: E120, seq: 120n }] }]));
+    commit120(h, 130, 130);
+    await flush();
+    expect(h.sum).toHaveBeenCalledTimes(2);
+    expect(admin.command).toHaveBeenCalledTimes(2);
+    expect(admin.command.mock.calls[1]?.[0]).toMatchObject({ budgetSyncPrevSeq: 120n, budgetSyncSeq: 130n });
+  });
+
   it("timeout · offline → 멈춤 아님 · 다음 깨움에서 다시", async () => {
     const h = base();
     const admin = h.pipe("KB117").admin;
