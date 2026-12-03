@@ -26,6 +26,7 @@ import { ApiClientError } from '@/lib/api';
  * | D-30 | 409 REVERT_UNREADABLE | 창 유지 · 문장 그대로 · 확정 활성 · 스위치 끄면 줄 사라짐 → DELETE(id, false) |
  * | 그 밖 | SETTLE_LINKED | 「지우지 못했어요 · X」 |
  * | 바로 출금 줄 | settleId | 「고치기」 · 「지우기」 없음 · 안내 문장 |
+ * | (45-12 T2) 다시 반영 거절 | 응답 syncBusy / syncNotReady / 둘 다 / 둘 다 없음 + pend | 「방금 체결이 있어 …」 / 보충 N4 / BUSY 한 줄 / 「다시 반영하지 못했어요 · <message>」 |
  */
 
 const fetchSettlementMock = vi.fn();
@@ -477,5 +478,61 @@ describe('바로 출금 줄 — 「고치기」 · 「지우기」 없음', () =
     // 일반 줄은 단추가 있다
     await expand(7);
     expect(text(rowAction(7, '고치기'))).toBe('고치기');
+  });
+});
+
+describe('「다시 반영」 이 또 게이트에 거절됨(45-12 T2 · D-07 · 재량 15 · 보충 N4)', () => {
+  const PEND = { kbG: { deltaKrw: -10_000_000, targetKrw: null, reason: 'sync_busy' as const } };
+  const BUSY_MSG = '방금 체결이 있어 지금은 반영할 수 없어요 — 체결이 멈춘 뒤 다시 눌러 주세요';
+  const NOT_READY_MSG = '체결 기록을 아직 확인하지 못해 지금은 반영할 수 없어요 — 잠시 뒤 다시 눌러 주세요';
+  const retryError = () => q('[data-slot="settlement-retry-error"]');
+
+  async function pressRetry(res: SettlementWriteResponse) {
+    fetchSettlementMock.mockResolvedValue({
+      ...view(),
+      ledger: [
+        ...LEDGER,
+        ledgerRow(30, {
+          txDate: '2026-11-19',
+          kind: 'move',
+          fromAcc: 'kbG',
+          toAcc: 'kyH',
+          via: 'transfer',
+          amountKrw: 10_000_000,
+          reflect: true,
+          seeded: false,
+          pend: PEND,
+          createdBy: 'hyunjoong@example.com',
+        }),
+      ],
+    });
+    retryMock.mockResolvedValue(res);
+    await ready();
+    await expand(30);
+    click(byText<HTMLButtonElement>('button', '다시 반영', ledgerItem(30) ?? document.createElement('div')));
+    await waitFor(() => expect(retryMock).toHaveBeenCalledWith(30));
+    await waitFor(() => expect(fetchSettlementMock).toHaveBeenCalledTimes(2));
+  }
+
+  it('syncBusy → 「방금 체결이 있어 지금은 반영할 수 없어요 — 체결이 멈춘 뒤 다시 눌러 주세요」(접두 · message 없음)', async () => {
+    await pressRetry({ ok: true, pend: PEND, syncBusy: true, message: 'KB 정근형 미반영 — 체결 중이라 반영하지 못했어요' });
+    await waitFor(() => expect(text(retryError())).toBe(BUSY_MSG));
+    expect(retryError()?.getAttribute('role')).toBe('alert');
+  });
+
+  it('syncNotReady → 「체결 기록을 아직 확인하지 못해 지금은 반영할 수 없어요 — 잠시 뒤 다시 눌러 주세요」', async () => {
+    await pressRetry({ ok: true, pend: PEND, syncNotReady: true });
+    await waitFor(() => expect(text(retryError())).toBe(NOT_READY_MSG));
+  });
+
+  it('syncBusy · syncNotReady 둘 다 → BUSY 문장 한 줄만', async () => {
+    await pressRetry({ ok: true, pend: PEND, syncBusy: true, syncNotReady: true });
+    await waitFor(() => expect(text(retryError())).toBe(BUSY_MSG));
+    expect(qa('[data-slot="settlement-retry-error"]')).toHaveLength(1);
+  });
+
+  it('둘 다 없음 · pend 남음 → 기존 「다시 반영하지 못했어요 · <message>」', async () => {
+    await pressRetry({ ok: true, pend: PEND, message: 'X' });
+    await waitFor(() => expect(text(retryError())).toBe('다시 반영하지 못했어요 · X'));
   });
 });

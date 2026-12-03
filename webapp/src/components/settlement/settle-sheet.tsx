@@ -137,7 +137,10 @@ export function SettleSheet({ open, view, nowIso, onClose, onConfirm }: SettleSh
 
   const rows = poolAccountRows(pool, view.accounts, view.ledger);
   const prev = settledSum(pool, view.settles);
-  const mismatch = view.accounts.filter((a) => a.pool === pool && a.mismatch).map((a) => a.accKey);
+  const mismatchAccs = view.accounts.filter((a) => a.pool === pool && a.mismatch);
+  const mismatch = mismatchAccs.map((a) => a.accKey);
+  // ⑤ 링크 — 다름 줄에 오른 계좌 중 동기화 대상(등록 서버 2대 이상)이 하나라도 있을 때(Phase 45 · D-17).
+  const syncLink = mismatchAccs.some((a) => a.syncTarget === true);
   let readAt: string | null = null;
   for (const r of rows) if (r.readAt !== null && (readAt === null || Date.parse(r.readAt) > Date.parse(readAt))) readAt = r.readAt;
   const marketHours = isSettlementMarketHours(new Date());
@@ -282,6 +285,7 @@ export function SettleSheet({ open, view, nowIso, onClose, onConfirm }: SettleSh
             cum={ok && prev > 0 ? { cumKrw: cumProfit(pool, view.accounts, view.ledger), prevKrw: prev } : null}
             mode="now"
             mismatch={mismatch}
+            syncLink={syncLink}
             readLine={readAt ? `${T.readAt} ${settlementReadLabel(readAt, nowIso)}` : undefined}
             nowIso={nowIso}
             compact

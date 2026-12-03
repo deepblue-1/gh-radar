@@ -8,6 +8,7 @@ import {
   type SettlementAccKey,
   type SettlementSnapshotAccount,
 } from "@gh-radar/shared";
+import Link from "next/link";
 
 import { cn } from "@/lib/utils";
 
@@ -21,6 +22,8 @@ import { cn } from "@/lib/utils";
  * - 표 폭 전체 줄(`col-span-full`): 누적 줄(`cum`) → 못 읽음 줄(같은 읽은 시각끼리 한 줄 · D-04) → 서버 간 다름 줄 → 읽은 시각 줄(`readLine`).
  *   못 읽음 줄 끝은 지금 화면 「… 에 읽은 값이에요」 · 지난 정산(`mode="past"`) 「… 에 읽은 값으로 확정했어요」.
  * - 금액 표기는 shared 억 · 만 포매터만(`formatEokManMinus` · `formatEokManSigned`).
+ * - Phase 45(D-17 · UI-SPEC ⑤): `syncLink` 면 다름 줄 끝에 「 · 계좌 메뉴에서 기준점 맞추기 ›」(→ `/admin/accounts`) 한 번.
+ *   지금 값 표(③ 카드 · ⑧ 시트)만 넘긴다 — 「확정한 순간의 계좌」 표는 넘기지 않는다(재량 21). 다름 판정은 shared(`mismatch`) 몫.
  */
 
 const TONE_CLASS = { up: "text-[var(--up)]", down: "text-[var(--down)]" } as const;
@@ -40,13 +43,27 @@ export interface AccountTableProps {
   readLine?: string;
   /** 등록 서버마다 예수금이 달라 주문 서버 값으로 계산한 계좌. */
   mismatch?: SettlementAccKey[];
+  /**
+   * 다름 줄 끝에 「계좌 메뉴에서 기준점 맞추기 ›」 링크를 붙인다 — 부르는 쪽이 「줄에 오른 계좌 중 동기화 대상(`syncTarget`)이
+   * 하나라도 있음」 일 때 참으로 넘긴다(Phase 45 · D-17). 다름 줄이 없으면 아무것도 그리지 않는다.
+   */
+  syncLink?: boolean;
   /** 읽은 시각 라벨(오늘 · 어제 · M/D)의 기준 — 응답 `now`. */
   nowIso: string;
   /** 시트 · 확인 안 좁은 표 — 폭과 무관하게 칸 사이 8. */
   compact?: boolean;
 }
 
-export function AccountTable({ rows, cum, mode, readLine, mismatch, nowIso, compact }: AccountTableProps) {
+export function AccountTable({
+  rows,
+  cum,
+  mode,
+  readLine,
+  mismatch,
+  syncLink = false,
+  nowIso,
+  compact,
+}: AccountTableProps) {
   // 못 읽은 계좌 — 같은 읽은 시각끼리 한 줄(「교보 김현중 · 교보 정근형 — …」).
   const staleGroups: { when: string; names: string[] }[] = [];
   for (const r of rows) {
@@ -125,6 +142,18 @@ export function AccountTable({ rows, cum, mode, readLine, mismatch, nowIso, comp
       {mismatchNames.length > 0 && (
         <span data-slot="settlement-acc-mismatch" className={WARN_LINE}>
           {mismatchNames.join(" · ")} — 서버마다 예수금이 달라 주문 서버 값으로 계산했어요
+          {syncLink && (
+            <>
+              {" · "}
+              <Link
+                href="/admin/accounts"
+                data-slot="settlement-acc-mismatch-link"
+                className="whitespace-nowrap text-[var(--accent-fg)] hover:underline"
+              >
+                계좌 메뉴에서 기준점 맞추기 ›
+              </Link>
+            </>
+          )}
         </span>
       )}
 

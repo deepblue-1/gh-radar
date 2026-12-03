@@ -25,6 +25,17 @@ import {
  * | 바로 출금 줄 | settleId | 「11/19 정산」 꼬리표 · 펼침 안내 문장 |
  * | 정산 기록 | 0 건 / 2 건 | 빈 문구 / 최신 위 · 줄 글자 · 사람 줄 · 확정한 순간의 계좌 · 옛 정산 안내 |
  * | 이체 | 세그먼트 · ⑤ 링크 | hgOf 줄만 |
+ *
+ * Phase 45(45-12 T2 · D-06 · D-07 · UI-SPEC ⑥ · 보충 N3) — 게이트 거절 미반영:
+ *
+ * | 경우 | 입력 | 기대 |
+ * |---|---|---|
+ * | 체결 중 | kbG sync_busy −1,000만 | 「KB 정근형 미반영 — 체결 중이라 반영하지 못했어요」 + 「다시 반영」 + 안내 「…예수금에서 1,000만을 빼서 보내요.」 |
+ * | 체결 기록 확인 전 | kbG sync_not_ready −1,000만 | 「… 체결 기록을 확인하지 못해 반영하지 못했어요」 · 같은 안내 줄 |
+ * | 더하는 거래 | kbG sync_busy +1,000만 | 「…예수금에 1,000만을 더해서 보내요.」 |
+ * | 둘 이상 | kbG · kyH 게이트 거절 | 「KB 정근형 · 교보 김현중 미반영 — …」 · 「…계좌마다 이 거래 금액을 더하거나 빼서 보내요.」 |
+ * | 섞임 | sync_busy · sync_not_ready · failed · below_one | 줄 순서 체결 중 → 체결 기록 확인 전 → 보내지 못함 → 0 이하 |
+ * | 일부 서버만 | partial(servers) | 「… 매매 서버에 보내지 못했어요」 · 안내 줄 없음 |
  */
 
 const fetchSettlementMock = vi.fn();
@@ -498,5 +509,165 @@ describe('정산 기록 · 현중 ↔ 근형 이체 세그먼트', () => {
     fireEvent.click(link!);
     expect(segRadio('현중 ↔ 근형 이체')?.getAttribute('aria-checked')).toBe('true');
     expect(ledgerIds()).toBe('8,7,6,5,3,1');
+  });
+});
+
+describe('예수금 미반영 — 체결 중 · 체결 기록 확인 전 사유 · 다시 반영 안내(45-12 T2 · UI-SPEC ⑥)', () => {
+  const BUSY = '체결 중이라 반영하지 못했어요';
+  const NOT_READY = '체결 기록을 확인하지 못해 반영하지 못했어요';
+  const gateRow = (pend: SettlementLedgerRow['pend']) =>
+    ledgerRow(13, {
+      txDate: '2026-11-19',
+      kind: 'move',
+      fromAcc: 'kbG',
+      toAcc: 'kyH',
+      via: 'transfer',
+      amountKrw: 10_000_000,
+      reflect: true,
+      seeded: false,
+      pend,
+      createdBy: 'hyunjoong@example.com',
+      createdAt: AT_1119,
+    });
+  const guide = () => q('[data-slot="settlement-pend-guide"]', ledgerItem(13) ?? document.createElement('div'));
+  const reasonLines = () =>
+    qa('[data-slot="settlement-pend-line"]', ledgerItem(13) ?? document.createElement('div')).map((e) =>
+      text(e).replace(/ 다시 반영$/, ''),
+    );
+
+  it('pendLines — sync_busy 한 계좌 → 체결 중 문장', () => {
+    expect(pendLines({ kbG: { deltaKrw: -10_000_000, targetKrw: null, reason: 'sync_busy' } }).join(' / ')).toBe(
+      `KB 정근형 미반영 — ${BUSY}`,
+    );
+  });
+
+  it('pendLines — sync_not_ready 한 계좌 → 체결 기록 확인 전 문장(「체결 중이라」 없음)', () => {
+    const out = pendLines({ kbG: { deltaKrw: -10_000_000, targetKrw: null, reason: 'sync_not_ready' } }).join(' / ');
+    expect(out).toBe(`KB 정근형 미반영 — ${NOT_READY}`);
+  });
+
+  it('pendLines — 넷이 섞이면 체결 중 → 체결 기록 확인 전 → 보내지 못함 → 0 이하', () => {
+    const out = pendLines({
+      kbH: { deltaKrw: 1, targetKrw: 0, reason: 'below_one' },
+      kyG: { deltaKrw: 1, targetKrw: null, reason: 'failed' },
+      kyH: { deltaKrw: 1, targetKrw: null, reason: 'sync_not_ready' },
+      kbG: { deltaKrw: -1, targetKrw: null, reason: 'sync_busy' },
+    }).join(' / ');
+    expect(out).toBe(
+      `KB 정근형 미반영 — ${BUSY} / 교보 김현중 미반영 — ${NOT_READY} / 교보 정근형 미반영 — 매매 서버에 보내지 못했어요 / KB 김현중 미반영 — 예수금이 0 이하가 되어 보내지 않았어요`,
+    );
+  });
+
+  it('pendLines — 두 계좌 sync_busy → 「KB 정근형 · 교보 김현중 미반영 — …」 한 줄 · partial 은 보내지 못함 묶음', () => {
+    expect(
+      pendLines({
+        kbG: { deltaKrw: -10_000_000, targetKrw: null, reason: 'sync_busy' },
+        kyH: { deltaKrw: 10_000_000, targetKrw: null, reason: 'sync_busy' },
+      }).join(' / '),
+    ).toBe(`KB 정근형 · 교보 김현중 미반영 — ${BUSY}`);
+    expect(
+      pendLines({
+        kyH: { deltaKrw: 10_000_000, targetKrw: 30_000_000, reason: 'partial', servers: { ok: ['KB120'], missed: ['KYOBO119'] } },
+      }).join(' / '),
+    ).toBe('교보 김현중 미반영 — 매매 서버에 보내지 못했어요');
+  });
+
+  it('kbG sync_busy −1,000만 → 사유 줄 · 안내 「다시 반영은 누른 순간의 예수금에서 1,000만을 빼서 보내요.」', () => {
+    render(<Harness ctx={ctxOf([...SEED, gateRow({ kbG: { deltaKrw: -10_000_000, targetKrw: null, reason: 'sync_busy' } })])} />);
+    expect(tags(13).map((x) => text(x)).at(-1)).toBe('예수금 미반영');
+    fireEvent.click(ledgerButton(13)!);
+    expect(reasonLines()).toEqual([`KB 정근형 미반영 — ${BUSY}`]);
+    expect(text(guide())).toBe('다시 반영은 누른 순간의 예수금에서 1,000만을 빼서 보내요.');
+    expect(guide()?.className).toContain('text-[var(--muted-fg)]');
+    expect(guide()?.className).toContain('break-keep');
+    expect(q('.whitespace-nowrap', guide() ?? document.createElement('div'))?.textContent).toBe('1,000만을');
+  });
+
+  it('kbG sync_busy +1,000만 → 「다시 반영은 누른 순간의 예수금에 1,000만을 더해서 보내요.」', () => {
+    render(<Harness ctx={ctxOf([...SEED, gateRow({ kbG: { deltaKrw: 10_000_000, targetKrw: null, reason: 'sync_busy' } })])} />);
+    fireEvent.click(ledgerButton(13)!);
+    expect(text(guide())).toBe('다시 반영은 누른 순간의 예수금에 1,000만을 더해서 보내요.');
+  });
+
+  it('kbG sync_not_ready −1,000만 → 체결 기록 확인 전 사유 줄 · 같은 안내 줄', () => {
+    render(<Harness ctx={ctxOf([...SEED, gateRow({ kbG: { deltaKrw: -10_000_000, targetKrw: null, reason: 'sync_not_ready' } })])} />);
+    fireEvent.click(ledgerButton(13)!);
+    expect(reasonLines()).toEqual([`KB 정근형 미반영 — ${NOT_READY}`]);
+    expect(text(guide())).toBe('다시 반영은 누른 순간의 예수금에서 1,000만을 빼서 보내요.');
+  });
+
+  it('두 계좌 게이트 거절(sync_busy · sync_not_ready) → 줄 순서 체결 중 → 확인 전 · 안내는 둘 이상 문장', () => {
+    render(
+      <Harness
+        ctx={ctxOf([
+          ...SEED,
+          gateRow({
+            kyH: { deltaKrw: 10_000_000, targetKrw: null, reason: 'sync_not_ready' },
+            kbG: { deltaKrw: -10_000_000, targetKrw: null, reason: 'sync_busy' },
+          }),
+        ])}
+      />,
+    );
+    fireEvent.click(ledgerButton(13)!);
+    expect(reasonLines()).toEqual([`KB 정근형 미반영 — ${BUSY}`, `교보 김현중 미반영 — ${NOT_READY}`]);
+    expect(text(guide())).toBe('다시 반영은 누른 순간의 예수금에 계좌마다 이 거래 금액을 더하거나 빼서 보내요.');
+  });
+
+  it('sync_busy 한 계좌 + failed + below_one → 순서대로 · 안내는 게이트 거절 계좌(하나) 기준', () => {
+    render(
+      <Harness
+        ctx={ctxOf([
+          ...SEED,
+          gateRow({
+            kyG: { deltaKrw: 10_000_000, targetKrw: 0, reason: 'below_one' },
+            kyH: { deltaKrw: 10_000_000, targetKrw: null, reason: 'failed' },
+            kbG: { deltaKrw: -10_000_000, targetKrw: null, reason: 'sync_busy' },
+          }),
+        ])}
+      />,
+    );
+    fireEvent.click(ledgerButton(13)!);
+    expect(reasonLines()).toEqual([
+      `KB 정근형 미반영 — ${BUSY}`,
+      '교보 김현중 미반영 — 매매 서버에 보내지 못했어요',
+      '교보 정근형 미반영 — 예수금이 0 이하가 되어 보내지 않았어요',
+    ]);
+    expect(text(guide())).toBe('다시 반영은 누른 순간의 예수금에서 1,000만을 빼서 보내요.');
+  });
+
+  it('partial(일부 서버만 받음) → 「매매 서버에 보내지 못했어요」 · 안내 줄 없음', () => {
+    render(
+      <Harness
+        ctx={ctxOf([
+          ...SEED,
+          gateRow({
+            kyH: { deltaKrw: 10_000_000, targetKrw: 30_000_000, reason: 'partial', servers: { ok: ['KB120'], missed: ['KYOBO119'] } },
+          }),
+        ])}
+      />,
+    );
+    fireEvent.click(ledgerButton(13)!);
+    expect(reasonLines()).toEqual(['교보 김현중 미반영 — 매매 서버에 보내지 못했어요']);
+    expect(guide()).toBeNull();
+  });
+
+  it('미반영 없는 줄 → 칩 · 사유 줄 · 안내 줄 없음', () => {
+    render(<Harness ctx={ctxOf([...SEED, gateRow({})])} />);
+    expect(tags(13).map((x) => text(x))).not.toContain('예수금 미반영');
+    fireEvent.click(ledgerButton(13)!);
+    expect(reasonLines()).toEqual([]);
+    expect(guide()).toBeNull();
+  });
+
+  it('다시 반영 링크가 있을 때(정산 화면) — 사유 줄 끝 「다시 반영」 · 그 아래 안내 줄', async () => {
+    fetchSettlementMock.mockResolvedValue(
+      viewOf([...SEED, gateRow({ kbG: { deltaKrw: -10_000_000, targetKrw: null, reason: 'sync_busy' } })]),
+    );
+    render(<SettlementClient />);
+    await waitFor(() => expect(ledgerItem(13)).not.toBeNull());
+    fireEvent.click(ledgerButton(13)!);
+    const link = qa<HTMLButtonElement>('button', ledgerItem(13)!).find((b) => text(b) === '다시 반영') ?? null;
+    expect(text(link)).toBe('다시 반영');
+    expect(text(guide())).toBe('다시 반영은 누른 순간의 예수금에서 1,000만을 빼서 보내요.');
   });
 });
