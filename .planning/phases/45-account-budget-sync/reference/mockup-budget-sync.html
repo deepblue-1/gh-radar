@@ -1,0 +1,327 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Phase 45 목업 — 서버 간 예수금 동기화</title>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css">
+<style>
+* { box-sizing: border-box; }
+html, body { margin: 0; }
+body { background: #0c0c0f; color: #ddd; font-family: -apple-system, 'Apple SD Gothic Neo', system-ui, sans-serif; }
+#nav { position: sticky; top: 0; z-index: 50; background: #0c0c0f; border-bottom: 1px solid #26262c; padding: 10px 16px; display: flex; flex-wrap: wrap; gap: 8px 18px; align-items: center; font-size: 13px; }
+#nav .g { display: flex; gap: 4px; align-items: center; flex-wrap: wrap; }
+#nav .l { color: #777; font-size: 12px; margin-right: 4px; }
+#nav button { font: inherit; background: #1b1b20; color: #bbb; border: 1px solid #2a2a31; border-radius: 7px; padding: 5px 10px; cursor: pointer; }
+#nav button.on { background: #f2f2f2; color: #111; border-color: #f2f2f2; font-weight: 700; }
+#nav .g.off { opacity: .35; pointer-events: none; }
+#desc { flex-basis: 100%; color: #9a9aa2; font-size: 12.5px; line-height: 1.6; }
+#desc b { color: #eee; }
+#stage { display: flex; justify-content: center; padding: 20px 12px 60px; overflow-x: auto; }
+
+/* ── globals.css 토큰 (라이트 / 다크) — Phase 36 목업과 같은 값 ── */
+.f {
+  --bg: #ffffff; --fg: #191f28; --fg-2: #333d4b; --muted: #f2f4f6; --muted-fg: #6b7684; --faint: #b0b8c1;
+  --border: #f2f4f6; --border-subtle: #e5e8eb; --card: #ffffff; --band: #f7f8fa; --primary: #3182f6; --primary-fg: #fff;
+  --up: #f04452; --down: #3182f6;
+  --warn: #c2410c; --destructive: #e5484d;
+  --led-armed: #16a34a; --led-latent: #a16207; --seg-on-bg: #fff; --seg-on-fg: #191f28;
+  --font: 'Pretendard Variable', Pretendard, -apple-system, 'Apple SD Gothic Neo', sans-serif;
+  position: relative; flex: none; background: var(--band); color: var(--fg-2); font-family: var(--font);
+  -webkit-font-smoothing: antialiased; word-break: keep-all; font-variant-numeric: tabular-nums;
+  box-shadow: 0 0 0 1px #2a2a30, 0 30px 80px rgba(0,0,0,.5); display: flex; border-radius: 12px; overflow: hidden;
+}
+.f.dark {
+  --bg: #0a0a0a; --fg: #ffffff; --fg-2: #e4e4e4; --muted: #2d2d2d; --muted-fg: #9e9e9e; --faint: #636363;
+  --border: rgba(255,255,255,.06); --border-subtle: #3d3d3d; --card: #151515; --band: #0a0a0a; --primary: #3485fa;
+  --up: #f04251; --down: #3485fa;
+  --warn: #ff9f43; --destructive: #e5484d;
+  --led-armed: #30d158; --led-latent: #ffd43b; --seg-on-bg: #3a3a3c; --seg-on-fg: #fff;
+}
+.f.phone { width: 390px; min-height: 844px; border-radius: 30px; }
+.f.desktop { width: 1120px; min-height: 860px; }
+.side { display: none; }
+.f.desktop .side { display: flex; flex-direction: column; gap: 2px; width: 200px; flex: none; padding: 18px 12px; background: var(--card); border-right: 1px solid var(--border-subtle); }
+.side .brand { font-weight: 700; font-size: 17px; padding: 4px 10px 16px; color: var(--fg); }
+.side a { padding: 7px 10px; border-radius: 10px; color: var(--muted-fg); font-size: 14px; }
+.side a.cur { background: var(--muted); color: var(--fg); font-weight: 600; }
+.main { flex: 1; min-width: 0; padding: 16px; display: flex; flex-direction: column; gap: 14px; }
+.f.desktop .main { padding: 24px 28px; flex-direction: row; align-items: flex-start; gap: 20px; }
+.f.desktop .main.one { flex-direction: column; max-width: 760px; margin: 0 auto; }
+.colL { display: flex; flex-direction: column; gap: 12px; flex: 1; min-width: 0; }
+.f.desktop .colR { width: 440px; flex: none; }
+h1 { margin: 0; font-size: 22px; font-weight: 700; color: var(--fg); }
+.card { background: var(--card); border-radius: 16px; overflow: hidden; }
+.f:not(.dark) .card { box-shadow: inset 0 0 0 1px var(--border-subtle); }
+.row { display: flex; align-items: center; gap: 8px; padding: 12px 16px; font-size: 14px; }
+.row + .row { border-top: 1px solid var(--border); }
+.row.sel { background: var(--muted); }
+.bk { font-size: 11px; font-weight: 700; background: var(--muted); color: var(--fg-2); border-radius: 5px; padding: 2px 6px; flex: none; }
+.row.sel .bk { background: var(--card); }
+.row b { color: var(--fg); font-weight: 600; }
+.row .no { color: var(--muted-fg); font-size: 12.5px; }
+.row .sp { flex: 1; }
+.ch { display: inline-block; border-radius: 5px; padding: 2px 6px; font-size: 11px; line-height: 1.4; font-weight: 600; white-space: nowrap; }
+.ch.ok { background: color-mix(in srgb, var(--led-armed) 16%, transparent); color: var(--led-armed); }
+.ch.warn { background: color-mix(in srgb, var(--led-latent) 18%, transparent); color: var(--led-latent); }
+.ch.err { background: color-mix(in srgb, var(--destructive) 14%, transparent); color: var(--destructive); }
+.ch.dim { border: 1px dashed var(--border-subtle); padding: 1px 6px; color: var(--muted-fg); }
+.ch.busy::before { content: ''; display: inline-block; width: 8px; height: 8px; border: 1.5px solid currentColor; border-top-color: transparent; border-radius: 50%; margin-right: 4px; vertical-align: -1px; animation: spin .8s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+
+/* ── 계좌 시트 ── */
+.sheet { background: var(--card); border-radius: 16px; padding: 16px; display: flex; flex-direction: column; gap: 12px; }
+.f:not(.dark) .sheet { box-shadow: inset 0 0 0 1px var(--border-subtle); }
+.sheet .ttl { display: flex; align-items: center; gap: 8px; font-size: 16px; font-weight: 700; color: var(--fg); }
+.sheet .ttl .no { font-size: 12.5px; font-weight: 400; color: var(--muted-fg); }
+.hr { height: 1px; background: var(--border-subtle); }
+h3 { margin: 0; font-size: 13px; font-weight: 600; color: var(--fg); display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+h3 small { font-size: 12px; font-weight: 400; color: var(--muted-fg); }
+h3 .sp { flex: 1; }
+.fold { font-size: 12.5px; color: var(--muted-fg); }
+.lim { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; font-size: 13px; color: var(--muted-fg); }
+.lim .fld { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
+.inp { font: inherit; font-size: 13px; font-weight: 600; color: var(--fg); text-align: right; background: var(--muted); border: 1px solid transparent; border-radius: 7px; height: 30px; padding: 0 8px; display: inline-flex; align-items: center; justify-content: flex-end; }
+.inp.w1 { width: 118px; } .inp.w2 { width: 56px; }
+.inp.bad { border-color: var(--destructive); }
+.inp.ph { color: var(--faint); font-weight: 500; }
+.f.phone .lim .fld.first { flex-basis: 100%; }
+.cap { font-size: 11.5px; color: var(--muted-fg); line-height: 1.5; }
+.line { font-size: 12px; line-height: 1.55; }
+.line.warn { color: var(--warn); } .line.err { color: var(--destructive); } .line.note { color: var(--muted-fg); }
+.btn { font: inherit; font-size: 12px; font-weight: 600; border: 0; border-radius: 8px; padding: 6px 10px; cursor: pointer; background: var(--muted); color: var(--fg-2); white-space: nowrap; }
+.btn.pri { background: var(--primary); color: var(--primary-fg); }
+.btn.txt { background: transparent; color: var(--muted-fg); padding: 4px 6px; }
+.new { outline: 1.5px dashed color-mix(in srgb, var(--primary) 55%, transparent); outline-offset: 5px; border-radius: 6px; }
+.sync { display: flex; flex-direction: column; gap: 7px; }
+.sync .hd { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 13px; }
+.sync .hd b { color: var(--fg); font-weight: 600; }
+.sync .hd .sp { flex: 1; }
+.sv { display: flex; align-items: baseline; gap: 8px; font-size: 12.5px; padding: 5px 0; border-top: 1px solid var(--border); flex-wrap: wrap; }
+.sv .k { width: 54px; flex: none; color: var(--fg-2); font-weight: 600; }
+.sv .ord { font-size: 10px; font-weight: 700; color: var(--primary); }
+.sv .v { color: var(--fg); font-weight: 600; margin-left: auto; }
+.sv .v.diff { color: var(--warn); }
+.sv .m { flex-basis: 100%; font-size: 11.5px; color: var(--muted-fg); padding-left: 62px; }
+.base { border: 1px solid var(--border-subtle); border-radius: 12px; padding: 12px; display: flex; flex-direction: column; gap: 9px; }
+.base .t { font-size: 13px; font-weight: 700; color: var(--fg); }
+.opt { display: flex; align-items: center; gap: 8px; font-size: 13px; padding: 8px 10px; border-radius: 9px; background: var(--muted); }
+.opt.on { box-shadow: inset 0 0 0 1.5px var(--primary); }
+.opt i { width: 14px; height: 14px; border-radius: 50%; border: 1.5px solid var(--faint); flex: none; }
+.opt.on i { border: 4.5px solid var(--primary); }
+.opt b { color: var(--fg); font-weight: 600; }
+.opt .v { margin-left: auto; color: var(--fg); font-weight: 600; }
+.acts { display: flex; gap: 8px; justify-content: flex-end; flex-wrap: wrap; }
+
+/* ── 정산 화면 발췌 ── */
+table.t { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+table.t th { text-align: right; font-weight: 500; color: var(--muted-fg); font-size: 11.5px; padding: 6px 8px; border-bottom: 1px solid var(--border-subtle); white-space: nowrap; }
+table.t td { text-align: right; padding: 8px; border-bottom: 1px solid var(--border); white-space: nowrap; }
+table.t th:first-child, table.t td:first-child { text-align: left; }
+table.t td b { color: var(--fg); font-weight: 600; }
+.pad { padding: 14px 16px; display: flex; flex-direction: column; gap: 10px; }
+.lrow { display: flex; align-items: center; gap: 8px; font-size: 13px; }
+.lrow .sp { flex: 1; }
+.lrow b { color: var(--fg); font-weight: 600; }
+.exp { background: var(--muted); border-radius: 10px; padding: 10px 12px; display: flex; flex-direction: column; gap: 6px; font-size: 12.5px; }
+.sw { width: 32px; height: 19px; border-radius: 10px; background: var(--led-armed); position: relative; flex: none; }
+.sw::after { content: ''; position: absolute; top: 2.5px; left: 15.5px; width: 14px; height: 14px; border-radius: 50%; background: #fff; }
+a.lk { color: var(--primary); text-decoration: none; font-weight: 600; white-space: nowrap; }
+</style>
+</head>
+<body>
+<div id="nav">
+  <div class="g" id="g-screen"><span class="l">화면</span></div>
+  <div class="g" id="g-variant"><span class="l">안</span></div>
+  <div class="g" id="g-state"><span class="l">상태</span></div>
+  <div class="g" id="g-device"><span class="l">기기</span></div>
+  <div class="g" id="g-theme"><span class="l">테마</span></div>
+  <div id="desc"></div>
+</div>
+<div id="stage"></div>
+
+<script>
+const S = { screen: 'sheet', variant: 'B', state: 'ok', device: 'phone', theme: 'light' };
+const OPTS = {
+  screen: [['sheet', '① 계좌 메뉴'], ['settle', '② 정산 화면']],
+  variant: [['A', 'A 한 줄'], ['B', 'B 서버별 값'], ['C', 'C 서버별 값 + 전달 현황']],
+  state: [['off', '시작 전'], ['base', '기준점 맞추기'], ['ok', '켜짐'], ['moving', '전달 중'], ['diff', '값이 다름'], ['paused', '사람이 멈춤'], ['auto', '저절로 멈춤'], ['reject', '저장 거절'], ['na', '대상 아님']],
+  device: [['phone', '폰 390'], ['desktop', '데스크톱 1120']],
+  theme: [['light', '라이트'], ['dark', '다크']],
+};
+const DESC = {
+  off: '<b>시작 전</b> — 배포만 한 상태. 아무것도 전달하지 않고 지금처럼 서버마다 따로 간다. 「기준점 맞추기」 를 눌러야 그 계좌가 켜진다.',
+  base: '<b>기준점 맞추기</b> — 서버별 값을 보고 하나를 고르거나 직접 적는다(주문 서버 값이 미리 선택). 장중이면 경고 한 줄. 방금 체결이 있었으면 거절하고 이유를 보인다.',
+  ok: '<b>켜짐</b> — 평소 모습. 「멈춤」 으로 이 계좌만 끌 수 있다.',
+  moving: '<b>전달 중</b> — 한 서버에서 체결이 나서 다른 서버로 가는 수 초. 이 동안의 차이는 경고하지 않는다(A 는 표시 없음 · B 는 값만 잠깐 다름 · C 는 「전달 중」 표시).',
+  diff: '<b>값이 다름</b> — 모든 서버가 다 받았는데도 값이 다르다(서버 크래시 · 끊긴 사이 저장 등). 전달은 계속하고 경고만 띄운다. 「기준점 맞추기」 로 푼다.',
+  paused: '<b>사람이 멈춤</b> — 「멈춤」 을 누른 뒤. 서버마다 따로 가고 예수금 고치기는 막히지 않는다. 다시 켜려면 기준점 맞추기.',
+  auto: '<b>저절로 멈춤</b> — relay 가 스스로 멈춘 경우. 이유를 한 줄로 보인다(예시 3가지 중 하나가 뜬다).',
+  reject: '<b>저장 거절</b> — 동기화가 켜진 계좌의 예수금을 고쳤는데 방금 체결이 있었을 때. 칸은 열려 있고 숫자는 남는다.',
+  na: '<b>대상 아님</b> — 서버 한 대만 쓰는 계좌, 또는 예수금 미설정 계좌. 동기화 줄이 없고 지금 화면 그대로다.',
+  settle: '<b>정산 화면</b> — 바뀌는 문구 세 곳만 발췌했다. ① 값이 갈린 계좌 경고 줄에 「기준점 맞추기」 링크 ② 체결 때문에 반영 못 한 거래의 「예수금 미반영」 펼침 ③ 거래 기록 시트의 장중 안내 줄.',
+};
+const won = (n) => n.toLocaleString('ko-KR') + '원';
+const V120 = 387401657, V117 = 383602554;
+
+function nav() {
+  for (const k of Object.keys(OPTS)) {
+    const g = document.getElementById('g-' + k);
+    g.querySelectorAll('button').forEach((b) => b.remove());
+    for (const [v, label] of OPTS[k]) {
+      const b = document.createElement('button');
+      b.textContent = label; if (S[k] === v) b.className = 'on';
+      b.onclick = () => { S[k] = v; render(); };
+      g.appendChild(b);
+    }
+  }
+  const settle = S.screen === 'settle';
+  document.getElementById('g-variant').classList.toggle('off', settle || S.state === 'na' || S.state === 'reject');
+  document.getElementById('g-state').classList.toggle('off', settle);
+  document.getElementById('desc').innerHTML = settle ? DESC.settle : DESC[S.state] + (S.state === 'na' || S.state === 'reject' ? '' : ' <span style="color:#666">· 점선 테두리 = 이번에 새로 생기는 부분</span>');
+}
+
+/* 계좌 목록 행 칩 — 문제일 때만(세 안 공통) */
+function rowChip() {
+  return { off: '', base: '', ok: '', moving: '', reject: '', na: '',
+    diff: '<span class="ch warn">예수금이 달라요</span>',
+    paused: '<span class="ch dim">동기화 멈춤</span>',
+    auto: '<span class="ch err">동기화 멈춤</span>' }[S.state];
+}
+
+function statusChip() {
+  return { off: '<span class="ch dim">꺼짐</span>', base: '<span class="ch dim">꺼짐</span>',
+    ok: '<span class="ch ok">켜짐</span>', reject: '<span class="ch ok">켜짐</span>',
+    moving: S.variant === 'C' ? '<span class="ch ok busy">전달 중</span>' : '<span class="ch ok">켜짐</span>',
+    diff: '<span class="ch warn">값이 달라요</span>',
+    paused: '<span class="ch dim">멈춤</span>', auto: '<span class="ch err">멈춤</span>' }[S.state];
+}
+
+function actionBtn() {
+  if (S.state === 'off') return '<button class="btn pri">기준점 맞추기</button>';
+  if (S.state === 'diff') return '<button class="btn pri">기준점 맞추기</button><button class="btn txt">멈춤</button>';
+  if (S.state === 'paused' || S.state === 'auto') return '<button class="btn pri">기준점 맞추고 다시 켜기</button>';
+  if (S.state === 'base') return '';
+  return '<button class="btn txt">멈춤</button>';
+}
+
+function stateLine() {
+  const d = (V120 - V117).toLocaleString('ko-KR');
+  switch (S.state) {
+    case 'off': return `<div class="line warn">KB117 값이 달라요(${won(V117)}) — 지금은 서버마다 따로 가요. 기준점을 맞추면 그때부터 체결이 서로 전달돼요.</div>`;
+    case 'diff': return `<div class="line warn">모든 서버가 다 받았는데도 KB117 이 ${d}원 적어요 — 전달은 계속하고 있어요. 기준점을 맞추면 같아져요.</div>`;
+    case 'paused': return '<div class="line note">12/04 <code>10:12</code> 에 멈췄어요 — 서버마다 따로 가고 있어요. 다시 켜면 값을 맞춘 뒤 그때부터 전달해요.</div>';
+    case 'auto': return '<div class="line err">KB117 에 시작 위치가 없어요 — 기준점을 맞춰야 다시 전달돼요.</div><div class="line note">다른 이유 예시: 「KB117 이 옛 버전이라 받을 수 없어요 — 서버를 올린 뒤 기준점을 맞춰 주세요」 · 「KB120 과 KB117 의 주문 기록 식별자가 같아요 — 전달을 멈췄어요」</div>';
+    default: return '';
+  }
+}
+
+function serverRows() {
+  const same = S.state === 'ok' || S.state === 'reject';
+  const v117 = same ? V120 : S.state === 'moving' ? V120 + 184300 : V117;
+  const v120 = V120;
+  const m = S.variant === 'C';
+  const meta120 = { ok: '마지막으로 받음 <code>14:02:11</code> · 밀린 체결 0건', moving: '마지막으로 받음 <code>14:02:11</code> · 밀린 체결 3건', diff: '마지막으로 받음 <code>14:02:11</code> · 밀린 체결 0건', off: '아직 시작 안 함', paused: '멈춤 — 밀린 체결 41건(다시 켤 때 버려요)', auto: '멈춤', base: '아직 시작 안 함' }[S.state === 'reject' ? 'ok' : S.state];
+  const meta117 = { ok: '마지막으로 받음 <code>14:02:13</code> · 밀린 체결 0건', moving: '마지막으로 받음 <code>14:02:13</code> · 밀린 체결 0건', diff: '마지막으로 받음 <code>14:02:13</code> · 밀린 체결 0건', off: '아직 시작 안 함', paused: '멈춤 — 밀린 체결 0건', auto: '시작 위치 없음', base: '아직 시작 안 함' }[S.state === 'reject' ? 'ok' : S.state];
+  const diff = !same && S.state !== 'moving';
+  return `<div class="sv"><span class="k">KB120</span><span class="ord">주문</span><span class="v">${won(v120)}</span>${m ? `<span class="m">${meta120}</span>` : ''}</div>`
+    + `<div class="sv"><span class="k">KB117</span><span class="v ${diff ? 'diff' : ''}">${won(v117)}</span>${m ? `<span class="m">${meta117}</span>` : ''}</div>`;
+}
+
+function basePanel() {
+  return `<div class="base new">
+    <div class="t">기준점 맞추기</div>
+    <div class="cap">고른 값으로 두 서버의 예수금을 맞추고, 지금부터의 체결만 서로 전달해요.</div>
+    <div class="opt on"><i></i><b>KB120</b><span class="ch dim">주문 서버</span><span class="v">${won(V120)}</span></div>
+    <div class="opt"><i></i><b>KB117</b><span class="v">${won(V117)}</span></div>
+    <div class="opt"><i></i><b>직접 입력</b><span class="inp w1 ph" style="margin-left:auto;background:var(--card)">0</span><span>원</span></div>
+    <div class="line warn">장 마감 뒤에 하는 것이 안전해요 — 맞추는 순간 체결이 겹치면 다시 어긋날 수 있어요.</div>
+    <div class="acts"><button class="btn">취소</button><button class="btn pri">${won(V120)}으로 맞추고 시작</button></div>
+    <div class="line note">방금 체결이 있었으면: 「방금 체결이 있어 지금은 맞출 수 없어요 — 체결이 멈춘 뒤 다시 눌러 주세요」</div>
+  </div>`;
+}
+
+function syncBlock() {
+  if (S.state === 'na') return '';
+  if (S.variant === 'A') {
+    const label = { off: '서버 간 동기화 꺼짐', base: '서버 간 동기화 꺼짐', ok: '서버 간 동기화 켜짐', moving: '서버 간 동기화 켜짐', reject: '서버 간 동기화 켜짐', diff: '서버 간 동기화 켜짐 · 값이 달라요', paused: '서버 간 동기화 멈춤', auto: '서버 간 동기화 멈춤' }[S.state];
+    const cls = { off: 'dim', base: 'dim', ok: 'ok', moving: 'ok', reject: 'ok', diff: 'warn', paused: 'dim', auto: 'err' }[S.state];
+    return `<div class="sync new"><div class="hd"><span class="ch ${cls}">${label}</span><span class="sp"></span>${actionBtn()}</div>${stateLine()}${S.state === 'base' ? basePanel() : ''}</div>`;
+  }
+  return `<div class="sync new"><div class="hd"><b>서버 간 동기화</b>${statusChip()}<span class="sp"></span>${actionBtn()}</div>${serverRows()}${stateLine()}${S.state === 'base' ? basePanel() : ''}</div>`;
+}
+
+function sheet() {
+  const reject = S.state === 'reject';
+  const na = S.state === 'na';
+  const budget = reject ? '<span class="inp w1 bad">400,000,000</span>' : `<span class="inp w1">${V120.toLocaleString('ko-KR')}</span>`;
+  const users = na ? '1명 · 등록 서버' : '2명 · 등록 서버';
+  return `<div class="sheet">
+    <div class="ttl"><span class="bk">KB</span>KB 정근형<span class="no">377-28-•••-01</span></div>
+    <div class="fold">계좌명 · 지점 · 트레이더 · 주문자 IP/MAC — 지금 화면 그대로(생략)</div>
+    <div class="hr"></div>
+    <h3>예수금 · 수수료 <small>쓰는 사용자 모두의 등록 서버에 즉시 저장</small></h3>
+    <div class="lim">
+      <span class="fld first">예수금 ${budget} 원</span>
+      <span class="fld">수수료 <span class="inp w2">0.01</span> %</span><span>·</span>
+      <span class="fld">매도세 <span class="inp w2">0.2</span> %</span>
+    </div>
+    ${reject ? '<div class="line err new">방금 체결이 있어 지금은 고칠 수 없어요 — 체결이 멈춘 뒤 다시 저장해 주세요(장 마감 뒤 권장).</div>' : ''}
+    <div class="cap">예수금은 체결 손익·수수료·세금만큼 서버가 스스로 조정해요 · 0 = 해제</div>
+    ${na ? '<div class="line note">KB120 한 대만 쓰는 계좌 — 동기화 줄이 없다(지금 화면과 같음).</div>' : syncBlock()}
+    <div class="hr"></div>
+    <h3>쓰는 사용자 <small>${users}</small></h3>
+    <div class="fold">jkh · KB120 ${na ? '' : '· KB117'} — 지금 화면 그대로(생략)</div>
+  </div>`;
+}
+
+function listCard() {
+  return `<div class="card">
+    <div class="row sel"><span class="bk">KB</span><b>KB 정근형</b><span class="no">377-28-•••-01</span><span class="sp"></span>${rowChip()}</div>
+    <div class="row"><span class="bk">KB</span><b>KB 김현중</b><span class="no">377-03-•••-01</span></div>
+    <div class="row"><span class="bk">교보</span><b>교보 김현중</b><span class="no">102-79-•••-01</span></div>
+    <div class="row"><span class="bk">교보</span><b>교보 정근형</b><span class="no">102-81-•••-01</span></div>
+  </div>
+  <div class="cap" style="padding:0 4px">목록 행에는 문제가 있을 때만 칩이 붙는다(값이 다름 · 멈춤). 평소에는 지금과 같다.</div>`;
+}
+
+function settle() {
+  return `<div class="main one">
+    <h1>정산</h1>
+    <div class="card"><div class="pad">
+      <h3>정산 전 수익 <small>수익 = 예수금 − 넣은 돈 · 예수금 읽은 시각 오늘 <code>14:05</code></small></h3>
+      <table class="t"><tr><th>계좌</th><th>예수금</th><th>넣은 돈</th><th>수익</th></tr>
+        <tr><td><b>KB 정근형</b></td><td>38,740만</td><td>−22,000만</td><td><b>60,740만</b></td></tr>
+        <tr><td><b>KB 김현중</b></td><td>84,453만</td><td>30,000만</td><td><b>54,453만</b></td></tr></table>
+      <div class="line warn new">KB 정근형 — 서버마다 예수금이 달라 주문 서버 값으로 계산했어요 · <a class="lk">계좌 메뉴에서 기준점 맞추기 ›</a></div>
+      <div class="cap">확정은 막지 않는다. 전달 중인 수 초 동안은 이 줄이 뜨지 않는다.</div>
+    </div></div>
+    <div class="card"><div class="pad">
+      <h3>계좌 거래</h3>
+      <div class="lrow"><span>12/04</span><b>수익 출금</b><span>KB 정근형</span><span class="sp"></span><b>−1,000만</b><span class="ch warn">예수금 미반영</span></div>
+      <div class="exp">
+        <div>예수금 · <b>KB 정근형 미반영</b> — <span class="new">체결 중이라 반영하지 못했어요</span></div>
+        <div class="lrow"><span class="cap new">다시 반영은 누른 순간의 예수금에서 1,000만을 빼서 보내요.</span><span class="sp"></span><button class="btn pri">다시 반영</button></div>
+      </div>
+    </div></div>
+    <div class="card"><div class="pad">
+      <h3>거래 기록 시트 <small>「예수금에도 반영」 스위치 아래 장중 안내 줄</small></h3>
+      <div class="lrow"><span class="sw"></span><b>예수금에도 반영</b><span class="sp"></span><span>KB 정근형 38,740만 → 37,740만</span></div>
+      <div class="line warn new">체결 중이면 반영이 미뤄질 수 있어요 — 그때는 거래 줄에 「예수금 미반영」 이 붙어요.</div>
+      <div class="cap">지금 문구 「체결과 겹치면 어긋날 수 있어요」 를 대신한다(동기화가 켜진 계좌일 때).</div>
+    </div></div>
+  </div>`;
+}
+
+function render() {
+  nav();
+  const f = `<div class="f ${S.device} ${S.theme === 'dark' ? 'dark' : ''}">
+    <div class="side"><div class="brand">gh-radar</div><a>사용자</a><a class="${S.screen === 'sheet' ? 'cur' : ''}">계좌</a><a>서버</a><a>매매손익</a><a class="${S.screen === 'settle' ? 'cur' : ''}">정산</a></div>
+    ${S.screen === 'settle' ? settle() : `<div class="main"><div class="colL"><h1>계좌</h1>${listCard()}</div><div class="colR">${sheet()}</div></div>`}
+  </div>`;
+  document.getElementById('stage').innerHTML = f;
+}
+render();
+</script>
+</body>
+</html>
