@@ -32,6 +32,12 @@
  *   P36 D-07 (36-04) op 3(op 1 신규 유저 첫 계좌 포함) ok 뒤 그 서버 87(전 유저)에 처음 생긴 계좌 → 다른 active 등록 서버(유효 주문
  *       서버 우선 · 없으면 레지스트리 순 첫 서버) 값으로 op 6(> 0) · op 7(≠ (0, 0)) · 출처 예수금 67 live 우선 · 비치명(warn 1줄 ·
  *       결과 · 기록 = op 3 결과) · op 3 failed 면 0회 · reconcile 은 87 비용 필드를 계획하지 않는다(D-04)
+ *   P45 게이트 · 계좌 단위 · copyOnAdd · 87 0 복구 같은 정책(45-07 · D-04 · WR-04 · 검토 Warning 3) — 계좌 단위 예수금 쓰기
+ *       `setAccountBudgetByAccount` 대상 = registered ∪ 87 에 그 계좌가 있는 켜진 같은 증권사 서버(서버당 op 6 1건 · `only` 면 그
+ *       서버만) · 게이트 거절은 `BudgetSyncBusyError` 그대로 throw(op 6 0건) · 허락이면 `prepareWrite` 뒤 targets 에만 · offline 은
+ *       결과 offline · `basis` 그대로 · `checkBudgetGate` 거절 throw · 옛 `setAccountCost` op 6 도 게이트(op 7 은 아님) · op 3 뒤 처음
+ *       생긴 계좌는 `copyOnAdd` 먼저(copied · skipped · failed → op 6 0건 · not_on → 지금처럼) · 87 0 복구는 `modeOf` on · unknown 이면
+ *       op 6 0건(op 7 은 그대로)
  */
 import { randomBytes } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -39,6 +45,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AdminCommandOutcome } from "../src/admin/admin-conn.js";
 import * as dispatcherModule from "../src/admin/dispatcher.js";
 import { AdminDispatcher, type AdminConnLike, type AdminDispatcherDeps } from "../src/admin/dispatcher.js";
+import { BudgetSyncBusyError, type BudgetSync, type BudgetSyncGateResult } from "../src/admin/budget-sync.js";
 import { AdminIntentStore, IntentError } from "../src/admin/intent-store.js";
 import { ADMIN_CODE, ADMIN_CODE_NAME, type AdminUsersSnapshot } from "../src/admin/types.js";
 import { maskAccountNo } from "../src/dma/envelope.js";
@@ -185,6 +192,17 @@ class FakeConn implements AdminConnLike {
       budgetKrw: input.budgetKrw ?? 0n,
       feePpm: input.feePpm ?? 0,
       sellTaxPpm: input.sellTaxPpm ?? 0,
+      // 발사 계획 · op 11 칸(이 시험은 쓰지 않는다 — 와이어 부재 값 그대로 · 45-07 이 타입 오류를 메웠다)
+      launchProfile: input.launchProfile ?? "",
+      launchTailProbeCount: input.launchTailProbeCount ?? 0,
+      launchTailProbeStepUs: input.launchTailProbeStepUs ?? 0,
+      launchMarket: input.launchMarket ?? "",
+      launchTailProbeOffsetsUs: input.launchTailProbeOffsetsUs ? [...input.launchTailProbeOffsetsUs] : null,
+      budgetDeltaKrw: input.budgetDeltaKrw ?? 0n,
+      budgetSyncEpoch: input.budgetSyncEpoch ?? null,
+      budgetSyncSeq: input.budgetSyncSeq ?? 0n,
+      budgetSyncPrevSeq: input.budgetSyncPrevSeq ?? 0n,
+      budgetSyncSet: input.budgetSyncSet ?? false,
     });
     if (reply?.resp === undefined) return { kind: "timeout" };
     if (reply.snapshot !== undefined) this.#snapshot = snapshotOf(this.state);
@@ -227,7 +245,7 @@ type Env = {
 function setup(
   states: Record<string, FakeAdminState>,
   rows: DmaServerRow[] = [row("KB120"), row("KB121")],
-  extra: Pick<AdminDispatcherDeps, "liveBudget"> = {},
+  extra: Pick<AdminDispatcherDeps, "liveBudget" | "budgetSync"> = {},
 ): Env {
   const db = new AdminDbFake(rows.map((r) => ({ key: r.key, broker: r.broker })));
   const store = new AdminIntentStore({ supabase: db.client });
@@ -1682,5 +1700,467 @@ describe("P36 D-07 op 3 뒤 되싣기 (서버 간 예수금 · 비용률)", () =
     expect(results.map((r) => r.outcome)).toEqual(["ok", "ok"]);
     expect(env.conns.KB120!.sent).toEqual([]);
     expect(env.conns.KB121!.sent).toEqual([]);
+  });
+});
+
+describe("P45 계좌 단위 예수금 쓰기 · 게이트 · op 3 뒤 copyOnAdd · 87 0 복구 (45-07)", () => {
+  const ACC = "1234567801";
+  const A = "1234567801";
+  const B = "1234567802";
+  const ADMIN = "boss@gmail.com";
+  type Cost = { budgetKrw: bigint; feePpm: number; sellTaxPpm: number };
+  type Mode = ReturnType<BudgetSync["modeOf"]>;
+  type CopyResult = Awaited<ReturnType<BudgetSync["copyOnAdd"]>>;
+  type GateOpts = { registered: readonly string[]; basis?: unknown };
+  let warns: unknown[][] = [];
+  let debugs: unknown[][] = [];
+
+  beforeEach(async () => {
+    const { logger } = await import("../src/logger.js");
+    warns = [];
+    debugs = [];
+    for (const level of ["info", "error"] as const) vi.spyOn(logger, level).mockImplementation((() => undefined) as never);
+    vi.spyOn(logger, "warn").mockImplementation(((...args: unknown[]) => {
+      warns.push(args);
+    }) as never);
+    vi.spyOn(logger, "debug").mockImplementation(((...args: unknown[]) => {
+      debugs.push(args);
+    }) as never);
+  });
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.useRealTimers();
+  });
+
+  /** BudgetSync 대역 — 호출 순서 로그(`order`)를 남긴다. 기본: 게이트 없음 · 복사 not_on · 모드 off. */
+  function syncDouble(
+    opts: {
+      gate?: (broker: string, accountNo: string, o: GateOpts) => Promise<BudgetSyncGateResult>;
+      copy?: CopyResult;
+      mode?: Mode;
+      order?: string[];
+    } = {},
+  ) {
+    const order = opts.order ?? [];
+    const gate = vi.fn(async (broker: string, accountNo: string, o: GateOpts): Promise<BudgetSyncGateResult> => {
+      order.push("gate");
+      return opts.gate ? opts.gate(broker, accountNo, o) : { gated: false };
+    });
+    const prepareWrite = vi.fn(async (broker: string, accountNo: string): Promise<void> => {
+      void broker;
+      void accountNo;
+      order.push("prepareWrite");
+    });
+    const copyOnAdd = vi.fn(async (serverKey: string, accountNo: string, sourceBudgetKrw: number): Promise<CopyResult> => {
+      void serverKey;
+      void accountNo;
+      void sourceBudgetKrw;
+      order.push("copyOnAdd");
+      return opts.copy ?? "not_on";
+    });
+    const modeOf = vi.fn((broker: string, accountNo: string): Mode => {
+      void broker;
+      void accountNo;
+      return opts.mode ?? "off";
+    });
+    const sync = { gate, prepareWrite, copyOnAdd, modeOf } as unknown as Pick<BudgetSync, "gate" | "prepareWrite" | "copyOnAdd" | "modeOf">;
+    return { sync, gate, prepareWrite, copyOnAdd, modeOf, order };
+  }
+
+  const op6s = (c: FakeConn) => c.sent.filter((x) => x.op === 6);
+  const costOps = (c: FakeConn) => c.sent.filter((x) => x.op === 6 || x.op === 7);
+  const acct = (accountNo: string) => ({ accountNo, name: "", branchNo: "", traderId: "", priority: 0 });
+  function withCost(st: FakeAdminState, accountNo: string, cost: Cost): FakeAdminState {
+    (st.costs ??= new Map()).set(accountNo, cost);
+    return st;
+  }
+
+  /** KB120 · KB117 둘 다 87 에 ACC(KB120 = u1 · KB117 = u2) · 레지스트리 [KB120, KB117]. */
+  function setupAccount(extra: Pick<AdminDispatcherDeps, "budgetSync"> = {}): Env {
+    return setup({ KB120: state({ u1: [kb(ACC)] }), KB117: state({ u2: [kb(ACC)] }) }, [row("KB120"), row("KB117")], extra);
+  }
+
+  describe("① setAccountBudgetByAccount — 대상 서버 집합(WR-04)", () => {
+    it("budgetSync 없음 · registered [KB120] · 87 에는 KB120 · KB117 둘 다 → op 6 서버마다 1건 · 결과 서버 키 2개(레지스트리 순)", async () => {
+      const env = setupAccount();
+      const results = await env.dispatcher.setAccountBudgetByAccount(
+        { broker: "KB", accountNo: ACC },
+        { budgetKrw: 7_000_000, registered: ["KB120"] },
+        { adminEmail: ADMIN },
+      );
+      expect(results).toEqual([
+        { server: "KB120", outcome: "ok", usersRev: "6" },
+        { server: "KB117", outcome: "ok", usersRev: "6" },
+      ]);
+      for (const k of ["KB120", "KB117"]) {
+        expect(env.conns[k]!.sent).toEqual([{ op: 6, userId: "", account: acct(ACC), budgetKrw: 7_000_000n }]);
+      }
+      // 의도 표를 읽지도 쓰지도 않는다(계좌 단위 — DMA 유저 없음)
+      expect(env.db.calls).toEqual([]);
+    });
+
+    it("같은 서버를 두 사용자가 등록(registered 중복 · 87 에 두 사용자) → op 6 서버당 1건", async () => {
+      const env = setup({ KB120: state({ u1: [kb(ACC)], u2: [kb(ACC)] }) }, [row("KB120")]);
+      const results = await env.dispatcher.setAccountBudgetByAccount(
+        { broker: "KB", accountNo: ACC },
+        { budgetKrw: 1_000, registered: ["KB120", "KB120"] },
+        { adminEmail: ADMIN },
+      );
+      expect(results).toEqual([{ server: "KB120", outcome: "ok", usersRev: "6" }]);
+      expect(op6s(env.conns.KB120!)).toHaveLength(1);
+    });
+
+    it("다른 증권사 서버 · 꺼진 서버의 87 은 대상을 늘리지 않는다 · registered 의 꺼진 서버는 skipped(44 0건)", async () => {
+      const kyobo: DmaServerRow = { ...row("KYOBO119"), broker: "KYOBO" };
+      const env = setup(
+        { KB120: state({ u1: [kb(ACC)] }), KB117: state({ u2: [kb(ACC)] }), KYOBO119: state({ u3: [kb(ACC)] }) },
+        [row("KB120"), row("KB117", false), kyobo],
+      );
+      const results = await env.dispatcher.setAccountBudgetByAccount(
+        { broker: "KB", accountNo: ACC },
+        { budgetKrw: 1_000, registered: ["KB120"] },
+        { adminEmail: ADMIN },
+      );
+      expect(results).toEqual([{ server: "KB120", outcome: "ok", usersRev: "6" }]);
+      expect(env.conns.KB117!.sent).toEqual([]);
+      expect(env.conns.KYOBO119!.sent).toEqual([]);
+
+      const again = await env.dispatcher.setAccountBudgetByAccount(
+        { broker: "KB", accountNo: ACC },
+        { budgetKrw: 1_000, registered: ["KB120", "KB117"] },
+        { adminEmail: ADMIN },
+      );
+      expect(again).toEqual([
+        { server: "KB120", outcome: "ok", usersRev: "6" },
+        { server: "KB117", outcome: "skipped", message: SKIPPED_RECONCILE },
+      ]);
+      expect(env.conns.KB117!.sent).toEqual([]);
+    });
+
+    it("only [KB117] → KB117 에만 op 6 · 결과도 KB117 하나", async () => {
+      const env = setupAccount();
+      const results = await env.dispatcher.setAccountBudgetByAccount(
+        { broker: "KB", accountNo: ACC },
+        { budgetKrw: 2_000, registered: ["KB120"], only: ["KB117"] },
+        { adminEmail: ADMIN },
+      );
+      expect(results).toEqual([{ server: "KB117", outcome: "ok", usersRev: "6" }]);
+      expect(env.conns.KB120!.sent).toEqual([]);
+      expect(op6s(env.conns.KB117!)).toHaveLength(1);
+    });
+
+    it("계좌번호는 서버 87 원문으로 싣는다(경로 \" 00…\" 도 같은 계좌)", async () => {
+      const env = setupAccount();
+      await env.dispatcher.setAccountBudgetByAccount(
+        { broker: "KB", accountNo: ` 00${ACC}` },
+        { budgetKrw: 3_000, registered: ["KB120"] },
+        { adminEmail: ADMIN },
+      );
+      expect(op6s(env.conns.KB120!)).toEqual([{ op: 6, userId: "", account: acct(ACC), budgetKrw: 3_000n }]);
+      expect(op6s(env.conns.KB117!)).toEqual([{ op: 6, userId: "", account: acct(ACC), budgetKrw: 3_000n }]);
+    });
+  });
+
+  describe("② setAccountBudgetByAccount — 게이트(D-04 · Pattern 4)", () => {
+    it("게이트 { gated: false } → 대상 전부 op 6 · prepareWrite 안 부름 · gate 인자(broker · 계좌 · registered)", async () => {
+      const d = syncDouble();
+      const env = setupAccount({ budgetSync: d.sync });
+      const results = await env.dispatcher.setAccountBudgetByAccount(
+        { broker: "KB", accountNo: ACC },
+        { budgetKrw: 7_000_000, registered: ["KB120"] },
+        { adminEmail: ADMIN },
+      );
+      expect(results.map((r) => `${r.server}:${r.outcome}`)).toEqual(["KB120:ok", "KB117:ok"]);
+      expect(d.gate).toHaveBeenCalledTimes(1);
+      expect(d.gate.mock.calls[0]![0]).toBe("KB");
+      expect(d.gate.mock.calls[0]![2]).toEqual({ registered: ["KB120"] });
+      expect(d.prepareWrite).not.toHaveBeenCalled();
+    });
+
+    for (const reason of ["recent_fill", "journal", "booting", "lagging"] as const) {
+      it(`게이트 거절(${reason}) → 같은 BudgetSyncBusyError(사유 그대로) throw · 어느 서버에도 op 6 0건`, async () => {
+        const d = syncDouble({
+          gate: async () => {
+            throw new BudgetSyncBusyError(reason);
+          },
+        });
+        const env = setupAccount({ budgetSync: d.sync });
+        const err = await env.dispatcher
+          .setAccountBudgetByAccount({ broker: "KB", accountNo: ACC }, { budgetKrw: 1, registered: ["KB120"] }, { adminEmail: ADMIN })
+          .then(
+            () => null,
+            (e: unknown) => e,
+          );
+        expect(err).toBeInstanceOf(BudgetSyncBusyError);
+        expect((err as BudgetSyncBusyError).reason).toBe(reason);
+        expect(env.conns.KB120!.sent).toEqual([]);
+        expect(env.conns.KB117!.sent).toEqual([]);
+        expect(d.prepareWrite).not.toHaveBeenCalled();
+      });
+    }
+
+    it("게이트 허락 { targets: [KB120], offline: [KB117] } → prepareWrite 1회 뒤 KB120 op 6 1건 · KB117 결과 offline(44 0건)", async () => {
+      const order: string[] = [];
+      const d = syncDouble({ order, gate: async () => ({ gated: true, targets: ["KB120"], offline: ["KB117"] }) });
+      const env = setupAccount({ budgetSync: d.sync });
+      const conn = env.conns.KB120!;
+      const original = conn.command.bind(conn);
+      vi.spyOn(conn, "command").mockImplementation(async (input) => {
+        order.push(`op${input.op}@KB120`);
+        return original(input);
+      });
+      const results = await env.dispatcher.setAccountBudgetByAccount(
+        { broker: "KB", accountNo: ACC },
+        { budgetKrw: 5_000, registered: ["KB120"] },
+        { adminEmail: ADMIN },
+      );
+      expect(results).toEqual([
+        { server: "KB120", outcome: "ok", usersRev: "6" },
+        { server: "KB117", outcome: "offline" },
+      ]);
+      expect(d.prepareWrite).toHaveBeenCalledTimes(1);
+      expect(d.prepareWrite.mock.calls[0]).toEqual(["KB", ACC]);
+      expect(order).toEqual(["gate", "prepareWrite", "op6@KB120"]);
+      expect(op6s(conn)).toHaveLength(1);
+      expect(env.conns.KB117!.sent).toEqual([]);
+    });
+
+    it("게이트 허락 + only [KB117] → targets ∩ only 만(KB117 op 6 · KB120 0건) · 게이트는 전체 registered 로 본다", async () => {
+      const d = syncDouble({ gate: async () => ({ gated: true, targets: ["KB120", "KB117"], offline: [] }) });
+      const env = setupAccount({ budgetSync: d.sync });
+      const results = await env.dispatcher.setAccountBudgetByAccount(
+        { broker: "KB", accountNo: ACC },
+        { budgetKrw: 5_000, registered: ["KB120"], only: ["KB117"] },
+        { adminEmail: ADMIN },
+      );
+      expect(results).toEqual([{ server: "KB117", outcome: "ok", usersRev: "6" }]);
+      expect(env.conns.KB120!.sent).toEqual([]);
+      expect(d.gate.mock.calls[0]![2]).toEqual({ registered: ["KB120"] });
+    });
+
+    it("basis 를 주면 gate 에 그대로 넘긴다", async () => {
+      const d = syncDouble();
+      const env = setupAccount({ budgetSync: d.sync });
+      const basis = { serverKey: "KB120", budgetKrw: 9_000 };
+      await env.dispatcher.setAccountBudgetByAccount(
+        { broker: "KB", accountNo: ACC },
+        { budgetKrw: 1, registered: ["KB120"], basis },
+        { adminEmail: ADMIN },
+      );
+      expect(d.gate.mock.calls[0]![2]).toEqual({ registered: ["KB120"], basis });
+    });
+
+    it("마감(29-32) — 같은 계좌 줄에서 마감을 맞으면 대상 서버를 timeout 으로 접는다 · 의도 표를 읽지 않는다 · 기록 0", async () => {
+      vi.useFakeTimers();
+      const env = setupAccount();
+      env.conns.KB120!.delayMs = 12_000;
+      void env.dispatcher.setAccountBudgetByAccount({ broker: "KB", accountNo: ACC }, { budgetKrw: 1, registered: ["KB120"] }, { adminEmail: ADMIN });
+      let answered: unknown = null;
+      void env.dispatcher
+        .setAccountBudgetByAccount(
+          { broker: "KB", accountNo: ACC },
+          { budgetKrw: 2, registered: ["KB120"] },
+          { adminEmail: ADMIN, deadlineAt: Date.now() + DEADLINE_MS },
+        )
+        .then((r) => {
+          answered = r;
+        });
+      await vi.advanceTimersByTimeAsync(DEADLINE_MS);
+      expect(answered).toEqual([
+        { server: "KB120", outcome: "timeout", message: DEADLINE_MESSAGE },
+        { server: "KB117", outcome: "timeout", message: DEADLINE_MESSAGE },
+      ]);
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(env.db.calls).toEqual([]);
+      // 줄은 실제 완료에 묶인다 — 두 번째 쓰기는 첫 쓰기 뒤에 나갔다
+      expect(op6s(env.conns.KB120!).map((x) => x.budgetKrw)).toEqual([1n, 2n]);
+    });
+  });
+
+  describe("③ checkBudgetGate · 옛 setAccountCost op 6", () => {
+    it("checkBudgetGate — 거절이면 같은 에러 throw · 허락 · 게이트 없음이면 resolve · 쓰기 0건", async () => {
+      let next: BudgetSyncGateResult | BudgetSyncBusyError = new BudgetSyncBusyError("recent_fill");
+      const d = syncDouble({
+        gate: async () => {
+          if (next instanceof BudgetSyncBusyError) throw next;
+          return next;
+        },
+      });
+      const env = setupAccount({ budgetSync: d.sync });
+      await expect(env.dispatcher.checkBudgetGate({ broker: "KB", accountNo: ACC }, ["KB120"])).rejects.toMatchObject({
+        name: "BudgetSyncBusyError",
+        reason: "recent_fill",
+      });
+      expect(d.gate.mock.calls[0]![2]).toEqual({ registered: ["KB120"] });
+      next = { gated: true, targets: ["KB120"], offline: [] };
+      await expect(env.dispatcher.checkBudgetGate({ broker: "KB", accountNo: ACC }, ["KB120"])).resolves.toBeUndefined();
+      next = { gated: false };
+      await expect(env.dispatcher.checkBudgetGate({ broker: "KB", accountNo: ACC }, ["KB120"])).resolves.toBeUndefined();
+      expect(d.prepareWrite).not.toHaveBeenCalled();
+      expect(env.conns.KB120!.sent).toEqual([]);
+      expect(env.conns.KB117!.sent).toEqual([]);
+    });
+
+    it("checkBudgetGate — budgetSync 없으면 resolve", async () => {
+      const env = setupAccount();
+      await expect(env.dispatcher.checkBudgetGate({ broker: "KB", accountNo: ACC }, ["KB120"])).resolves.toBeUndefined();
+    });
+
+    function setupOld(extra: Pick<AdminDispatcherDeps, "budgetSync">): Env {
+      const env = setup({ KB120: state({ u1: [kb(ACC)] }), KB121: state({ u1: [kb(ACC)] }) }, [row("KB120"), row("KB121")], extra);
+      seedU1(env, [{ accountNo: ACC, servers: ["KB120", "KB121"] }]);
+      return env;
+    }
+
+    it("옛 setAccountCost op 6 · 게이트 거절(booting) → 에러 · op 6 0건 · gate registered = 그 사용자 계좌 등록 서버", async () => {
+      const d = syncDouble({
+        gate: async () => {
+          throw new BudgetSyncBusyError("booting");
+        },
+      });
+      const env = setupOld({ budgetSync: d.sync });
+      await expect(
+        env.dispatcher.setAccountCost("u1", { broker: "KB", accountNo: ACC }, { op: 6, budgetKrw: 1 }, { adminEmail: ADMIN }),
+      ).rejects.toMatchObject({ name: "BudgetSyncBusyError", reason: "booting" });
+      expect(d.gate.mock.calls[0]![2]).toEqual({ registered: ["KB120", "KB121"] });
+      expect(env.conns.KB120!.sent).toEqual([]);
+      expect(env.conns.KB121!.sent).toEqual([]);
+    });
+
+    it("옛 setAccountCost op 6 · 게이트 허락 → prepareWrite 뒤 종전 대상(등록 서버)에 op 6", async () => {
+      const d = syncDouble({ gate: async () => ({ gated: true, targets: ["KB120", "KB121"], offline: [] }) });
+      const env = setupOld({ budgetSync: d.sync });
+      const results = await env.dispatcher.setAccountCost("u1", { broker: "KB", accountNo: ACC }, { op: 6, budgetKrw: 4 }, { adminEmail: ADMIN });
+      expect(results.map((r) => r.outcome)).toEqual(["ok", "ok"]);
+      expect(d.order).toEqual(["gate", "prepareWrite"]);
+      expect(op6s(env.conns.KB120!)).toHaveLength(1);
+      expect(op6s(env.conns.KB121!)).toHaveLength(1);
+    });
+
+    it("옛 setAccountCost op 7 → gate 안 부름 · op 7 그대로", async () => {
+      const d = syncDouble({
+        gate: async () => {
+          throw new BudgetSyncBusyError("recent_fill");
+        },
+      });
+      const env = setupOld({ budgetSync: d.sync });
+      const results = await env.dispatcher.setAccountCost(
+        "u1",
+        { broker: "KB", accountNo: ACC },
+        { op: 7, feePpm: 100, sellTaxPpm: 2000 },
+        { adminEmail: ADMIN },
+      );
+      expect(results.map((r) => r.outcome)).toEqual(["ok", "ok"]);
+      expect(d.gate).not.toHaveBeenCalled();
+    });
+  });
+
+  describe("④ op 3 뒤 처음 생긴 계좌 — copyOnAdd 먼저(D-13 개정 · 검토 Warning 3)", () => {
+    /** KB120 에만 A · KB121 에는 u1 의 B 만 → A 를 KB121 에도 등록하고 reconcile. */
+    async function addA(d: ReturnType<typeof syncDouble>, kb120Cost: Cost = { budgetKrw: 100_000_000n, feePpm: 100, sellTaxPpm: 2000 }) {
+      const env = setup(
+        { KB120: withCost(state({ u1: [kb(A, 1)] }), A, kb120Cost), KB121: state({ u1: [kb(B, 2)] }) },
+        [row("KB120"), row("KB121")],
+        { budgetSync: d.sync },
+      );
+      seedU1(env, [
+        { accountNo: A, priority: 1, servers: ["KB120"] },
+        { accountNo: B, priority: 2, servers: ["KB121"] },
+      ]);
+      await env.store.putAccount("u1", { broker: "KB", ...kb(A, 1) }, ["KB120", "KB121"]);
+      const results = await env.dispatcher.reconcileUser("u1", { adminEmail: ADMIN });
+      return { env, results };
+    }
+    const copyWarns = () => warns.filter((w) => String(w[1]).includes("예수금 복사"));
+
+    it("copied → copyOnAdd(KB121, A, 1억) 1회 · dispatcher 의 op 6 직접 송신 0건 · op 7 은 보낸다", async () => {
+      const d = syncDouble({ copy: "copied" });
+      const { env, results } = await addA(d);
+      expect(results.map((r) => r.outcome)).toEqual(["ok", "ok"]);
+      expect(d.copyOnAdd).toHaveBeenCalledTimes(1);
+      expect(d.copyOnAdd.mock.calls[0]).toEqual(["KB121", A, 100_000_000]);
+      expect(ops(env.conns.KB121!)).toEqual([3, 7]);
+      expect(costOps(env.conns.KB121!)).toEqual([{ op: 7, userId: "", account: acct(A), feePpm: 100, sellTaxPpm: 2000 }]);
+      expect(copyWarns()).toEqual([]);
+    });
+
+    it("skipped(게이트 닫힘 · 상태 표 미적재인데 위치 있음) → op 6 0건 · warn 1줄 「게이트 닫힘 — 예수금 복사 안 함」(계좌 마스킹) · op 7 보냄", async () => {
+      const d = syncDouble({ copy: "skipped" });
+      const { env } = await addA(d);
+      expect(ops(env.conns.KB121!)).toEqual([3, 7]);
+      expect(copyWarns()).toHaveLength(1);
+      expect(String(copyWarns()[0]![1])).toContain("게이트 닫힘 — 예수금 복사 안 함");
+      expect(copyWarns()[0]![0]).toEqual({ server: "KB121", account: maskAccountNo(A), result: "skipped" });
+    });
+
+    it("failed → op 6 0건 · warn 1줄 · op 7 보냄", async () => {
+      const d = syncDouble({ copy: "failed" });
+      const { env } = await addA(d);
+      expect(ops(env.conns.KB121!)).toEqual([3, 7]);
+      expect(copyWarns()).toHaveLength(1);
+      expect(copyWarns()[0]![0]).toEqual({ server: "KB121", account: maskAccountNo(A), result: "failed" });
+    });
+
+    it("not_on(off · paused · stopped · 옛 빌드 새 서버로 그 자리에서 멈춤) → 지금처럼 op 6 · op 7", async () => {
+      const d = syncDouble({ copy: "not_on" });
+      const { env } = await addA(d);
+      expect(d.copyOnAdd).toHaveBeenCalledTimes(1);
+      expect(ops(env.conns.KB121!)).toEqual([3, 6, 7]);
+      expect(env.conns.KB121!.state.costs?.get(A)).toEqual({ budgetKrw: 100_000_000n, feePpm: 100, sellTaxPpm: 2000 });
+    });
+
+    it("출처 예수금 0(비용률만) → copyOnAdd 안 부름 · op 7 만(종전)", async () => {
+      const d = syncDouble({ copy: "copied" });
+      const { env } = await addA(d, { budgetKrw: 0n, feePpm: 150, sellTaxPpm: 0 });
+      expect(d.copyOnAdd).not.toHaveBeenCalled();
+      expect(ops(env.conns.KB121!)).toEqual([3, 7]);
+    });
+  });
+
+  describe("⑤ 87 0 복구 — modeOf on · unknown 이면 예수금 op 6 없음(검토 Warning 3)", () => {
+    function setupZero(d: ReturnType<typeof syncDouble>, source: Cost): Env {
+      const env = setup(
+        {
+          KB120: withCost(state({ u1: [kb(A, 1)] }), A, source),
+          KB121: withCost(state({ u1: [kb(A, 1)] }), A, { budgetKrw: 0n, feePpm: 0, sellTaxPpm: 0 }),
+        },
+        [row("KB120"), row("KB121")],
+        { budgetSync: d.sync },
+      );
+      seedU1(env, [{ accountNo: A, priority: 1, servers: ["KB120", "KB121"] }]);
+      return env;
+    }
+
+    for (const mode of ["on", "unknown"] as const) {
+      it(`modeOf ${mode} → op 6 0건 · op 7 만 · copyOnAdd 안 부름(처음 생긴 계좌 아님) · debug 1줄`, async () => {
+        const d = syncDouble({ mode });
+        const env = setupZero(d, { budgetKrw: 100_000_000n, feePpm: 100, sellTaxPpm: 2000 });
+        await env.dispatcher.reconcileUser("u1", { adminEmail: ADMIN });
+        expect(costOps(env.conns.KB121!)).toEqual([{ op: 7, userId: "", account: acct(A), feePpm: 100, sellTaxPpm: 2000 }]);
+        expect(d.modeOf).toHaveBeenCalledWith("KB", A);
+        expect(d.copyOnAdd).not.toHaveBeenCalled();
+        expect(debugs.filter((x) => String(x[1]).includes("87 0 복구"))).toHaveLength(1);
+      });
+    }
+
+    it("modeOf on · 출처가 예수금만(비용률 0) → 보낼 것 없음 — op 5 재조회도 0회", async () => {
+      const d = syncDouble({ mode: "on" });
+      const env = setupZero(d, { budgetKrw: 100_000_000n, feePpm: 0, sellTaxPpm: 0 });
+      await env.dispatcher.reconcileUser("u1", { adminEmail: ADMIN });
+      expect(env.conns.KB121!.sent).toEqual([]);
+      expect(env.conns.KB121!.refreshes).toBe(0);
+    });
+
+    for (const mode of ["off", "paused", "stopped"] as const) {
+      it(`modeOf ${mode} → 지금처럼 op 6 · op 7`, async () => {
+        const d = syncDouble({ mode });
+        const env = setupZero(d, { budgetKrw: 100_000_000n, feePpm: 100, sellTaxPpm: 2000 });
+        await env.dispatcher.reconcileUser("u1", { adminEmail: ADMIN });
+        expect(costOps(env.conns.KB121!)).toEqual([
+          { op: 6, userId: "", account: acct(A), budgetKrw: 100_000_000n },
+          { op: 7, userId: "", account: acct(A), feePpm: 100, sellTaxPpm: 2000 },
+        ]);
+      });
+    }
   });
 });
