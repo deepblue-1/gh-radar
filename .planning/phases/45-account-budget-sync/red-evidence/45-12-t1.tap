@@ -1,0 +1,22 @@
+TAP version 13
+1..12
+ok 1 - src/components/settlement/__tests__/open-pools-card.test.tsx > OpenPoolsCard — 정산 전 수익(44-06 T1) > ① 검산 응답 → 부제 · D-28 안내 · 넣은 돈 풀이 · l3 몫 줄 · 쥬니 손실 이월 # SKIP
+ok 2 - src/components/settlement/__tests__/open-pools-card.test.tsx > OpenPoolsCard — 정산 전 수익(44-06 T1) > (IN-02) 쥬니를 정산한 적이 있으면 이월 기준은 「지난 정산 수준」 · 남은 금액이 만으로 0 이면 「나눌 수익이 없습니다」 # SKIP
+ok 3 - src/components/settlement/__tests__/open-pools-card.test.tsx > OpenPoolsCard — 정산 전 수익(44-06 T1) > ② p1 정산 1억 → 묶음 값 = 누적 − 1억 · 누적 줄 # SKIP
+ok 4 - src/components/settlement/__tests__/open-pools-card.test.tsx > OpenPoolsCard — 정산 전 수익(44-06 T1) > ③ kyG 미설정 → 「미설정」 · 「—」 · 묶음 값 「—」 · 안내 + 계좌 메뉴 링크 · 정산 이력이 있어도 누적 줄 없음 # SKIP
+ok 5 - src/components/settlement/__tests__/open-pools-card.test.tsx > OpenPoolsCard — 정산 전 수익(44-06 T1) > ④ kyH · kyG 못 읽음(어제 19:58) → 한 줄로 이어 붙임 · 계산은 마지막 값 # SKIP
+ok 6 - src/components/settlement/__tests__/open-pools-card.test.tsx > OpenPoolsCard — 정산 전 수익(44-06 T1) > ⑤ kbG 서버 간 다름 → 다름 줄(주문 서버 값으로 계산) # SKIP
+ok 7 - src/components/settlement/__tests__/open-pools-card.test.tsx > OpenPoolsCard — 정산 전 수익(44-06 T1) > ⑥ AccountTable mode="past" → 「… 에 읽은 값으로 확정했어요」 · 읽은 시각 줄 # SKIP
+ok 8 - src/components/settlement/__tests__/open-pools-card.test.tsx > OpenPoolsCard — 서버 간 다름 줄 링크(45-12 T1 · UI-SPEC ⑤) > kbG mismatch · syncTarget → 다름 줄 끝에 「 · 계좌 메뉴에서 기준점 맞추기 ›」 링크(/admin/accounts) # SKIP
+ok 9 - src/components/settlement/__tests__/open-pools-card.test.tsx > OpenPoolsCard — 서버 간 다름 줄 링크(45-12 T1 · UI-SPEC ⑤) > syncTarget false · 없음(상태 못 받음) → 기존 문장만 · 링크 없음 # SKIP
+not ok 10 - src/components/settlement/__tests__/open-pools-card.test.tsx > OpenPoolsCard — 서버 간 다름 줄 링크(45-12 T1 · UI-SPEC ⑤) > 두 계좌 중 하나만 대상 → 「KB 정근형 · 교보 김현중 — …」 + 링크 1개 # time=23.89ms
+    ---
+    error:
+        name: "AssertionError"
+        message: "expected 'KB 정근형 · 교보 김현중 — 서버마다 예수금이 달라 주문 서버 …' to be 'KB 정근형 · 교보 김현중 — 서버마다 예수금이 달라 주문 서버 …' // Object.is equality"
+    at: "/Users/alex/repos/gh-radar/.claude/worktrees/agent-a2db1d7001c4cfdf7/webapp/src/components/settlement/__tests__/open-pools-card.test.tsx:247:59"
+    actual: "KB 정근형 · 교보 김현중 — 서버마다 예수금이 달라 주문 서버 값으로 계산했어요"
+    expected: "KB 정근형 · 교보 김현중 — 서버마다 예수금이 달라 주문 서버 값으로 계산했어요 · 계좌 메뉴에서 기준점 맞추기 ›"
+    ...
+ok 11 - src/components/settlement/__tests__/open-pools-card.test.tsx > OpenPoolsCard — 서버 간 다름 줄 링크(45-12 T1 · UI-SPEC ⑤) > syncTarget 이어도 mismatch false(켜진 계좌 전달 중) → 다름 줄 자체 없음 # SKIP
+ok 12 - src/components/settlement/__tests__/open-pools-card.test.tsx > OpenPoolsCard — 서버 간 다름 줄 링크(45-12 T1 · UI-SPEC ⑤) > AccountTable 에 syncLink 를 넘기지 않으면(확정한 순간의 계좌 표) 링크 없음 # SKIP

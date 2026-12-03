@@ -24,6 +24,16 @@ import { OpenPoolsCard } from '../open-pools-card';
  * | ④ 못 읽음 | kyH · kyG stale(어제 19:58) | 한 줄 「교보 김현중 · 교보 정근형 — 매매 서버에서 못 읽어 어제 19:58 에 읽은 값이에요」 · 계산은 그 값 |
  * | ⑤ 서버 간 다름 | kbG mismatch | 「KB 정근형 — 서버마다 예수금이 달라 주문 서버 값으로 계산했어요」 |
  * | ⑥ 지난 정산 표 | AccountTable mode past · readLine | 「… 에 읽은 값으로 확정했어요」 · 「예수금 읽은 시각 11/19 14:32」 |
+ *
+ * Phase 45(45-12 T1 · D-17 · UI-SPEC ⑤ · E8) — 다름 줄 링크:
+ *
+ * | 경우 | 입력 | 기대 |
+ * |---|---|---|
+ * | 대상 | kbG mismatch · syncTarget | 「… 계산했어요 · 계좌 메뉴에서 기준점 맞추기 ›」 · 링크 /admin/accounts 하나 |
+ * | 대상 아님 | kbG mismatch · syncTarget false · (sync unknown = syncTarget 없음) | 기존 문장만 · 링크 없음 |
+ * | 둘 중 하나만 대상 | kbG(대상) · kyH(아님) mismatch | 「KB 정근형 · 교보 김현중 — …」 + 링크 1개 |
+ * | 전달 중 | syncTarget 인데 mismatch false | 다름 줄 자체 없음 |
+ * | 지난 정산 표 | AccountTable syncLink 없음 | 링크 없음 |
  */
 
 // 실패 메시지에 DOM 덤프를 붙이지 않는다 — 한 줄 메시지라 TAP 보고(RED 증거)가 깨지지 않는다.
@@ -90,7 +100,7 @@ const SETTLE_P1: SettlementSettleRow = {
   createdAt: PAST_1432,
 };
 
-type Over = Partial<Pick<SettlementAccountView, 'state' | 'readAt' | 'mismatch'>>;
+type Over = Partial<Pick<SettlementAccountView, 'state' | 'readAt' | 'mismatch' | 'syncTarget'>>;
 function view(over: Partial<Record<SettlementAccKey, Over>> = {}, settles: SettlementSettleRow[] = []): SettlementView {
   return {
     now: NOW,
@@ -106,6 +116,7 @@ function view(over: Partial<Record<SettlementAccKey, Over>> = {}, settles: Settl
         budgetKrw: state === 'unset' ? null : DEP[a.key],
         readAt: o.readAt !== undefined ? o.readAt : state === 'unset' ? null : NOW,
         mismatch: o.mismatch ?? false,
+        ...(o.syncTarget !== undefined ? { syncTarget: o.syncTarget } : {}),
       };
     }),
     ledger: SEED,
@@ -204,5 +215,60 @@ describe('OpenPoolsCard — 정산 전 수익(44-06 T1)', () => {
     expect(text(q('[data-slot="settlement-acc-read"]'))).toBe('예수금 읽은 시각 11/19 14:32');
     expect(text(q('[data-slot="settlement-acc-cum"]'))).toBe('누적 수익 +10억 4,900만 · 이미 정산한 수익 0');
     expect(qa('[data-slot="settlement-acc-row"]')).toHaveLength(3);
+  });
+});
+
+describe('OpenPoolsCard — 서버 간 다름 줄 링크(45-12 T1 · UI-SPEC ⑤)', () => {
+  const MIS = 'settlement-acc-mismatch';
+  const LINK = 'settlement-acc-mismatch-link';
+
+  it('kbG mismatch · syncTarget → 다름 줄 끝에 「 · 계좌 메뉴에서 기준점 맞추기 ›」 링크(/admin/accounts)', () => {
+    render(<OpenPoolsCard view={view({ kbG: { mismatch: true, syncTarget: true } })} />);
+    expect(text(q(`${pool('p1')} [data-slot="${MIS}"]`))).toBe(
+      'KB 정근형 — 서버마다 예수금이 달라 주문 서버 값으로 계산했어요 · 계좌 메뉴에서 기준점 맞추기 ›',
+    );
+    const link = q(`${pool('p1')} [data-slot="${LINK}"]`);
+    expect(link?.getAttribute('href')).toBe('/admin/accounts');
+    expect(link?.className).toContain('whitespace-nowrap');
+    expect(link?.className).toContain('text-[var(--accent-fg)]');
+    expect(qa(`[data-slot="${LINK}"]`)).toHaveLength(1);
+  });
+
+  it('syncTarget false · 없음(상태 못 받음) → 기존 문장만 · 링크 없음', () => {
+    render(<OpenPoolsCard view={view({ kbG: { mismatch: true, syncTarget: false }, kyH: { mismatch: true } })} />);
+    expect(text(q(`${pool('p1')} [data-slot="${MIS}"]`))).toBe(
+      'KB 정근형 · 교보 김현중 — 서버마다 예수금이 달라 주문 서버 값으로 계산했어요',
+    );
+    expect(q(`[data-slot="${LINK}"]`)).toBeNull();
+  });
+
+  it('두 계좌 중 하나만 대상 → 「KB 정근형 · 교보 김현중 — …」 + 링크 1개', () => {
+    render(<OpenPoolsCard view={view({ kbG: { mismatch: true, syncTarget: true }, kyH: { mismatch: true, syncTarget: false } })} />);
+    expect(text(q(`${pool('p1')} [data-slot="${MIS}"]`))).toBe(
+      'KB 정근형 · 교보 김현중 — 서버마다 예수금이 달라 주문 서버 값으로 계산했어요 · 계좌 메뉴에서 기준점 맞추기 ›',
+    );
+    expect(qa(`[data-slot="${LINK}"]`)).toHaveLength(1);
+  });
+
+  it('syncTarget 이어도 mismatch false(켜진 계좌 전달 중) → 다름 줄 자체 없음', () => {
+    render(<OpenPoolsCard view={view({ kbG: { mismatch: false, syncTarget: true } })} />);
+    expect(q(`[data-slot="${MIS}"]`)).toBeNull();
+    expect(q(`[data-slot="${LINK}"]`)).toBeNull();
+  });
+
+  it('AccountTable 에 syncLink 를 넘기지 않으면(확정한 순간의 계좌 표) 링크 없음', () => {
+    const v = view({ kbG: { mismatch: true, syncTarget: true } });
+    render(
+      <AccountTable
+        rows={poolAccountRows('p1', v.accounts, v.ledger)}
+        cum={null}
+        mode="past"
+        mismatch={['kbG']}
+        nowIso={NOW}
+        compact
+      />,
+    );
+    expect(text(q(`[data-slot="${MIS}"]`))).toBe('KB 정근형 — 서버마다 예수금이 달라 주문 서버 값으로 계산했어요');
+    expect(q(`[data-slot="${LINK}"]`)).toBeNull();
   });
 });

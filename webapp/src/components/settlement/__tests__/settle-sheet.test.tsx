@@ -24,6 +24,7 @@ import {
  * | 확정 | H 바로 출금 | onConfirm({ p1, ["H"], "", true, null }) · 확정 중 비활성 · aria-busy · 실패 「정산을 확정하지 못했어요 · X」 |
  * | expectPrev | p1 정산 id 7 · p2 정산 id 12 | 7 |
  * | 다시 읽기 | 열린 채 view 바뀜 | 큰 숫자 · 읽은 시각 바뀜 · 바로 출금 선택 유지 |
+ * | (45-12 T1) 다름 줄 링크 | kbG mismatch · syncTarget / syncTarget 없음 | 「… · 계좌 메뉴에서 기준점 맞추기 ›」 링크 / 기존 문장만 · 확정은 막지 않는다(D-17) |
  */
 
 // 실패 메시지에 DOM 덤프를 붙이지 않는다 — 한 줄 메시지라 TAP 보고(RED 증거)가 깨지지 않는다.
@@ -94,7 +95,7 @@ const settleRow = (id: number, pool: 'p1' | 'p2', profitKrw: number): Settlement
   createdAt: PAST_1432,
 });
 
-type Over = Partial<Pick<SettlementAccountView, 'state' | 'budgetKrw' | 'readAt'>>;
+type Over = Partial<Pick<SettlementAccountView, 'state' | 'budgetKrw' | 'readAt' | 'mismatch' | 'syncTarget'>>;
 function view(
   over: Partial<Record<SettlementAccKey, Over>> = {},
   settles: SettlementSettleRow[] = [],
@@ -113,7 +114,8 @@ function view(
         state,
         budgetKrw: state === 'unset' ? null : (o.budgetKrw ?? DEP[a.key]),
         readAt: o.readAt !== undefined ? o.readAt : state === 'unset' ? null : NOW,
-        mismatch: false,
+        mismatch: o.mismatch ?? false,
+        ...(o.syncTarget !== undefined ? { syncTarget: o.syncTarget } : {}),
       };
     }),
     ledger: SEED,
@@ -400,5 +402,27 @@ describe('열 때 다시 읽기(D-16 · 사용자 확정 2026-11-20)', () => {
     rerender(<SettleSheet open={false} view={view()} nowIso={NOW} onClose={onClose} onConfirm={onConfirm} />);
     rerender(<SettleSheet open view={view()} nowIso={NOW} onClose={onClose} onConfirm={onConfirm} />);
     expect(poolPill('현중 · 근형')?.getAttribute('aria-checked')).toBe('true');
+  });
+});
+
+describe('서버 간 다름 줄 링크(45-12 T1 · UI-SPEC ⑤ · D-17)', () => {
+  const mis = () => q('[data-slot="settle-sheet"] [data-slot="settlement-acc-mismatch"]');
+  const link = () => q('[data-slot="settle-sheet"] [data-slot="settlement-acc-mismatch-link"]');
+
+  it('kbG mismatch · syncTarget → 다름 줄 끝에 링크(/admin/accounts) · 정산 확정은 그대로 누를 수 있다', () => {
+    at(NIGHT);
+    open(view({ kbG: { mismatch: true, syncTarget: true } }));
+    expect(text(mis())).toBe(
+      'KB 정근형 — 서버마다 예수금이 달라 주문 서버 값으로 계산했어요 · 계좌 메뉴에서 기준점 맞추기 ›',
+    );
+    expect(link()?.getAttribute('href')).toBe('/admin/accounts');
+    expect(confirmBtn()?.disabled).toBe(false);
+  });
+
+  it('syncTarget 없음 → 기존 문장만 · 링크 없음', () => {
+    at(NIGHT);
+    open(view({ kbG: { mismatch: true } }));
+    expect(text(mis())).toBe('KB 정근형 — 서버마다 예수금이 달라 주문 서버 값으로 계산했어요');
+    expect(link()).toBeNull();
   });
 });
