@@ -1,4 +1,4 @@
-import { describe, it, expect, vi } from "vitest";
+import { describe, it, expect, onTestFinished, vi } from "vitest";
 import request from "supertest";
 import { SAME_ARTICLE_WINDOW_MS, stockFeedPerSource, type StockFeedItem } from "@gh-radar/shared";
 import { createApp } from "../../src/app";
@@ -186,6 +186,13 @@ describe("GET /api/stocks/:code/news — 합친 목록(D-12 · D-14)", () => {
 
   it("V-news-cursor-a `before=<ISO>` → p_before 로 넘기고 응답의 모든 publishedAt 이 before 보다 이르다", async () => {
     const before = "2026-11-12T00:15:00.000Z";
+    // 짝 창 시작(p_since)은 「지금 − days」 로 잘린다 — before 가 days 창 밖으로 밀려나면(실행 날짜가 흐르면) 이 시험이 날짜에 따라
+    // 깨졌다(2026-12 부터). 시계를 before 직후로 고정한다(Date 만 · 타이머는 진짜).
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-11-12T01:00:00.000Z"));
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
     const supabase = makeSupabase(
       { "stocks.single": { code: "005930" } },
       // 목 RPC 가 경계 · 이후 글을 섞어 줘도 응답에는 before 보다 이른 글만 남는다
