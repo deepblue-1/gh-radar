@@ -181,3 +181,9 @@ status: complete
 
 - 뒤 플랜(45-04 기록기 · 45-05/06 동기화 상태기계 · 45-07 경로)은 `ADMIN_OP.AdjustAccountBudget` · `AdminCommandResult.budgetSync` · `AdminUsersSnapshot.journalEpoch` · `AdminAccount.budgetSync` · `AdminConn.generation` · 가짜 게이트웨이 `journalEpoch` / `budgetSyncPos` 를 그대로 쓴다.
 - 87 `budget_sync` 중 그 서버 자기 `journalEpoch` 와 같은 원소 거르기(노트 relay 규칙 3)는 파서가 하지 않는다 — 소비자(45-04 이후) 몫.
+
+## Self-Check: PASSED
+
+- 파일 4종 존재 확인(admin-budget-sync-pos.ts · budget-sync-gateway.test.ts · RED 증거 · SUMMARY)
+- 커밋 d9ddbcfa · 0350d52c · 4ef60c15 · 92a7a85d 가 이 브랜치 이력에 있음
+- 비고: SUMMARY frontmatter 의 commits 4 는 코드 커밋 수(SUMMARY 커밋 2건 제외)
