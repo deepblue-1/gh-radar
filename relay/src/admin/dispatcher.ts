@@ -38,6 +38,20 @@
  *   users.toml 계좌 반영 상태 — 예수금 · 비용률은 그 원천 밖 · Pitfall 5). 의도 표도 바꾸지 않는다(DB 의도 저장 없음 — 87 이 정본).
  *   같은 DMA 유저의 계좌 PUT 과는 같은 줄(`#serial`)에 선다. 마감 접기도 기록 없이 접는다(`#answerBy` 의 `record: false`).
  *
+ * 서버 간 예수금 동기화(Phase 45 · D-04 · Pattern 4 · 검토 Warning 3) — `deps.budgetSync` 가 있으면 op 6 길 네 곳이 같은 게이트 ·
+ *   같은 미적재 정책(`modeOf` 한 함수)을 지난다:
+ *   - 계좌 단위 예수금 쓰기 `setAccountBudgetByAccount`(계좌 시트 저장 · 다시 반영 · 정산 확정 — 경로는 45-17): 대상 = Express 가 준
+ *     active 등록 서버(`registered`) ∪ 그 계좌가 지금 87 에 있는 켜진 같은 증권사 서버(WR-04 · 서버당 op 6 1건 · `only` 면 그 서버만).
+ *     `gate` 를 **한 번** 부르고 거절이면 아무 서버에도 보내기 전에 `BudgetSyncBusyError` 를 그대로 던진다(사용자별 결과로 접지
+ *     않는다 — 409 code 는 경로가 `budgetSyncGateCodeOf` 로 정한다). 허락이면 `prepareWrite` 뒤 게이트가 준 붙은 대상에만 op 6 ·
+ *     끊긴 서버는 결과 `offline`(D-09). 줄은 계좌 단위(`account:<증권사>:<정규화 계좌>`) · 기록 없음.
+ *   - 쓰기 없는 사전 확인 `checkBudgetGate`(거래 지우기 · 정산 취소) — 같은 게이트 · 거절 throw.
+ *   - 옛 사용자 단위 `setAccountCost` op 6 — 같은 게이트(거절 throw · 허락이면 `prepareWrite`) · op 7 은 게이트 없음.
+ *   - op 3 · op 1 뒤 되싣기(`#reloadCosts`) — 처음 생긴 계좌의 예수금은 늘 `copyOnAdd` 를 먼저 부른다(`not_on` 만 지금처럼 op 6 ·
+ *     `copied` 끝 · `skipped` · `failed` 는 warn 1줄 · op 6 없음). 87 0 복구는 `modeOf` 가 on · unknown 이면 예수금 op 6 을 보내지
+ *     않는다(자동 재시도 기각 — 기준점 맞추기 몫). 수수료 · 매도세 op 7 은 어느 경우든 그대로다.
+ *   dispatcher 는 미적재 판정을 따로 하지 않는다 — 게이트 · 복사 · 87 0 복구가 모두 BudgetSync 의 `modeOf` 를 본다.
+ *
  * 하지 않는 것:
  *   - **87 에만 있는 계좌 · 유저를 지우는 op 를 만들지 않는다**(D-23 ⑤ · D-16) — op 는 전부 planner 가 의도 행에서만 만든다.
  *     DB 등록 서버가 아닌 서버에는 아무것도 보내지 않는다.
@@ -51,6 +65,7 @@ import {
   interpretAdminResult,
   normalizeAccountNo,
   resolveEffectiveOrderServer,
+  type AdminAccountBudgetByAccountBody,
   type AdminIntentRow,
   type AdminServerResult,
   type DmaBroker,
@@ -61,6 +76,7 @@ import { logger } from "../logger.js";
 import type { DmaServerRow } from "../registry/registry.js";
 import { decryptDmaPassword, encryptDmaPassword } from "../store/credentials.js";
 import type { AdminConn } from "./admin-conn.js";
+import type { BudgetSync } from "./budget-sync.js";
 import type { AdminIntentStore } from "./intent-store.js";
 import { IntentError } from "./intent-store.js";
 import { planPasswordOps, planServerOps, type AdminSnapshotView, type PlannedOp, type ServerPlan } from "./planner.js";
@@ -129,6 +145,11 @@ export type AdminDispatcherDeps = {
    * 출처 87 보다 늦게 받은 live 면 그 값, 아니면 출처 87 값(36 WR-02 · `freshLiveBudget`). 주지 않으면 늘 87.
    */
   liveBudget?: (serverKey: string, accountNo: string) => LiveBudget | null;
+  /**
+   * 서버 간 예수금 동기화(Phase 45 · 45-07 결선) — op 6 길의 게이트 · 쓰기 직전 밀기 · op 3 뒤 복사 · 계좌 모드. 주지 않으면 게이트가
+   * 없다(종전 동작 · 단위 시험 대역).
+   */
+  budgetSync?: Pick<BudgetSync, "gate" | "prepareWrite" | "copyOnAdd" | "modeOf">;
 };
 
 /** op 1 비밀번호 공급자 — 필요할 때 한 번만 꺼낸다(인자 평문 또는 `dma_users` 복호). */
@@ -310,6 +331,10 @@ export class AdminDispatcher {
    * 계좌 예수금 · 비용률(Phase 36 · D-01 · D-02 · D-07) — 그 DMA 유저 의도의 그 계좌(증권사 · 정규화 번호 · **active**) 행 등록 서버
    * 전부에 op 6/op 7 을 서버마다 1건 병렬로. 의도에 그 계좌가 없으면 `IntentError("NO_SUCH_ACCOUNT")`(라우트의 기존 매핑).
    * removing 행 서버는 대상이 아니다(곧 빠질 서버). 결과는 **기록하지 않는다**(D-04 · Pitfall 5) — 마감 접기도 `record: false`.
+   *
+   * Phase 45(옛 사용자 단위 경로 · 사실 6 ②) — op 6 이고 `budgetSync` 가 있으면 보내기 전에 게이트를 한 번 부른다(registered = 이
+   * 사용자 그 계좌의 active 등록 서버). 거절이면 `BudgetSyncBusyError` 를 그대로 던진다(op 6 0건 · 409 는 경로 몫 · 45-17). 허락이면
+   * `prepareWrite` 뒤 종전 대상에 보낸다. op 7 은 게이트가 없다.
    */
   setAccountCost(
     dmaUserId: string,
@@ -319,15 +344,80 @@ export class AdminDispatcher {
   ): Promise<AdminServerResult[]> {
     void opts.adminEmail;
     const progress = newProgress();
-    const keysOf = (intent: readonly AdminIntentRow[]): string[] => this.#serverKeysOf(costTargetRows(intent, target));
+    const fallbackKeys = async (): Promise<string[]> =>
+      this.#serverKeysOf(costTargetRows(await this.#deps.store.intent(dmaUserId), target));
     const full = this.#serial(dmaUserId, async () => {
       const rows = costTargetRows(await this.#deps.store.intent(dmaUserId), target);
       if (rows.length === 0) throw new IntentError("NO_SUCH_ACCOUNT");
       const accountNo = rows[0]!.accountNo;
+      const sync = this.#deps.budgetSync;
+      if (cost.op === 6 && sync !== undefined) {
+        const gate = await sync.gate(target.broker, accountNo, { registered: this.#serverKeysOf(rows) });
+        if (gate.gated) await sync.prepareWrite(target.broker, accountNo);
+      }
       // 기록 없음(D-04) — #recordFinal · #record 를 부르지 않는다.
       return this.#fanOut(progress, this.#serverKeysOf(rows), (serverKey) => this.#applyCost(serverKey, accountNo, cost));
     });
-    return this.#answerBy(dmaUserId, opts.deadlineAt, progress, full, (results) => results, { record: false, keysOf });
+    return this.#answerBy(dmaUserId, opts.deadlineAt, progress, full, (results) => results, { record: false, fallbackKeys });
+  }
+
+  /**
+   * 계좌 단위 예수금 쓰기(Phase 45 · D-04 · WR-04 · 사실 6 ① ③ ④ ⑥) — DMA 유저 없이 (증권사, 계좌)에 op 6 을 서버마다 1건.
+   *
+   * 대상 = `body.registered`(Express 가 준 active 등록 서버 — 여러 사용자가 같은 서버면 중복이 올 수 있다) ∪ 그 계좌가 지금 87 에
+   * 있는 켜진 같은 증권사 서버(87 에만 있는 계좌도 — WR-04) · 레지스트리 순 · 중복 없음. `body.only` 가 있으면 그 서버들만(부분 반영
+   * 다시 반영 · 45-09). 게이트(`budgetSync.gate` · `basis` 그대로)는 **한 번** — 거절이면 아무 서버에도 보내기 전에 그 에러를 그대로
+   * 던진다. 허락이면 `prepareWrite` 뒤 게이트 집합이 정본이다(붙은 대상 = op 6 · 끊긴 서버 = `offline`) — 게이트 집합 밖의 등록 서버
+   * (꺼짐 · 레지스트리에 없음)는 `#applyCost` 가 `skipped` 로 둔다. 게이트 없음(`gated: false` · `budgetSync` 없음)이면 위 대상에
+   * 그대로 보낸다. op 6 계좌번호는 그 서버 87 원문(없으면 경로 값). 결과는 기록하지 않는다(D-04) — 마감 접기도 기록 없이.
+   */
+  setAccountBudgetByAccount(
+    target: { broker: DmaBroker; accountNo: string },
+    body: AdminAccountBudgetByAccountBody,
+    opts: { adminEmail: string; deadlineAt?: number },
+  ): Promise<AdminServerResult[]> {
+    void opts.adminEmail;
+    const progress = newProgress();
+    const no = normalizeAccountNo(target.accountNo);
+    const only = body.only === undefined ? null : new Set(body.only);
+    const pick = (keys: readonly string[]): string[] => (only === null ? [...keys] : keys.filter((k) => only.has(k)));
+    const cost: AccountCostCommand = { op: 6, budgetKrw: body.budgetKrw };
+    const serialKey = `account:${target.broker}:${no}`;
+    const full = this.#serial(serialKey, async () => {
+      let keys = this.#accountServers(target.broker, no, body.registered);
+      let offline = new Set<string>();
+      const sync = this.#deps.budgetSync;
+      if (sync !== undefined) {
+        const gate = await sync.gate(target.broker, target.accountNo, {
+          registered: body.registered,
+          ...(body.basis !== undefined ? { basis: body.basis } : {}),
+        });
+        if (gate.gated) {
+          await sync.prepareWrite(target.broker, target.accountNo);
+          offline = new Set(gate.offline);
+          keys = this.#inRegistryOrder([...gate.targets, ...gate.offline, ...body.registered]);
+        }
+      }
+      return this.#fanOut(progress, pick(keys), (serverKey) =>
+        offline.has(serverKey)
+          ? Promise.resolve<AdminServerResult>({ server: serverKey, outcome: "offline" })
+          : this.#applyCost(serverKey, this.#rawAccountOf(serverKey, no) ?? target.accountNo, cost),
+      );
+    });
+    return this.#answerBy(serialKey, opts.deadlineAt, progress, full, (results) => results, {
+      record: false,
+      fallbackKeys: async () => pick(this.#accountServers(target.broker, no, body.registered)),
+    });
+  }
+
+  /**
+   * 쓰기 없는 사전 확인(Phase 45 · 사실 6 ⑤ ⑦ — 거래 지우기 · 정산 취소 전) — 계좌 단위 쓰기와 같은 게이트. 거절이면 그 에러를 그대로
+   * 던지고, 허락 · 게이트 없음 · `budgetSync` 없음이면 resolve(아무것도 보내지 않는다 · `prepareWrite` 도 없음).
+   */
+  async checkBudgetGate(target: { broker: DmaBroker; accountNo: string }, registered: readonly string[]): Promise<void> {
+    const sync = this.#deps.budgetSync;
+    if (sync === undefined) return;
+    await sync.gate(target.broker, target.accountNo, { registered });
   }
 
   // ----------------------------------------------------------
@@ -515,7 +605,9 @@ export class AdminDispatcher {
       for (const accountNo of here) {
         if (!costsUnsetIn(ctx.snapshot, accountNo)) continue;
         const costs = this.#costSourceOf(serverKey, accountNo, ctx.intent, false);
-        if (costs !== null) unset.push([accountNo, costs]);
+        // Phase 45 — 동기화 계좌(또는 켜졌는지 모름)의 예수금은 재조회 전에 뺀다(보낼 것이 없으면 재조회도 없다)
+        const kept = costs === null ? [] : this.#withoutSyncedBudget(serverKey, broker, accountNo, costs);
+        if (kept.length > 0) unset.push([accountNo, kept]);
       }
       if (unset.length > 0 && !ctx.refreshed) {
         const fresh = await admin.command({ op: ADMIN_OP.ListUsers, userId: "" });
@@ -531,7 +623,10 @@ export class AdminDispatcher {
       for (const [accountNo] of unset) {
         logger.info({ server: serverKey, account: maskAccountNo(accountNo) }, "[admin] 87 예수금·비용률 0 — 다른 서버 값 되싣기(WR-03 복구)");
       }
-      for (const [accountNo, costs] of [...targets, ...unset]) await this.#sendCosts(serverKey, admin, accountNo, costs);
+      for (const [accountNo, costs] of targets) {
+        await this.#sendCosts(serverKey, admin, accountNo, await this.#copyBudgetFirst(serverKey, accountNo, costs));
+      }
+      for (const [accountNo, costs] of unset) await this.#sendCosts(serverKey, admin, accountNo, costs);
     } catch (err) {
       logger.warn(
         { server: serverKey, reason: err instanceof Error ? err.name : "unknown" },
@@ -592,6 +687,63 @@ export class AdminDispatcher {
     if (budgetKrw > 0) costs.push({ op: 6, budgetKrw });
     if (feePpm !== 0 || sellTaxPpm !== 0) costs.push({ op: 7, feePpm, sellTaxPpm });
     return costs.length > 0 ? costs : null;
+  }
+
+  /**
+   * Phase 45(D-13 개정 · 검토 Warning 3) — 처음 생긴 계좌의 출처 예수금 op 6 앞에 `copyOnAdd` 를 먼저 부르고 남은 송신을 돌려준다.
+   * `budgetSync` 가 없거나 op 6 이 없으면(출처 예수금 0) 그대로. `not_on` → 그대로(지금처럼 op 6) · `copied` → op 6 을 뺀다(값 · 위치는
+   * 복사가 보냈다) · `skipped`(게이트 닫힘 · 상태 표 미적재인데 위치 있음) · `failed` → warn 1줄(계좌 마스킹) 뒤 op 6 을 뺀다(자동
+   * 재시도 없음 — 기준점 맞추기 몫). op 7 은 어느 경우든 남긴다. 복사가 던지면 `failed` 와 같다(비치명).
+   */
+  async #copyBudgetFirst(serverKey: string, accountNo: string, costs: AccountCostCommand[]): Promise<AccountCostCommand[]> {
+    const sync = this.#deps.budgetSync;
+    const op6 = costs.find((c) => c.op === 6);
+    if (sync === undefined || op6 === undefined) return costs;
+    let result: Awaited<ReturnType<BudgetSync["copyOnAdd"]>>;
+    try {
+      result = await sync.copyOnAdd(serverKey, accountNo, op6.budgetKrw);
+    } catch (err) {
+      logger.warn(
+        { server: serverKey, account: maskAccountNo(accountNo), result: "failed", reason: err instanceof Error ? err.name : "unknown" },
+        "[admin] op 3 뒤 예수금 복사 실패 — 예수금은 보내지 않음(비치명 · 기준점 맞추기로 맞춘다)",
+      );
+      return costs.filter((c) => c.op !== 6);
+    }
+    if (result === "not_on") return costs;
+    if (result === "skipped") {
+      logger.warn(
+        { server: serverKey, account: maskAccountNo(accountNo), result },
+        "[admin] op 3 뒤 되싣기 — 게이트 닫힘 — 예수금 복사 안 함(비치명 · 기준점 맞추기로 맞춘다)",
+      );
+    } else if (result === "failed") {
+      logger.warn(
+        { server: serverKey, account: maskAccountNo(accountNo), result },
+        "[admin] op 3 뒤 예수금 복사 실패 — 예수금은 보내지 않음(비치명 · 기준점 맞추기로 맞춘다)",
+      );
+    }
+    return costs.filter((c) => c.op !== 6);
+  }
+
+  /**
+   * Phase 45(검토 Warning 3) — 87 0 복구 대상에서 동기화 계좌의 예수금 op 6 을 뺀다. `modeOf` 가 on(동기화 중) 또는 unknown(상태 표
+   * 미적재 · 위치 있음 — 켜졌는지 모름)이면 자동으로 채우지 않는다(자동 재시도 기각 — 사람이 기준점 맞추기로 끝낸다 · debug 1줄).
+   * off · paused · stopped 와 `budgetSync` 없음은 그대로(지금 동작).
+   */
+  #withoutSyncedBudget(
+    serverKey: string,
+    broker: DmaBroker | undefined,
+    accountNo: string,
+    costs: AccountCostCommand[],
+  ): AccountCostCommand[] {
+    const sync = this.#deps.budgetSync;
+    if (sync === undefined || broker === undefined || !costs.some((c) => c.op === 6)) return costs;
+    const mode = sync.modeOf(broker, accountNo);
+    if (mode !== "on" && mode !== "unknown") return costs;
+    logger.debug(
+      { server: serverKey, account: maskAccountNo(accountNo), mode },
+      "[admin] 87 0 복구 — 예수금 동기화 계좌라 예수금은 되싣지 않음(기준점 맞추기 몫)",
+    );
+    return costs.filter((c) => c.op !== 6);
   }
 
   /** 되싣기 op 6 · op 7 송신 — 실패는 warn 1줄씩(비치명). */
@@ -722,8 +874,9 @@ export class AdminDispatcher {
    * 줄 꼬리도 `full` 에 묶여 있어 다음 요청은 이 반영이 실제로 끝난 뒤에 시작한다. 줄에서 아직 시작하지 못했으면(`keys` null)
    * 의도를 따로 읽어 등록 서버 전부를 접는다.
    *
-   * `opts`(Phase 36): `record: false` 면 접은 결과를 기록하지 않는다(op 6/7 — 반영 칩 원천 밖 · D-04) · `keysOf` 는 줄에서 아직
-   * 시작하지 못했을 때 접을 서버 키를 의도에서 고르는 규칙(기본 = 등록 서버 전부 · 계좌 비용은 그 계좌 행의 서버만).
+   * `opts`(Phase 36): `record: false` 면 접은 결과를 기록하지 않는다(op 6/7 — 반영 칩 원천 밖 · D-04) · `fallbackKeys` 는 줄에서
+   * 아직 시작하지 못했을 때 접을 서버 키를 고르는 규칙(기본 = 그 DMA 유저 의도의 등록 서버 전부 · 계좌 비용은 그 계좌 행의 서버만 ·
+   * 계좌 단위 예수금 쓰기(Phase 45)는 의도를 읽지 않고 대상 서버 집합 — 이때 `dmaUserId` 자리는 줄 키일 뿐이다).
    * 기본값은 종전 동작 그대로(기록함 · 전 등록 서버).
    */
   #answerBy<T>(
@@ -732,16 +885,16 @@ export class AdminDispatcher {
     progress: Progress,
     full: Promise<T>,
     fold: (results: AdminServerResult[]) => T,
-    opts: { record?: boolean; keysOf?: (intent: readonly AdminIntentRow[]) => string[] } = {},
+    opts: { record?: boolean; fallbackKeys?: () => Promise<string[]> } = {},
   ): Promise<T> {
-    const keysOf = opts.keysOf ?? ((intent: readonly AdminIntentRow[]) => this.#serverKeysOf(intent));
+    const fallbackKeys = opts.fallbackKeys ?? (async () => this.#serverKeysOf(await this.#deps.store.intent(dmaUserId)));
     if (deadlineAt === undefined) return full;
     return new Promise<T>((resolve, reject) => {
       let answered = false;
       const timer = setTimeout(() => {
         void (async () => {
           if (progress.finished) return;
-          const keys = progress.keys ?? keysOf(await this.#deps.store.intent(dmaUserId));
+          const keys = progress.keys ?? (await fallbackKeys());
           // 의도를 읽는 사이 반영이 끝났거나 응답이 나갔으면 실제 결과가 이긴다.
           if (answered || progress.finished) return;
           const results = this.#sorted(
@@ -786,6 +939,32 @@ export class AdminDispatcher {
   /** 의도 행의 등록 서버 키(중복 없음). DB 등록 서버만 — 87 에만 그 유저가 있는 서버는 대상이 아니다(D-23 ⑤). */
   #serverKeysOf(intent: readonly AdminIntentRow[]): string[] {
     return [...new Set(intent.map((r) => r.serverKey))];
+  }
+
+  /**
+   * 계좌 단위 쓰기 대상(Phase 45 · WR-04) — `registered` ∪ 지금 87 에 그 계좌(정규화 번호)가 있는 켜진 같은 증권사 서버 · 레지스트리 순
+   * · 중복 없음. 다른 증권사 · 꺼진 서버의 87 은 대상을 늘리지 않는다(등록 서버로 온 꺼진 서버는 `#applyCost` 가 skipped).
+   */
+  #accountServers(broker: DmaBroker, normalizedAccountNo: string, registered: readonly string[]): string[] {
+    const keys = [...registered];
+    for (const s of this.#deps.registry.all()) {
+      if (s.enabled && s.broker === broker && this.#rawAccountOf(s.key, normalizedAccountNo) !== null) keys.push(s.key);
+    }
+    return this.#inRegistryOrder(keys);
+  }
+
+  /** 그 서버 87(캐시)의 그 계좌 원문 번호 — 87 이 없거나 계좌가 없으면 null. */
+  #rawAccountOf(serverKey: string, normalizedAccountNo: string): string | null {
+    const snapshot = this.#deps.pipelines.get(serverKey)?.admin.currentSnapshot();
+    const hit = snapshot?.users.flatMap((u) => u.accounts).find((a) => normalizeAccountNo(a.accountNo) === normalizedAccountNo);
+    return hit?.accountNo ?? null;
+  }
+
+  /** 서버 키 중복 제거 · 레지스트리 순(없는 키는 뒤 · 키 순) — `#sorted` 와 같은 순서. */
+  #inRegistryOrder(keys: readonly string[]): string[] {
+    const order = new Map(this.#deps.registry.all().map((r, i) => [r.key, i] as const));
+    const rank = (k: string): number => order.get(k) ?? Number.MAX_SAFE_INTEGER;
+    return [...new Set(keys)].sort((a, b) => rank(a) - rank(b) || (a < b ? -1 : a > b ? 1 : 0));
   }
 
   #passwordSource(dmaUserId: string, plain: string | undefined): PasswordSource {
