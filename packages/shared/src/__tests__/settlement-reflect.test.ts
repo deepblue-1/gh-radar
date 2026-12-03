@@ -21,9 +21,11 @@ import {
   appliedEffect,
   appliedEffectAt,
   effectDiff,
+  isGateRejectedPend,
   isSettlementMarketHours,
   nowBudgetsOfAccounts,
   nowBudgetsOfReads,
+  nowSourcesOfReads,
   pendAccKeys,
   reconcilePend,
   reflectEffect,
@@ -186,6 +188,87 @@ describe("reconcilePend · appliedEffectAt (Pitfall 2 목표값 대조 · CR-01)
     expect(
       nowBudgetsOfAccounts([acc("kbG", "known", 445_000_000), acc("kyH", "stale", 684_000_000), acc("kyG", "unset", null)]),
     ).toEqual({ kbG: 445_000_000 });
+  });
+});
+
+describe("Phase 45 — 게이트 거절 · 부분 반영 · 출처 서버 판정 (D-07 ① ② ③)", () => {
+  // 수익 출금 kbG 1천만 · KB120 은 받고 KB117 은 못 받음 · 목표값 835,000,000(받은 서버 기준).
+  const partialPend: SettlementPend = {
+    kbG: { deltaKrw: -10_000_000, targetKrw: 835_000_000, reason: "partial", servers: { ok: ["KB120"], missed: ["KB117"] } },
+  };
+  const partialRow = tx({ kind: "withdraw_profit", fromAcc: "kbG", amountKrw: 10_000_000, pend: partialPend });
+
+  it("partial · 출처가 ok → 들어감(값이 목표와 달라도 — 체결로 움직여도 흔들리지 않는다)", () => {
+    const r = reconcilePend(partialPend, { kbG: 830_000_000 }, { kbG: "KB120" });
+    expect(r.landed).toEqual(["kbG"]);
+    expect(r.unknown).toEqual([]);
+    expect(r.pend).toEqual({});
+  });
+
+  it("partial · 출처가 missed → 안 들어감(값이 목표와 같아도)", () => {
+    const r = reconcilePend(partialPend, { kbG: 835_000_000 }, { kbG: "KB117" });
+    expect(r.landed).toEqual([]);
+    expect(r.unknown).toEqual([]);
+    expect(r.pend).toEqual(partialPend);
+  });
+
+  it("partial · 출처 모름(그 계좌 키 없음 · ok/missed 어디에도 없는 서버 · servers 기록 없음) → unknown · pend 에 남김", () => {
+    for (const [pend, sources] of [
+      [partialPend, {}],
+      [partialPend, { kbG: "KB121" }],
+      [{ kbG: { deltaKrw: -10_000_000, targetKrw: 835_000_000, reason: "partial" as const } }, { kbG: "KB120" }],
+    ] as const) {
+      const r = reconcilePend(pend, { kbG: 835_000_000 }, sources);
+      expect(r.unknown).toEqual(["kbG"]);
+      expect(r.landed).toEqual([]);
+      expect(r.pend).toEqual(pend);
+    }
+  });
+
+  it("partial · sources 생략 → 지금처럼 목표값 대조", () => {
+    expect(reconcilePend(partialPend, { kbG: 830_000_000 }).pend).toEqual(partialPend);
+    expect(reconcilePend(partialPend, { kbG: 835_000_000 }).landed).toEqual(["kbG"]);
+  });
+
+  it("sync_busy · sync_not_ready(목표값 없음) → 늘 안 들어감 — sources 유무와 무관", () => {
+    for (const reason of ["sync_busy", "sync_not_ready"] as const) {
+      const pend: SettlementPend = { kbG: { deltaKrw: -10_000_000, targetKrw: null, reason } };
+      for (const sources of [undefined, { kbG: "KB120" }]) {
+        expect(reconcilePend(pend, { kbG: 835_000_000 }, sources)).toEqual({ pend, landed: [], unknown: [] });
+      }
+    }
+  });
+
+  it("isGateRejectedPend — sync_busy · sync_not_ready 만 참", () => {
+    expect(isGateRejectedPend("sync_busy")).toBe(true);
+    expect(isGateRejectedPend("sync_not_ready")).toBe(true);
+    expect(isGateRejectedPend("failed")).toBe(false);
+    expect(isGateRejectedPend("partial")).toBe(false);
+    expect(isGateRejectedPend("unreachable")).toBe(false);
+  });
+
+  it("failed · timeout + 목표값(기록만 실패) → sources 를 줘도 목표값 대조 그대로(D-07 ③)", () => {
+    for (const reason of ["failed", "timeout"] as const) {
+      const pend: SettlementPend = { kbG: { deltaKrw: -10_000_000, targetKrw: 835_000_000, reason } };
+      expect(reconcilePend(pend, { kbG: 835_000_000 }, { kbG: "KB117" }).landed).toEqual(["kbG"]);
+      expect(reconcilePend(pend, { kbG: 830_000_000 }, { kbG: "KB120" }).pend).toEqual(pend);
+    }
+  });
+
+  it("appliedEffectAt — partial · 출처 ok 면 증감을 들어간 것으로 센다 · missed 면 안 센다", () => {
+    expect(appliedEffectAt(partialRow, { kbG: 830_000_000 }, { sources: { kbG: "KB120" } })).toEqual({ kbG: -10_000_000 });
+    expect(appliedEffectAt(partialRow, { kbG: 835_000_000 }, { sources: { kbG: "KB117" } })).toEqual({});
+    // 출처 모름 + unknownApplied → 「들어갔을 수 있음」
+    expect(appliedEffectAt(partialRow, { kbG: 830_000_000 }, { sources: {}, unknownApplied: true })).toEqual({ kbG: -10_000_000 });
+  });
+
+  it("nowSourcesOfReads — serverKey 가 있는 읽기만", () => {
+    expect(
+      nowSourcesOfReads([
+        { accKey: "kbG", serverKey: "KB120" },
+        { accKey: "kyH", serverKey: null },
+      ]),
+    ).toEqual({ kbG: "KB120" });
   });
 });
 
