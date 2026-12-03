@@ -22,6 +22,8 @@
  *              최신 기록을 잃음) `resync` 값과 무관하게 `lastReceivedSeq` 를 **유지**하고 error 로그 · health 카운터로
  *              드러낸다(gh-trade Phase 23 합의 — 게이트웨이는 다음 seq 를 since+1 로 올린다). 되돌리면 1..head 재생 →
  *              since+1 → 갭 → since=head 재접속 → 갭이 끝없이 반복된다.
+ *   committed  예수금 동기화 깨움(45 · D-02 ①) — 적용 RPC 가 성공한 배치마다 **투영 행이 0개여도** 낸다(`applied` 는 행이 있을
+ *              때만). committedPosition = 한 저장에서 나온 (epoch, seq) 쌍 — `epoch` · `lastAppliedSeq` 게터를 따로 짝짓지 않는다.
  *
  * seq 연속성(push 시점 · 동기):
  *   - `lastReceivedSeq` 이하 = 중복 → 건너뛴다(재접속 직후 겹친 재생). 단 seq 역행으로 게이트웨이가 잃은 구간
@@ -128,7 +130,26 @@ export type JournalStreamSpec<R extends { seq: number }, Out> = {
   toApply(r: R): Record<string, unknown>;
   /** 적용 RPC 반환 행 1건 → 공개 행. */
   toOut(row: unknown): Out;
+  /**
+   * 체결(E) 레코드면 그 계좌번호(원문), 아니면 null — `committed.fills` 의 원천(Phase 45 · 예수금 동기화 깨움).
+   * 생략하면 fills 는 늘 빈 배열이다(전략 스트림).
+   */
+  fillAccountOf?(r: R): string | null;
 };
+
+/**
+ * `committed` 이벤트 페이로드(Phase 45 · D-02 ①) — 적용 RPC 가 성공한 배치 1건. 투영 행 0개여도 낸다.
+ *   - `epoch` = 그 배치의 epoch(epoch 전환 중이면 옛 epoch 일 수 있다) · `lastSeq` = RPC 반환 `last_seq`(숫자).
+ *   - `fills` = 그 배치의 체결(E) 레코드를 계좌별로 묶은 최대 seq(계좌번호는 저널 원문 — 로그에 싣지 않는다).
+ */
+export interface JournalCommitted {
+  epoch: string;
+  lastSeq: number;
+  fills: { accountNo: string; maxSeq: number }[];
+}
+
+/** 출처 확정 위치 한 쌍 — `committedPosition()` · `position` 이벤트. */
+export type JournalCommittedPosition = { epoch: string; seq: number };
 
 export type JournalWriterDeps<R extends { seq: number } = JournalRecord, Out = JournalOrderRow> = {
   /** 스트림 서술자. 생략하면 `JOURNAL_STREAM`(주문 저널). */
@@ -160,8 +181,12 @@ type CursorRow = Record<string, string | number | null | undefined>;
 export interface JournalWriter<R extends { seq: number } = JournalRecord, Out = JournalOrderRow> {
   on(event: "applied", listener: (rows: Out[]) => void): this;
   on(event: "health", listener: (health: JournalWriterHealth) => void): this;
+  on(event: "committed", listener: (e: JournalCommitted) => void): this;
+  on(event: "position", listener: (pair: JournalCommittedPosition) => void): this;
   emit(event: "applied", rows: Out[]): boolean;
   emit(event: "health", health: JournalWriterHealth): boolean;
+  emit(event: "committed", e: JournalCommitted): boolean;
+  emit(event: "position", pair: JournalCommittedPosition): boolean;
 }
 
 /**
@@ -221,6 +246,7 @@ export const JOURNAL_STREAM: JournalStreamSpec<JournalRecord, JournalOrderRow> =
   cursorSeqColumn: "last_seq",
   toApply: toApplyEvent,
   toOut: (row) => toJournalOrderRow(row as JournalOrderDbRow),
+  fillAccountOf: (r) => (r.noticeType === "E" ? r.accountNo : null),
 };
 
 /** 관찰자 기록기. 인스턴스는 게이트웨이 · 스트림당 1개다. */
@@ -245,6 +271,13 @@ export class JournalWriter<R extends { seq: number } = JournalRecord, Out = Jour
   #lastReceivedSeq: number | null = null;
   /** DB 커서가 확인해 준 마지막 seq. 적용 성공에서만 바뀐다. */
   #lastAppliedSeq: number | null = null;
+  /**
+   * `#lastAppliedSeq` 와 **같은 저장에서** 정해진 epoch(Phase 45) — 커서 행의 epoch 또는 커밋된 배치의 epoch. 두 칸은
+   * `readCursor` 적재 · `#onSuccess` 두 자리에서만 함께 바뀐다. null = 쌍 없음(커서 행 없음 · epoch 칸 빈 값).
+   */
+  #lastAppliedEpoch: string | null = null;
+  /** 지금 확정 쌍 바로 앞에 확정됐던 epoch 이름(seq 없음 · `previousEpoch()`). */
+  #previousAppliedEpoch: string | null = null;
   #lastAppliedAtMs: number | null = null;
   #consecutiveFailures = 0;
   #dbError = false;
@@ -299,6 +332,30 @@ export class JournalWriter<R extends { seq: number } = JournalRecord, Out = Jour
     return this.#queue.length;
   }
 
+  /**
+   * 출처 확정 위치 한 쌍 — 커서 행 또는 커밋된 배치가 **함께** 남긴 (epoch, seq). 그 epoch 가 비어 있지 않고 기록기의 지금
+   * epoch 와 같을 때만 값을 주고, 그 밖(커서 행 없음 · epoch 칸 빈 값 · `beginEpoch` 뒤 새 epoch 첫 커밋 전)은 null 이다.
+   *
+   * 예수금 동기화(45)의 합산 상한 · 뒤처짐 · 위치 설정 seq 는 이 쌍만 쓴다 — `beginEpoch` 뒤 새 epoch 첫 커밋 전에는 옛 epoch 의
+   * 큰 seq 가 새 epoch 위치로 찍히지 않게 null(서버 판정 ⑪ 「이미 반영」 으로 체결이 조용히 사라지는 경로를 막는다). 새 epoch
+   * 첫 커밋 때는 큐의 옛 epoch 항목이 모두 DB 에 들어가 있다(FIFO).
+   */
+  committedPosition(): JournalCommittedPosition | null {
+    const epoch = this.#lastAppliedEpoch;
+    const seq = this.#lastAppliedSeq;
+    if (epoch === null || epoch === "" || epoch !== this.#epoch || seq === null) return null;
+    return { epoch, seq };
+  }
+
+  /**
+   * 지금 확정 쌍 바로 앞에 확정됐던 epoch 이름 — `committedPosition()` 이 값을 줄 때만, 아니면 null.
+   * 출처 epoch 변경 절차(45-06)가 대상의 옛 꼬리 위치를 찾는 이름표 — seq 는 싣지 않는다(쌍은 `committedPosition()` 뿐).
+   * 부팅 커서의 epoch 도 이전 epoch 가 될 수 있어 relay 재시작 뒤에도 남는다. 커밋 없이 지나간 epoch 는 표지가 되지 않는다.
+   */
+  previousEpoch(): string | null {
+    return this.committedPosition() === null ? null : this.#previousAppliedEpoch;
+  }
+
   health(): JournalWriterHealth {
     return {
       queueDepth: this.#queue.length,
@@ -342,15 +399,43 @@ export class JournalWriter<R extends { seq: number } = JournalRecord, Out = Jour
     if (data === null || data === undefined || typeof rowEpoch !== "string" || rowEpoch === "") {
       this.#epoch = "";
       this.#lastReceivedSeq = null;
+      this.#lastAppliedEpoch = null; // 빈 epoch 는 쌍이 아니다
       logger.info({ gateway: this.#gateway, stream }, "[journal] 커서 없음 — 처음부터 받는다");
       return { epoch: "", lastSeq: 0 };
     }
     const lastSeq = Number(data[seqCol] ?? 0);
+    const before = this.committedPosition();
     this.#epoch = rowEpoch;
     this.#lastReceivedSeq = lastSeq;
-    this.#lastAppliedSeq = lastSeq;
+    this.#saveAppliedPair(rowEpoch, lastSeq);
     logger.info({ gateway: this.#gateway, stream, epoch: rowEpoch, lastSeq }, "[journal] 커서 적재");
+    this.#emitPositionIfChanged(before);
     return { epoch: rowEpoch, lastSeq };
+  }
+
+  /**
+   * 확정 쌍 저장 — `#lastAppliedSeq` · `#lastAppliedEpoch` 를 바꾸는 유일한 자리(커서 적재 · 커밋 성공). 확정 epoch 가 X 에서
+   * Y 로 바뀌면(둘 다 비어 있지 않음) 이전 epoch 표지를 X 로 바꾼다 — `committed` 를 내기 전에 부르므로 리스너가 새 값을 본다.
+   */
+  #saveAppliedPair(epoch: string, seq: number): void {
+    const from = this.#lastAppliedEpoch;
+    if (from !== null && from !== "" && epoch !== "" && from !== epoch) this.#previousAppliedEpoch = from;
+    this.#lastAppliedEpoch = epoch;
+    this.#lastAppliedSeq = seq;
+  }
+
+  /**
+   * 확정 쌍이 null 에서 값이 되거나 epoch 가 바뀐 순간에만 `position` 을 낸다(같은 epoch 의 다음 커밋에는 내지 않는다) —
+   * 「아직 모름」 으로 쉬던 동기화 작업을 그 계좌 체결 없이도 깨우는 신호(45 · 주기 타이머 아님). 리스너 예외는 삼킨다.
+   */
+  #emitPositionIfChanged(before: JournalCommittedPosition | null): void {
+    const after = this.committedPosition();
+    if (after === null || (before !== null && before.epoch === after.epoch)) return;
+    try {
+      this.emit("position", after);
+    } catch (err) {
+      logger.error({ gateway: this.#gateway, stream: this.#stream.name, err: String(err) }, "[journal] position 리스너 예외");
+    }
   }
 
   /**
@@ -582,7 +667,7 @@ export class JournalWriter<R extends { seq: number } = JournalRecord, Out = Jour
     }
 
     this.#queue.splice(0, n);
-    this.#onSuccess(result);
+    this.#onSuccess(result, { epoch, batch });
     this.#kick();
   }
 
@@ -615,9 +700,25 @@ export class JournalWriter<R extends { seq: number } = JournalRecord, Out = Jour
     this.#retryTimer.unref?.();
   }
 
-  #onSuccess(result: ApplyResult): void {
-    this.#lastAppliedSeq = Number(result.last_seq);
+  #onSuccess(result: ApplyResult, applied: { epoch: string; batch: readonly R[] }): void {
+    const before = this.committedPosition();
+    this.#saveAppliedPair(applied.epoch, Number(result.last_seq));
     this.#lastAppliedAtMs = Date.now();
+    // 예수금 동기화 깨움(45 · D-02 ①) — 투영 행 0개여도 낸다(아래 `rows.length === 0` 조기 반환 앞). 리스너 예외는 삼킨다.
+    const committed: JournalCommitted = {
+      epoch: applied.epoch,
+      lastSeq: Number(result.last_seq),
+      fills: this.#fillsOf(applied.batch),
+    };
+    try {
+      this.emit("committed", committed);
+    } catch (err) {
+      logger.error(
+        { gateway: this.#gateway, stream: this.#stream.name, err: String(err) },
+        "[journal] committed 리스너 예외 — 적용은 이미 확정됐다",
+      );
+    }
+    this.#emitPositionIfChanged(before);
     const recovered = this.#dbError;
     this.#consecutiveFailures = 0;
     this.#dbError = false;
@@ -646,6 +747,21 @@ export class JournalWriter<R extends { seq: number } = JournalRecord, Out = Jour
         "[journal] applied 리스너 예외 — 적용은 이미 확정됐다",
       );
     }
+  }
+
+  /** 배치의 체결(E) 레코드를 계좌별 최대 seq 로 묶는다 — 스트림에 `fillAccountOf` 가 없으면 빈 배열. */
+  #fillsOf(batch: readonly R[]): JournalCommitted["fills"] {
+    const stream = this.#stream;
+    const fillAccountOf = stream.fillAccountOf;
+    if (fillAccountOf === undefined) return [];
+    const max = new Map<string, number>();
+    for (const r of batch) {
+      const accountNo = fillAccountOf.call(stream, r);
+      if (accountNo === null) continue;
+      const prev = max.get(accountNo);
+      if (prev === undefined || r.seq > prev) max.set(accountNo, r.seq);
+    }
+    return [...max].map(([accountNo, maxSeq]) => ({ accountNo, maxSeq }));
   }
 }
 
