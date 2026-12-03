@@ -94,6 +94,9 @@ export type BudgetSyncDeps = {
 /** 전달 작업 하나 — (대상, 계좌, 출처). `accountNo` 는 상태 표 행 원문 · `key` 는 `budgetSyncKey`. */
 type JobCtx = { target: string; source: string; broker: DmaBroker; accountNo: string; key: string };
 
+/** 작업 키 하나의 비행 표시. */
+type Job = { dirty: boolean; advance: boolean; waiters: Array<() => void> };
+
 /** op 11 칸(44 조립은 `#sendAdjust` 한 자리). */
 type AdjustFields = Required<
   Pick<AdminCommandInput, "budgetDeltaKrw" | "budgetSyncEpoch" | "budgetSyncSeq" | "budgetSyncPrevSeq" | "budgetSyncSet">
@@ -160,8 +163,13 @@ export class BudgetSync {
   readonly #lastBudget = new Map<string, Map<string, { krw: number; atMs: number; generation: number; order: number }>>();
   /** 87 · 86 받은 차례(단조 증가). */
   #order = 0;
-  /** 전달 작업 — `대상|계좌 키|출처` → 비행 중 표시(1건 비행 · 다시 표시 하나로 접는다). */
-  readonly #jobs = new Map<string, { dirty: boolean }>();
+  /**
+   * 전달 작업 — `대상|계좌 키|출처` → 비행 중 표시(1건 비행 · 다시 표시 하나로 접는다). `advance` = 다음 실행은 「증감 0 + 전진」 표시
+   * (45-06) · `waiters` = 다음 실행이 끝나면 풀 기다림(`prepareWrite`).
+   */
+  readonly #jobs = new Map<string, Job>();
+  /** `대상|계좌 키|출처` → 마지막 뒤처짐 전진 예약 시각(ms · `BUDGET_SYNC_ADVANCE_MIN_MS` 간격). */
+  readonly #lastAdvanceAt = new Map<string, number>();
   #sendsInFlight = 0;
   #lastSentAtMs: number | null = null;
   readonly #codeCounts: Record<string, number> = {};
@@ -170,6 +178,11 @@ export class BudgetSync {
    * 실패하면 남겨 멈춘 채 둔다(멈춤은 더 안전한 쪽).
    */
   readonly #autoStopped = new Map<string, BudgetSyncRow>();
+  /**
+   * `대상|budgetSyncKey` → 그 대상이 그 계좌에 가진 적 있는 출처 epoch(45-06). 87 에서 위치를 볼 때 · 86 이 위치 칸을 줄 때 더하고
+   * 세대가 바뀌어도 지우지 않는다(위치 **값**이 아니라 「가진 적 있음」 사실 — 값은 여전히 새 87 에서만 읽는다).
+   */
+  readonly #heldEpochs = new Map<string, Set<string>>();
   #closed = false;
 
   constructor(deps: BudgetSyncDeps) {
@@ -214,6 +227,8 @@ export class BudgetSync {
             if (journalEpoch !== null && journalEpoch !== "" && p.epoch === journalEpoch) continue;
             positions.set(p.epoch, p.seq);
           }
+          const held = this.#heldOf(serverKey, key);
+          for (const epoch of positions.keys()) held.add(epoch);
           accounts.set(key, { accountNo: a.accountNo, budgetKrw: a.budgetKrw ?? 0, positions });
         }
       }
@@ -366,10 +381,34 @@ export class BudgetSync {
     };
   }
 
+  /**
+   * 예수금 쓰기 직전 밀기(45-06 · 게이트를 통과한 쓰기 직전에 45-07 이 부른다). 따로 판정하지 않는다 — 붙은 참여 대상 중 87 에 그
+   * 계좌가 있고 예수금 0 인 대상 × 다른 참여 출처마다 「전진」 표시 작업을 걸고 끝날 때까지 기다린다. 작업은 평소 `#runJob` 이라
+   * 출처 확정 위치 null 이면 그 출처는 쉬고(0건), ⑧ 이 (필요하면 epoch 변경 위치 설정 seq 0 을 먼저 보내고) 위치 p 를 정하면 ⑨ 가
+   * 증감 0 전진(seq = 출처 지금 epoch 확정 위치)을 보낸다 — 나중에 그 서버에 값을 넣어도 얼어 있던 구간이 그 값 위에 또 더해지지
+   * 않는다. 두 epoch 위치가 다 없는 대상은 쉼(멈춤 아님). reject 하지 않는다.
+   */
+  async prepareWrite(broker: DmaBroker, accountNo: string): Promise<void> {
+    if (this.#closed || !this.#deps.store.ready) return;
+    const row = this.#deps.store.get(broker, accountNo);
+    if (row === undefined || !this.#isOnRow(row)) return;
+    const key = budgetSyncKey(row.broker, row.accountNo);
+    const waits: Promise<void>[] = [];
+    for (const target of row.members) {
+      const t = this.#live(target);
+      const acct = t?.accounts.get(key);
+      if (t === undefined || acct === undefined || t.dropped.has(key)) continue;
+      if (this.#budgetOf(target, t, key, acct) !== 0) continue;
+      for (const source of row.members) if (source !== target) waits.push(this.#schedule(target, row, source, true));
+    }
+    await Promise.all(waits);
+  }
+
   close(): void {
     this.#closed = true;
     this.#targets.clear();
     this.#sources.clear();
+    this.#heldEpochs.clear();
   }
 
   // ----------------------------------------------------------
@@ -545,6 +584,17 @@ export class BudgetSync {
     return [...keys].sort((a, b) => rank(a) - rank(b));
   }
 
+  /** `#heldEpochs` 의 (대상, 계좌) 칸 — 없으면 만든다. */
+  #heldOf(target: string, key: string): Set<string> {
+    const k = `${target}|${key}`;
+    let s = this.#heldEpochs.get(k);
+    if (s === undefined) {
+      s = new Set();
+      this.#heldEpochs.set(k, s);
+    }
+    return s;
+  }
+
   #sourceOf(serverKey: string): SourceState {
     let s = this.#sources.get(serverKey);
     if (s === undefined) {
@@ -565,14 +615,39 @@ export class BudgetSync {
   #afterCommitted(serverKey: string, e: JournalCommitted): void {
     const broker = this.#brokerOf(serverKey);
     if (broker === undefined || !this.#deps.store.ready) return;
-    const seen = new Set<string>();
-    for (const f of e.fills) {
-      const key = budgetSyncKey(broker, f.accountNo);
-      if (seen.has(key)) continue;
-      seen.add(key);
-      const row = this.#deps.store.get(broker, f.accountNo);
-      if (row !== undefined) this.#wakeAsSource(row, serverKey);
+    const fillKeys = new Set(e.fills.map((f) => budgetSyncKey(broker, f.accountNo)));
+    // 뒤처짐 전진(45-06) — 그 배치에 체결이 없던 켜진 계좌도 훑는다(계좌 · 서버 수가 작다). 출처 확정 위치 쌍은 이 깨움에서 한 번만
+    // 읽고, null 이면 전진을 보내지 않는다(옛 epoch seq 와 새 epoch 위치를 빼서 뒤처짐을 재지 않는다 · 검토 Blocker 2).
+    const pos = this.#deps.pipelines.get(serverKey)?.writer.committedPosition() ?? null;
+    for (const row of this.#deps.store.all()) {
+      if (row.broker !== broker || !this.#isOnRow(row) || !row.members.includes(serverKey)) continue;
+      const key = budgetSyncKey(row.broker, row.accountNo);
+      const hasFill = fillKeys.has(key);
+      for (const target of row.members) {
+        if (target === serverKey) continue;
+        const advance = this.#lagDue(target, key, serverKey, pos);
+        if (hasFill || advance) void this.#schedule(target, row, serverKey, advance);
+      }
     }
+  }
+
+  /**
+   * 뒤처짐 전진 판정(D-02 · gh-trade 에 알린 양) — 출처 확정 위치 쌍이 있고 · 대상 T 가 그 쌍 epoch 위치를 가졌고 · (쌍 seq − 위치) 가
+   * `BUDGET_SYNC_LAG_SEQ` 를 넘고 · (T, 계좌, S) 의 마지막 전진 예약 뒤 `BUDGET_SYNC_ADVANCE_MIN_MS` 가 지났을 때만 true(그 시각을
+   * 기록한다). 쌍 epoch 위치가 없는 대상(이전 epoch 위치만)은 재지 않는다 — 그 대상의 새 epoch 위치 설정은 평소 깨움 ⑧ 몫이다.
+   */
+  #lagDue(target: string, key: string, source: string, pos: { epoch: string; seq: number } | null): boolean {
+    if (pos === null || pos.epoch === "") return false;
+    const t = this.#live(target);
+    if (t === undefined || t.dropped.has(key)) return false;
+    const p = t.accounts.get(key)?.positions.get(pos.epoch);
+    if (p === undefined || BigInt(pos.seq) - p <= BigInt(BUDGET_SYNC_LAG_SEQ)) return false;
+    const k = `${target}|${key}|${source}`;
+    const now = this.#now();
+    const last = this.#lastAdvanceAt.get(k);
+    if (last !== undefined && now - last < BUDGET_SYNC_ADVANCE_MIN_MS) return false;
+    this.#lastAdvanceAt.set(k, now);
+    return true;
   }
 
   /** 출처 쌍이 생긴 뒤 — 그 출처가 참여한 켜진 계좌마다 1회(「아직 모름」 으로 쉬던 접속 직후 몫을 체결 없이 깨운다). */
@@ -594,13 +669,13 @@ export class BudgetSync {
     if (broker === undefined || !this.#deps.store.ready) return;
     for (const row of this.#deps.store.all()) {
       if (row.broker !== broker || !this.#isOnRow(row) || !row.members.includes(serverKey)) continue;
-      for (const source of row.members) this.#schedule(serverKey, row, source);
+      for (const source of row.members) void this.#schedule(serverKey, row, source);
     }
   }
 
   #wakeAsSource(row: BudgetSyncRow, source: string): void {
     if (!this.#isOnRow(row) || !row.members.includes(source)) return;
-    for (const target of row.members) this.#schedule(target, row, source);
+    for (const target of row.members) void this.#schedule(target, row, source);
   }
 
   #isOnRow(row: BudgetSyncRow): boolean {
@@ -609,38 +684,54 @@ export class BudgetSync {
 
   /**
    * 작업 키 `T|계좌 키|S` — 비행 중이면 「다시」 표시 하나로 접고(쌓지 않는다 · FIFO 굶김 방지), 아니면 바로 돌린다. 끝났을 때 표시가
-   * 있으면 한 번 더. 대상 = 출처 · 레지스트리 밖 · 꺼진 서버는 작업을 만들지 않는다.
+   * 있으면 한 번 더. 대상 = 출처 · 레지스트리 밖 · 꺼진 서버는 작업을 만들지 않는다(바로 풀린 Promise). `advance` 는 다음 실행에
+   * 「증감 0 + 전진」 표시를 얹는다(45-06). 돌려주는 Promise 는 이 요청을 반영한 실행(비행 중이면 그다음 실행)이 끝나면 풀린다 —
+   * reject 하지 않는다.
    */
-  #schedule(target: string, row: BudgetSyncRow, source: string): void {
-    if (this.#closed || target === source || !this.#isEnabled(target) || !this.#isEnabled(source)) return;
+  #schedule(target: string, row: BudgetSyncRow, source: string, advance = false): Promise<void> {
+    if (this.#closed || target === source || !this.#isEnabled(target) || !this.#isEnabled(source)) return Promise.resolve();
     const key = budgetSyncKey(row.broker, row.accountNo);
     const jobKey = `${target}|${key}|${source}`;
-    const running = this.#jobs.get(jobKey);
-    if (running !== undefined) {
-      running.dirty = true;
-      return;
-    }
-    const job = { dirty: false };
-    this.#jobs.set(jobKey, job);
-    void this.#drive(jobKey, job, { target, source, broker: row.broker, accountNo: row.accountNo, key });
+    return new Promise<void>((resolve) => {
+      const running = this.#jobs.get(jobKey);
+      if (running !== undefined) {
+        running.dirty = true;
+        if (advance) running.advance = true;
+        running.waiters.push(resolve);
+        return;
+      }
+      const job: Job = { dirty: false, advance, waiters: [resolve] };
+      this.#jobs.set(jobKey, job);
+      void this.#drive(jobKey, job, { target, source, broker: row.broker, accountNo: row.accountNo, key });
+    });
   }
 
-  /** 한 작업 키의 실행 — 예외는 여기서 끝난다(reject 하지 않는다) · 끝나면 비행 표시를 걷는다. */
-  async #drive(jobKey: string, job: { dirty: boolean }, ctx: JobCtx): Promise<void> {
+  /**
+   * 한 작업 키의 실행 — 예외는 여기서 끝난다(reject 하지 않는다) · 끝나면 비행 표시를 걷는다. 실행마다 그 시작 때까지 쌓인 표시
+   * (전진 · 기다림)를 가져가고, 끝나면 그 기다림을 푼다(실행 중 들어온 요청은 다음 실행 몫 — 이미 읽은 위치 · 예수금으로 끝나지 않게).
+   */
+  async #drive(jobKey: string, job: Job, ctx: JobCtx): Promise<void> {
     try {
       do {
         job.dirty = false;
+        const advance = job.advance;
+        job.advance = false;
+        const waiters = job.waiters;
+        job.waiters = [];
         try {
-          await this.#runJob(ctx);
+          await this.#runJob(ctx, advance);
         } catch (err) {
           logger.error(
             { target: ctx.target, source: ctx.source, account: maskAccountNo(ctx.accountNo), err: this.#scrub(err, ctx) },
             "[budget-sync] 전달 작업 예외 — 다음 깨움까지 쉰다",
           );
+        } finally {
+          for (const w of waiters) w();
         }
       } while (job.dirty && !this.#closed);
     } finally {
       this.#jobs.delete(jobKey);
+      for (const w of job.waiters) w(); // 닫힘으로 끝났으면 남은 기다림도 푼다
     }
   }
 
@@ -650,9 +741,10 @@ export class BudgetSync {
 
   /**
    * (T, 계좌, S) 작업 1회. 전제는 이 순서다 — 「아직 모름」(쉼)은 늘 「형식 오류」(멈춤)보다 먼저 거른다(검토 Blocker 1).
-   * 한 작업 안에서 출처 확정 위치 `pos` 는 한 번만 읽는다(같은 쌍으로 합산 · 송신 — 검토 Blocker 2).
+   * 한 작업 안에서 출처 확정 위치 `pos` 는 한 번만 읽는다(같은 쌍으로 합산 · 송신 — 검토 Blocker 2). `advance` = 「증감 0 + 전진」
+   * 표시(뒤처짐 · `prepareWrite` — 45-06): 합산이 0 이어도 위치를 `pos.seq` 까지 민다.
    */
-  async #runJob(ctx: JobCtx): Promise<void> {
+  async #runJob(ctx: JobCtx, advance = false): Promise<void> {
     const { target, source, broker, accountNo, key } = ctx;
     const account = maskAccountNo(accountNo);
     // ① 모드 on · T, S ∈ members
@@ -668,8 +760,11 @@ export class BudgetSync {
       return;
     }
     if (t.journalEpoch === "") return;
-    // ④ 출처 확정 위치 한 쌍 — null(아직 모름)이면 쉼 · 멈춤 기록 0
-    const pos = this.#deps.pipelines.get(source)?.writer.committedPosition() ?? null;
+    // ④ 출처 확정 위치 한 쌍 — null(아직 모름)이면 쉼 · 멈춤 기록 0. 이전 확정 epoch 이름표도 같은 동기 구간에서 한 번 읽는다
+    //   (사이에 await 없음 · 원천은 relay 메모리가 아니라 기록기 — 재시작 뒤에도 커서에서 이어진다 · 검토 pass-2 Warning 1).
+    const writer = this.#deps.pipelines.get(source)?.writer;
+    const pos = writer?.committedPosition() ?? null;
+    const prev = writer?.previousEpoch() ?? null;
     if (pos === null || pos.epoch === "") {
       logger.debug({ target, source, account }, "[budget-sync] 출처 확정 위치 아직 모름 — 쉰다");
       return;
@@ -692,11 +787,24 @@ export class BudgetSync {
     const acct = t.accounts.get(key);
     if (acct === undefined || t.dropped.has(key)) return;
     const budget = this.#budgetOf(target, t, key, acct);
-    // ⑧ 위치 판정(45-06 T1 이 epoch 변경 절차를 채운다)
-    let after = this.#positionOrEpochSwitch(ctx, row, acct, pos, budget === 0);
-    if (after === null) return;
-    // ⑨ 예수금 0(미설정) 대상에는 보내지 않는다 — 늘 ⑧ 뒤(노트 relay 규칙 5 · 45-06 T2 가 증감 0 전진을 여기 더한다)
-    if (budget === 0) return;
+    // ⑧ 위치 판정 · 출처 epoch 변경 절차(45-06 — 예수금 0 대상도 여기 닿는다: ⑨ 는 늘 ⑧ 뒤)
+    let after = await this.#positionOrEpochSwitch(ctx, row, acct, pos, budget === 0, prev, generation);
+    if (after === null || this.#closed) return;
+    // ⑨ 예수금 0(미설정) 대상에는 0 이 아닌 증감을 보내지 않는다 — 늘 ⑧ 뒤(노트 relay 규칙 5). 전진 표시가 없으면 쉼, 있으면 ⑧ 의
+    //    위치 p 에서 증감 0 전진만(합산을 부르지 않는다 · seq = 이 작업의 pos.seq · 45-06 T2).
+    if (budget === 0) {
+      const upto0 = BigInt(pos.seq);
+      if (!advance || upto0 <= after || this.#jobRow(ctx) === null) return;
+      const sent0 = await this.#sendAdjust(target, broker, accountNo, generation, {
+        budgetDeltaKrw: 0n,
+        budgetSyncEpoch: pos.epoch,
+        budgetSyncSeq: upto0,
+        budgetSyncPrevSeq: after,
+        budgetSyncSet: false,
+      });
+      if (sent0.kind === "sent" && !this.#closed) this.#applyResult(ctx, sent0, pos.epoch);
+      return;
+    }
     // ⑩ ~ ⑬ — code 17 이면 같은 pos 로 즉시 1회 더(작업당 1회)
     const upto = BigInt(pos.seq);
     for (let round = 0; round < 2; round += 1) {
@@ -719,7 +827,7 @@ export class BudgetSync {
       }
       if (this.#closed) return;
       this.#learnFills(source, key, pos.epoch, after, s.fills > 0 ? (s.lastFillSeq ?? upto) : null);
-      if (s.fills === 0 && s.deltaKrw === 0n) return;
+      if (s.fills === 0 && s.deltaKrw === 0n && !advance) return; // 전진 표시면 증감 0 op 11 로 위치를 민다(45-06)
       if (this.#jobRow(ctx) === null) return; // 합산 동안 멈춤 · 사람 멈춤
       const sent = await this.#sendAdjust(target, broker, accountNo, generation, {
         budgetDeltaKrw: s.deltaKrw,
@@ -747,20 +855,116 @@ export class BudgetSync {
 
   /**
    * ⑧ 위치 판정 — 그 대상의 출처 epoch 위치(합산 시작 = 위치 다음 · 노트 relay 규칙 2). 없으면 「위치 없음 = 0」 으로 보지 않는다
-   * (Pitfall 2): 예수금 > 0 이면 「저절로 멈춤 · 시작 위치 없음」, 0 이면 멈춤도 송신도 없이 쉼. 45-06 T1 이 epoch 변경 절차
-   * (옛 epoch 꼬리 · 새 epoch 위치 설정 — 예수금 0 대상 포함)를 이 안에 채운다.
+   * (Pitfall 2). 대신 `#epochSwitchOf` 가 「출처 epoch 변경」 이라 하면 그 절차(옛 꼬리 → 새 epoch 위치 설정 seq 0)를 밟고 0 을
+   * 돌려준다 — `#runJob` 은 같은 `pos` 로 잇는다(다시 읽지 않는다). 그 밖은 진짜 「시작 위치 없음」: 예수금 > 0 이면
+   * 「저절로 멈춤 · no_position」(code 14 와 같은 뜻 · D-18), 0 이면 멈춤도 송신도 없이 쉼.
+   *
+   * 확정 위치가 새 epoch 로 생기는 때 = 새 epoch 첫 커밋 = 옛 epoch 큐가 비었을 때(FIFO) — 그래서 꼬리 합산이 완전하다.
+   * 잃은 위치를 seq 0 으로 되살리면 이중 반영 — 그래서 가진 적 있으면 멈춤(`#heldEpochs`).
    */
-  #positionOrEpochSwitch(
+  async #positionOrEpochSwitch(
     ctx: JobCtx,
     row: BudgetSyncRow,
     acct: TargetAccount,
     pos: { epoch: string; seq: number },
     zero: boolean,
-  ): bigint | null {
+    prev: string | null,
+    generation: number,
+  ): Promise<bigint | null> {
     const p = acct.positions.get(pos.epoch);
     if (p !== undefined) return p;
+    const sw = this.#epochSwitchOf(ctx.target, ctx.key, acct, pos, prev);
+    if (sw.kind === "switch") return this.#epochSwitch(ctx, acct, pos, sw.prev, sw.p, zero, generation);
     if (!zero) void this.#stop(ctx.broker, ctx.accountNo, row, { kind: "no_position", servers: [ctx.target] });
     return null;
+  }
+
+  /**
+   * epoch 변경 대기 판정 한 함수(45-16 게이트 ③ 도 쓴다) — 대상 T 에 출처 쌍 epoch 위치가 없고 · 기록기 이전 확정 epoch 이름표
+   * `prev` 가 있고(형식 맞음) · T 에 그 `prev` 위치 p 가 있고 · T 가 쌍 epoch 위치를 가진 적이 없으면 `switch`. 그 밖은 `none`
+   * (두 위치가 다 없음 · 이름표 없음 · 쌍 epoch 위치를 가졌다가 잃음 — 노트 「추가 — 리뷰 수정」 의 같은 epoch 중복 위치 버림 · 손편집).
+   */
+  #epochSwitchOf(
+    target: string,
+    key: string,
+    acct: TargetAccount,
+    pos: { epoch: string },
+    prev: string | null,
+  ): { kind: "switch"; prev: string; p: bigint } | { kind: "none" } {
+    if (acct.positions.has(pos.epoch)) return { kind: "none" };
+    if (prev === null || prev === pos.epoch || !BUDGET_SYNC_EPOCH_RE.test(prev)) return { kind: "none" };
+    const p = acct.positions.get(prev);
+    if (p === undefined) return { kind: "none" };
+    if (this.#heldEpochs.get(`${target}|${key}`)?.has(pos.epoch) === true) return { kind: "none" };
+    return { kind: "switch", prev, p };
+  }
+
+  /**
+   * 출처 epoch 변경 절차(D-02 ③ · 노트 「출처 epoch 변경(seq 0 명시)」) — ① 예수금 > 0 이면 앞 epoch 꼬리 (p, INT64 최댓값] 를 합산해
+   * 체결이 있으면 평소 op 11(여기까지 = 마지막 체결 seq) ② 새 epoch 위치 설정 seq 0. 예수금 0 대상은 꼬리 없이 ② 만(계기 규칙).
+   * 꼬리 합산 실패 · 꼬리 송신이 code 0 이 아님 · 송신 쉼이면 위치 설정을 보내지 않고 쉰다(꼬리를 건너뛰지 않게). 성공하면 0.
+   */
+  async #epochSwitch(
+    ctx: JobCtx,
+    acct: TargetAccount,
+    pos: { epoch: string; seq: number },
+    prev: string,
+    p: bigint,
+    zero: boolean,
+    generation: number,
+  ): Promise<bigint | null> {
+    const { target, source, broker, accountNo, key } = ctx;
+    const account = maskAccountNo(accountNo);
+    if (!zero) {
+      let s: Awaited<ReturnType<BudgetSyncSum>>;
+      try {
+        s = await this.#deps.sum({
+          gateway: source,
+          epoch: prev,
+          // 평소 합산(⑩)과 같은 대체값 — 저널 원문을 모르면(relay 재시작 뒤) 대상 87 원문
+          accountNo: this.#sources.get(source)?.journalAccountNo.get(key) ?? acct.accountNo,
+          afterSeq: p,
+          uptoSeq: INT64_MAX_SEQ,
+        });
+      } catch (err) {
+        logger.error({ target, source, account, err: this.#scrub(err, ctx) }, "[budget-sync] 앞 epoch 꼬리 합산 실패 — 다음 깨움까지 쉰다");
+        return null;
+      }
+      if (this.#closed || this.#jobRow(ctx) === null) return null;
+      if (s.fills > 0) {
+        if (s.lastFillSeq === null || s.lastFillSeq <= p) {
+          logger.warn({ target, source, account, fills: s.fills }, "[budget-sync] 앞 epoch 꼬리 합산에 마지막 체결 seq 없음 — 쉰다");
+          return null;
+        }
+        const tail = await this.#sendAdjust(target, broker, accountNo, generation, {
+          budgetDeltaKrw: s.deltaKrw,
+          budgetSyncEpoch: prev,
+          budgetSyncSeq: s.lastFillSeq,
+          budgetSyncPrevSeq: p,
+          budgetSyncSet: false,
+        });
+        if (tail.kind !== "sent" || this.#closed) return null;
+        this.#applyResult(ctx, tail, prev);
+        if (!isOkResult(tail.outcome)) return null;
+        if (this.#jobRow(ctx) === null) return null;
+      }
+    }
+    const set = await this.#sendAdjust(target, broker, accountNo, generation, {
+      budgetDeltaKrw: 0n,
+      budgetSyncEpoch: pos.epoch,
+      budgetSyncSeq: 0n,
+      budgetSyncPrevSeq: 0n,
+      budgetSyncSet: true,
+    });
+    if (set.kind !== "sent" || this.#closed) return null;
+    this.#applyResult(ctx, set, pos.epoch, { restOnBadOp: true });
+    if (!isOkResult(set.outcome)) return null;
+    const t = this.#live(target);
+    if (t === undefined || t.generation !== generation) return null;
+    if (set.outcome.result.budgetSync === undefined) t.accounts.get(key)?.positions.set(pos.epoch, 0n);
+    this.#heldOf(target, key).add(pos.epoch);
+    logger.info({ target, source, account, from: prev, to: pos.epoch, zero }, "[budget-sync] 출처 epoch 변경 — 새 epoch 위치 설정 0");
+    return 0n;
   }
 
   /** 대상 예수금 — 87 값과 같은 세대 86 기억 중 더 나중에 받은 것. */
@@ -810,6 +1014,11 @@ export class BudgetSync {
         account: { accountNo: acct.accountNo, name: "", branchNo: "", traderId: "", priority: 0 },
         ...fields,
       });
+      // 「가진 적 있음」(45-06 `#heldEpochs`) — 86 이 위치 칸을 주면(code 0 · 17) 그 대상은 그 epoch 위치를 가졌다. 전달 · 전진 ·
+      // epoch 변경 · 45-16 기준점 · 복사 위치 설정이 모두 이 함수를 지나므로 여기 한 자리에서 더한다.
+      if (outcome.kind === "result" && outcome.result.budgetSync !== undefined) {
+        this.#heldOf(target, budgetSyncKey(broker, accountNo)).add(outcome.result.budgetSync.epoch);
+      }
       return { kind: "sent", generation, outcome };
     } finally {
       this.#sendsInFlight -= 1;
@@ -820,7 +1029,12 @@ export class BudgetSync {
    * 86 code 로만 가른다(D-01 · 노트 relay 규칙 6 — message 문장은 code ≠ 0 의 warn 로그에만). 반환 = code 17 의 다시 합산 시작
    * 위치(그 밖에는 null). 86 이 오기 전 세대가 바뀌었으면 결과를 버린다(노트 relay 규칙 1).
    */
-  #applyResult(ctx: JobCtx, sent: { generation: number; outcome: AdminCommandOutcome }, epoch: string): bigint | null {
+  #applyResult(
+    ctx: JobCtx,
+    sent: { generation: number; outcome: AdminCommandOutcome },
+    epoch: string,
+    opts: { restOnBadOp?: boolean } = {},
+  ): bigint | null {
     const { target, source, broker, accountNo, key } = ctx;
     const account = maskAccountNo(accountNo);
     const { outcome } = sent;
@@ -866,6 +1080,8 @@ export class BudgetSync {
         t.dropped.add(key); // 다음 87 까지 그 대상의 그 계좌는 대상 아님
         return null;
       default:
+        // 위치 설정(epoch 변경 · 45-06)의 code 1 은 그 작업만 쉰다 — 위치를 기억하지 않고 다음 깨움에서 다시(플랜 45-06 T1).
+        if (opts.restOnBadOp === true && r.code === ADMIN_CODE.BadOp) return null;
         // 1 · 5 · 모르는 code — 의도된 영구 멈춤: 1 은 relay 가 형식 · 범위를 먼저 막으므로 오면 relay 결함, 5 · 모르는 code 는 사람이
         // 원인을 봐야 하는 신호라 자동 재시도하지 않는다(풀기 = 기준점 맞추기).
         logger.error({ target, source, account, code: r.code }, "[budget-sync] op 11 예상 밖 code — 그 계좌 동기화 멈춤");
@@ -912,6 +1128,11 @@ export class BudgetSync {
     for (const raw of raws) if (raw !== undefined && raw !== "") text = text.split(raw).join(maskAccountNo(raw));
     return text;
   }
+}
+
+/** 86 이 code 0 으로 왔는가(timeout · offline · 다른 code 는 아니다). */
+function isOkResult(outcome: AdminCommandOutcome): outcome is Extract<AdminCommandOutcome, { kind: "result" }> {
+  return outcome.kind === "result" && outcome.result.code === ADMIN_CODE.Ok;
 }
 
 function sameServers(a: readonly string[], b: readonly string[]): boolean {
