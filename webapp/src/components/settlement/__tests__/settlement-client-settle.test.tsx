@@ -429,4 +429,18 @@ describe('D-30 — 미리 막고 안내(409 REVERT_UNREADABLE)', () => {
     expect(confirmButton('정산 취소')?.disabled).toBe(false);
     expect(confirmBox()).not.toBeNull();
   });
+
+  it.each([
+    ['BUDGET_SYNC_BUSY', '지금은 체결 중이라 예수금을 되돌릴 수 없어요 — 스위치를 끄면 예수금은 그대로 두고 취소해요'],
+    ['BUDGET_SYNC_NOT_READY', '지금은 체결 기록을 확인하지 못해 예수금을 되돌릴 수 없어요 — 스위치를 끄면 예수금은 그대로 두고 취소해요'],
+  ])('게이트 거절 409 %s → 같은 처리(server 문장 그대로 · 접두 없음 · 창 유지 · 「정산 취소」 활성)', async (code, msg) => {
+    fetchSettlementMock.mockResolvedValue(settledView());
+    cancelMock.mockRejectedValueOnce(new ApiClientError({ code, status: 409, message: msg }));
+    await ready();
+    await openCancel(11);
+    click(confirmButton('정산 취소'));
+    await waitFor(() => expect(text(confirmAlert())).toBe(msg));
+    expect(confirmButton('정산 취소')?.disabled).toBe(false);
+    expect(confirmBox()).not.toBeNull();
+  });
 });

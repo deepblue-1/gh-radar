@@ -593,7 +593,13 @@ export function AccountBudgetSync({ account, overview, onChanged }: AccountBudge
     try {
       await pauseAdminAccountBudgetSync(account.broker, account.accountNo);
       onChanged();
-    } catch {
+    } catch (err) {
+      // 이미 다른 곳에서 꺼진 계좌(409 BUDGET_SYNC_NOT_ON) — 실패가 아니라 화면이 낡은 것이다. 다시 읽어 실제 상태를 보인다
+      // (그대로 두면 같은 단추가 같은 거절을 되풀이한다 · 45-10 열린 항목 1).
+      if (err instanceof ApiClientError && err.code === "BUDGET_SYNC_NOT_ON") {
+        onChanged();
+        return;
+      }
       // 서버 message 원문은 보이지 않는다(재량 10 · 12) — 고정 문구 한 줄.
       setPauseError(true);
     } finally {

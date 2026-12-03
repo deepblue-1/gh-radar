@@ -5,6 +5,7 @@ import {
   addEffects,
   appliedEffectAt,
   effectDiff,
+  isBudgetSyncGateCode,
   isSettlementMarketHours,
   nowBudgetsOfAccounts,
   pendAccKeys,
@@ -127,6 +128,14 @@ interface CancelTarget {
 function revertApplied(rows: readonly SettlementLedgerRow[], accounts: readonly SettlementAccountView[]) {
   const now = nowBudgetsOfAccounts(accounts);
   return addEffects(rows.map((r) => appliedEffectAt(r, now, { unknownApplied: true })));
+}
+
+/**
+ * 지우기 · 정산 취소의 「미리 막음」 409 — server 문장이 곧 화면 문장이라 접두를 붙이지 않는다(UI-SPEC ⑧ · N5 · N6).
+ * REVERT_UNREADABLE(예수금을 못 읽음) · 게이트 거절 두 code(방금 체결 · 체결 기록 확인 전).
+ */
+function isServerSentenceReject(err: unknown): boolean {
+  return err instanceof ApiClientError && (err.code === "REVERT_UNREADABLE" || isBudgetSyncGateCode(err.code));
 }
 
 function withoutKey(m: Readonly<Record<number, string>>, id: number): Readonly<Record<number, string>> {
@@ -263,9 +272,10 @@ export function SettlementClient() {
       void reload();
     } catch (err) {
       const message = err instanceof Error ? err.message : "";
-      // 미리 막고 안내(409 REVERT_UNREADABLE) — server 문장 그대로 · 잠그지 않는다(스위치를 끄고 다시 누를 수 있다).
+      // 미리 막고 안내(409 REVERT_UNREADABLE · 게이트 거절 BUDGET_SYNC_BUSY · NOT_READY — UI-SPEC ⑧ · N5) — server 문장 그대로 ·
+      // 잠그지 않는다(스위치를 끄고 다시 누를 수 있다).
       const error =
-        err instanceof ApiClientError && err.code === "REVERT_UNREADABLE"
+        isServerSentenceReject(err)
           ? message
           : message
             ? `${CONFIRM_TEXT.deleteFailed} · ${message}`
@@ -322,9 +332,9 @@ export function SettlementClient() {
       void reload();
     } catch (err) {
       const message = err instanceof Error ? err.message : "";
-      // 미리 막고 안내(409 REVERT_UNREADABLE) — server 문장 그대로 · 잠그지 않는다(스위치를 끄고 다시 누를 수 있다).
+      // 미리 막고 안내(409 REVERT_UNREADABLE · 게이트 거절 — UI-SPEC ⑧ · N6) — server 문장 그대로 · 잠그지 않는다.
       const error =
-        err instanceof ApiClientError && err.code === "REVERT_UNREADABLE"
+        isServerSentenceReject(err)
           ? message
           : message
             ? `${CONFIRM_TEXT.cancelFailed} · ${message}`

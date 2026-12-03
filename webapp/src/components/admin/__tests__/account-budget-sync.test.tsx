@@ -367,6 +367,15 @@ describe('① 블록 — 「멈춤」', () => {
     fireEvent.click(screen.getByRole('button', { name: '멈춤' }));
     expect(screen.queryByRole('alert')).toBeNull();
   });
+
+  it('409 BUDGET_SYNC_NOT_ON(이미 다른 곳에서 꺼짐) → 실패 줄 없이 onChanged 1회(다시 읽어 실제 상태를 보인다)', async () => {
+    pauseMock.mockRejectedValueOnce(new ApiClientError({ code: 'BUDGET_SYNC_NOT_ON', message: 'not on', status: 409 }));
+    const { onChanged } = renderOn();
+    fireEvent.click(screen.getByRole('button', { name: '멈춤' }));
+    await waitFor(() => expect(onChanged).toHaveBeenCalledTimes(1));
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(screen.getByRole('button', { name: '멈춤' })).toBeEnabled();
+  });
 });
 
 describe('서버 문구 · 내부 이름을 보이지 않는다(재량 12)', () => {
