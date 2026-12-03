@@ -101,6 +101,19 @@ export const ADMIN_COMMAND_TIMEOUT_MS = 5_000;
 /** 변경 86 뒤 87 대기 상한(ms). 서버는 86 바로 뒤에 87 을 쓰므로 정상이면 수 ms 안에 온다. */
 export const ADMIN_SNAPSHOT_WAIT_MS = 1_000;
 
+/**
+ * 86 뒤 87 이 없는 op 집합 — users.toml 과 무관해 users_rev 를 올리지 않고 87 도 쓰지 않는다. 86 rev 변경 판정(87 대기 · 보정 op 5)에서
+ * 뺀다(이전 rev 를 모를 때 포함).
+ * - 8 · 9 · 10 발사 계획 · 뒤탐침(35-16 · 노트 「BUSY · 54 · 87 은 없다」 · quick-261107-l7w)
+ * - 11 AdjustAccountBudget — users_rev 를 올리지 않고 87 도 없다(Phase 45 · 인박스 261203 relay 규칙 4 · 계약 요지 2)
+ */
+const NO_SNAPSHOT_OPS: ReadonlySet<number> = new Set<number>([
+  ADMIN_OP.SetLaunchPlan,
+  ADMIN_OP.GetLaunchPlan,
+  ADMIN_OP.SetLaunchTailProbe,
+  ADMIN_OP.AdjustAccountBudget,
+]);
+
 /** 79 broker 대조에서 통과시키는 로컬 mock 게이트웨이 값 (Phase 29 Pitfall 12 — 저널 관찰자와 같다). */
 const MOCK_BROKER = "MOCK";
 
@@ -236,6 +249,14 @@ export class AdminConn extends EventEmitter {
 
   get isReady(): boolean {
     return this.#state === "ready" && !this.#stopped;
+  }
+
+  /**
+   * 지금 연결 세대(Phase 45) — 재접속마다 오르는 전송 세대 그대로(연결 전 · 전송 없음이면 0). 그 세대의 87 "snapshot" 이벤트
+   * `generation` 과 같다 — 예수금 동기화가 「재접속 뒤 87 로 위치 회복」 을 세대로 가른다.
+   */
+  get generation(): number {
+    return this.#transport?.generation ?? 0;
   }
 
   /**
@@ -545,7 +566,9 @@ export class AdminConn extends EventEmitter {
     const prevRev = this.#currentRev();
     this.#rev = { generation, value: result.usersRev };
     // 감사 로그 1줄 — op · code · rev 만(dmaUserId · 계좌 · 비밀번호 없음 · 누가 시켰는지는 29-11).
-    logger.info(
+    // op 11 code 0 은 debug(초당 몇 건이라 relay 로그가 불지 않게 · 재량 A-7) — 그 밖 code · 다른 op 는 info 그대로.
+    const auditLevel = f.input.op === ADMIN_OP.AdjustAccountBudget && result.code === ADMIN_CODE.Ok ? "debug" : "info";
+    logger[auditLevel](
       {
         serverKey,
         op: f.input.op,
@@ -557,15 +580,12 @@ export class AdminConn extends EventEmitter {
       },
       "[ADMIN] 명령 결과(86)",
     );
-    // op 8 · 9 · 10(발사 계획 · 뒤탐침)은 users.toml 과 무관하다 — 서버는 87 을 쓰지 않으므로 rev 변경 판정(87 대기 · 보정 op 5)에서
-    // 뺀다(35-16 · 노트 「BUSY · 54 · 87 은 없다」 · quick-261107-l7w). op 8 · 10 성공 뒤 오는 94 는 짝이 없어 #onLaunchPlan 이 버린다.
-    const isLaunchPlanOp =
-      f.input.op === ADMIN_OP.SetLaunchPlan ||
-      f.input.op === ADMIN_OP.GetLaunchPlan ||
-      f.input.op === ADMIN_OP.SetLaunchTailProbe;
-    const changed = !isLaunchPlanOp && result.ok && (prevRev === null || prevRev !== result.usersRev);
+    // 87 없는 op(8 · 9 · 10 발사 계획 · 뒤탐침 · 11 예수금 동기화 — NO_SNAPSHOT_OPS)는 서버가 87 을 쓰지 않으므로 rev 변경 판정
+    // (87 대기 · 보정 op 5)에서 뺀다 — 이전 rev 를 모를 때도. op 8 · 10 성공 뒤 오는 94 는 짝이 없어 #onLaunchPlan 이 버린다.
+    const noSnapshotOp = NO_SNAPSHOT_OPS.has(f.input.op);
+    const changed = !noSnapshotOp && result.ok && (prevRev === null || prevRev !== result.usersRev);
     if (!changed) {
-      // 무변경 · 실패 · 발사 계획 op — 서버는 87 을 쓰지 않는다. 기다리지 않는다.
+      // 무변경 · 실패 · 87 없는 op — 서버는 87 을 쓰지 않는다. 기다리지 않는다.
       this.#finish(f, { kind: "result", result });
       return;
     }

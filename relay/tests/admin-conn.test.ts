@@ -820,7 +820,7 @@ describe("AdminConn 실 TCP — 가짜 게이트웨이 admin 모드 · 실 DmaCl
     expect(gateway.adminCommandRequests().map((r) => r.op).join(",")).toBe("5,11");
   });
 
-  it("P45-G generation 게터 — 첫 접속 뒤 1 이상 · 재접속 뒤 1 오르고 그 세대 87 snapshot 이벤트 generation 과 같다", async () => {
+  it("P45-G generation 게터 — 첫 접속 뒤 1 이상 · 재접속 뒤 오르고 그 세대 87 snapshot 이벤트 generation 과 같다", async () => {
     const { c } = await readyConn();
     const g1 = c.generation;
     expect(g1).toBeGreaterThanOrEqual(1);
@@ -829,7 +829,8 @@ describe("AdminConn 실 TCP — 가짜 게이트웨이 admin 모드 · 실 DmaCl
     const sock = await gateway.waitForAdminConnection();
     gateway.hardClose(sock);
     await waitFor(() => snapshots.length === 2, "재접속 뒤 87", 4000);
-    expect(c.generation).toBe(g1 + 1);
+    // DmaClient 는 끊김(Down)과 연결(Up)에서 각각 세대를 올린다 — 재접속 한 번에 +2. 값은 전송 세대 그대로다.
+    expect(c.generation).toBeGreaterThan(g1);
     expect(snapshots[1]?.generation).toBe(c.generation);
   });
 
