@@ -50,6 +50,7 @@ import { QueueProgressItem } from "../../src/generated/stock-dma/queue-progress-
 import { LimitFeature } from "../../src/generated/stock-dma/limit-feature.js";
 import { MemberDelta } from "../../src/generated/stock-dma/member-delta.js";
 import { AdminAccount } from "../../src/generated/stock-dma/admin-account.js";
+import { AdminBudgetSyncPos } from "../../src/generated/stock-dma/admin-budget-sync-pos.js";
 import { AdminCommandResp } from "../../src/generated/stock-dma/admin-command-resp.js";
 import { AdminUser } from "../../src/generated/stock-dma/admin-user.js";
 import { AdminUsersSnapshot } from "../../src/generated/stock-dma/admin-users-snapshot.js";
@@ -2058,6 +2059,11 @@ export type FakeAdminAccountInput = {
   feePpm?: number;
   /** 매도세 ppm(슬롯 22) — 주어질 때만 싣는다. */
   sellTaxPpm?: number;
+  /**
+   * 예수금 동기화 위치 목록(슬롯 24 · Phase 45) — 주어지면 **길이 0 이어도** 벡터를 싣는다(새 서버는 위치 없는 행도 길이 0 벡터).
+   * 생략 = 구 서버(칸 없음).
+   */
+  budgetSync?: { epoch: string; seq: number | bigint }[];
 };
 
 /** 86 입력. 기본 = 성공(code 0) · rev 1. */
@@ -2067,6 +2073,12 @@ export type FakeAdminCommandRespInput = {
   code?: number;
   message?: string;
   usersRev?: bigint;
+  /** op 11 위치 칸(vtable 14 · Phase 45) — 주어질 때만 싣는다(빈 문자열도 칸을 만든다 · 「위치 있음」 판정 대상). */
+  budgetSyncEpoch?: string;
+  /** op 11 위치 seq(vtable 16) — 주어질 때만 싣는다(0 은 기본값이라 바이트에서 빠질 수 있다). */
+  budgetSyncSeq?: number | bigint;
+  /** op 11 현재 · 반영 뒤 한도(vtable 18) — 주어질 때만 싣는다. */
+  budgetKrw?: number | bigint;
 };
 
 /** 87 유저 1명 입력. */
@@ -2076,6 +2088,8 @@ export type FakeAdminUserInput = { userId?: string; accounts?: FakeAdminAccountI
 export type FakeAdminUsersSnapshotInput = {
   usersRev?: bigint;
   users?: FakeAdminUserInput[];
+  /** 서버 자기 저널 epoch(vtable 8 · Phase 45) — undefined · null = 칸 없음(구 서버) · "" = 빈 칸을 싣는다(저널 안 열림). */
+  journalEpoch?: string | null;
 };
 
 /** `AdminAccount` 테이블 조립 — 생성 빌더(start/add/end)로만. 문자열은 테이블 조립 **전에** 만든다. */
@@ -2086,6 +2100,14 @@ function buildFakeAdminAccount(b: flatbuffers.Builder, a: FakeAdminAccountInput)
   const traderId = b.createString(a.traderId ?? "000000");
   const orderIp = a.orderIp !== undefined ? b.createString(a.orderIp) : null;
   const orderMac = a.orderMac !== undefined ? b.createString(a.orderMac) : null;
+  // 위치 원소 · 벡터도 계좌 테이블 조립 **전에** 만든다(FlatBuffers 중첩 제약).
+  const budgetSync =
+    a.budgetSync !== undefined
+      ? AdminAccount.createBudgetSyncVector(
+          b,
+          a.budgetSync.map((p) => AdminBudgetSyncPos.createAdminBudgetSyncPos(b, b.createString(p.epoch), BigInt(p.seq))),
+        )
+      : null;
   AdminAccount.startAdminAccount(b);
   AdminAccount.addAccountNo(b, accountNo);
   AdminAccount.addName(b, name);
@@ -2097,6 +2119,7 @@ function buildFakeAdminAccount(b: flatbuffers.Builder, a: FakeAdminAccountInput)
   if (a.budgetKrw !== undefined) AdminAccount.addBudgetKrw(b, BigInt(a.budgetKrw));
   if (a.feePpm !== undefined) AdminAccount.addFeePpm(b, a.feePpm);
   if (a.sellTaxPpm !== undefined) AdminAccount.addSellTaxPpm(b, a.sellTaxPpm);
+  if (budgetSync !== null) AdminAccount.addBudgetSync(b, budgetSync);
   return AdminAccount.endAdminAccount(b);
 }
 
@@ -2104,12 +2127,16 @@ function buildFakeAdminAccount(b: flatbuffers.Builder, a: FakeAdminAccountInput)
 export function buildAdminCommandRespFrame(input: FakeAdminCommandRespInput = {}): Uint8Array {
   const b = new flatbuffers.Builder(256);
   const message = b.createString(input.message ?? "");
+  const syncEpoch = input.budgetSyncEpoch !== undefined ? b.createString(input.budgetSyncEpoch) : null;
   AdminCommandResp.startAdminCommandResp(b);
   AdminCommandResp.addRequestId(b, input.requestId ?? 1n);
   AdminCommandResp.addOk(b, input.ok ?? (input.code ?? 0) === 0);
   AdminCommandResp.addCode(b, input.code ?? 0);
   AdminCommandResp.addMessage(b, message);
   AdminCommandResp.addUsersRev(b, input.usersRev ?? 1n);
+  if (syncEpoch !== null) AdminCommandResp.addBudgetSyncEpoch(b, syncEpoch);
+  if (input.budgetSyncSeq !== undefined) AdminCommandResp.addBudgetSyncSeq(b, BigInt(input.budgetSyncSeq));
+  if (input.budgetKrw !== undefined) AdminCommandResp.addBudgetKrw(b, BigInt(input.budgetKrw));
   const resp = AdminCommandResp.endAdminCommandResp(b);
 
   Envelope.startEnvelope(b);
@@ -2135,9 +2162,11 @@ export function buildAdminUsersSnapshotFrame(input: FakeAdminUsersSnapshotInput 
     return AdminUser.endAdminUser(b);
   });
   const usersVec = AdminUsersSnapshot.createUsersVector(b, userOffsets);
+  const journalEpoch = typeof input.journalEpoch === "string" ? b.createString(input.journalEpoch) : null;
   AdminUsersSnapshot.startAdminUsersSnapshot(b);
   AdminUsersSnapshot.addUsersRev(b, input.usersRev ?? 1n);
   AdminUsersSnapshot.addUsers(b, usersVec);
+  if (journalEpoch !== null) AdminUsersSnapshot.addJournalEpoch(b, journalEpoch);
   const snap = AdminUsersSnapshot.endAdminUsersSnapshot(b);
 
   Envelope.startEnvelope(b);

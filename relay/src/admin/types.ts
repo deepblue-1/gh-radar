@@ -33,6 +33,8 @@ export const ADMIN_ROLE = 2;
  * - 10 SetLaunchTailProbe — launch_profile("Q16"|"N") + 말미 append launch_tail_probe_count · launch_tail_probe_step_us ·
  *   실제 변경이면 86 뒤 94 · 같은 값 = code 0 「변경 없음」(94 없음) · users_rev 무관(87 없음) · 범위 밖 · 구 서버 = code 1
  *   (quick-261107-l7w · gh-trade-70 합의 · **와이어 조립은 후속 quick** — `LaunchTailProbeWire` 체크리스트)
+ * - 11 AdjustAccountBudget — 다른 서버 체결 증감 전달 · users_rev 무관 · 87 없음 · 구 서버 = code 1
+ *   (Phase 45 · gh-trade 53 · fbs b80f3117 · 인박스 docs/inbox/from-gh-trade/261203-budget-sync-op11.md)
  */
 export const ADMIN_OP = {
   UpsertUser: 1,
@@ -45,6 +47,7 @@ export const ADMIN_OP = {
   SetLaunchPlan: 8,
   GetLaunchPlan: 9,
   SetLaunchTailProbe: 10,
+  AdjustAccountBudget: 11,
 } as const;
 
 /** `ADMIN_OP` 값 유니온. */
@@ -72,6 +75,14 @@ export const ADMIN_CODE = {
    * 한쪽만 적음, NUL · 잘못된 UTF-8. 실패 칩은 서버 message 원문(D-23 ④).
    */
   BadOrderEndpoint: 13,
+  /** op 11 — 그 계좌에 (출처 epoch) 위치가 없다. relay 는 「기준점 맞추기 필요」 로 멈춘다(위치 설정이 먼저). */
+  BudgetSyncNoPosition: 14,
+  /** op 11 — 출처 epoch 가 그 서버 자기 저널 epoch 이다. 레지스트리 오설정 — 묶음 멈춤 + 경고. */
+  BudgetSyncSelfEpoch: 15,
+  /** op 11 — 그 서버 저널이 열리지 않았다(자기 epoch 모름). 그 서버만 대기 후 재시도. */
+  BudgetSyncNoJournal: 16,
+  /** op 11 — `budget_sync_prev_seq` ≠ 서버 위치. 86 이 돌려준 현재 위치부터 다시 합산한다. */
+  BudgetSyncPosMismatch: 17,
 } as const;
 
 /** `ADMIN_CODE` 값 유니온. 와이어는 ushort 라 미래 값이 올 수 있어 결과 타입은 `number` 로 받는다. */
@@ -93,7 +104,23 @@ export const ADMIN_CODE_NAME: Readonly<Record<number, string>> = {
   11: "NOT_ADMIN",
   12: "LAST_ACCOUNT", // op 4 마지막 계좌 제거 · op 2 서버 마지막 사용자 삭제(사용자 0명 users.toml 은 기동 거부) — gh-trade 인박스 261007
   13: "BAD_ORDER_ENDPOINT", // op 1 · op 3 주문자 IP/MAC 형식 오류 — gh-trade 인박스 261010
+  14: "BUDGET_SYNC_NO_POSITION", // op 11 위치 없음 — gh-trade 인박스 261203
+  15: "BUDGET_SYNC_SELF_EPOCH", // op 11 자기 서버 epoch
+  16: "BUDGET_SYNC_NO_JOURNAL", // op 11 저널 안 열림
+  17: "BUDGET_SYNC_POS_MISMATCH", // op 11 위치 불일치
 };
+
+/**
+ * 예수금 동기화 출처 epoch 형식 — `YYYYMMDD-` + 소문자 16진 32자(41바이트 · 서버와 같은 엄격 형식 · 인박스 261203 「epoch 형식」).
+ * 형식 밖이면 서버가 code 1 로 거부하므로 relay 가 보내기 전에 막는다(`buildAdminCommandReq` RangeError).
+ */
+export const BUDGET_SYNC_EPOCH_RE = /^\d{8}-[0-9a-f]{32}$/;
+
+/** 87 `AdminAccount.budget_sync` 원소 — (출처 epoch, 그 epoch 에서 마지막으로 반영한 seq). seq 는 ulong 이라 bigint 그대로. */
+export interface AdminBudgetSyncPos {
+  epoch: string;
+  seq: bigint;
+}
 
 /** `AdminAccount` 테이블 — 44 의 `account` · 87 의 `users[].accounts[]`. */
 export type AdminAccount = {
@@ -123,6 +150,13 @@ export type AdminAccount = {
   feePpm?: number;
   /** 매도세 ppm(슬롯 22 · uint32) — 87 전용 · 0 = 미설정도 키를 둔다. 규칙은 `budgetKrw` 와 같다. */
   sellTaxPpm?: number;
+  /**
+   * 예수금 동기화 위치 목록(슬롯 24 · Phase 45 · gh-trade 53) — **87 전용**(44 의 account 에는 싣지 않는다 — op 11 은 요청 최상위 칸).
+   * 87 전용 — planner · snapshot-sink · session-sync 는 읽지 않는다. 길이 0 = 위치 없음(구 서버 · 위치 없는 계좌 모두 빈 배열 —
+   * 벡터 없음과 길이 0 은 바이트로 구별되지 않는다). 그 서버 자기 `journalEpoch` 와 같은 원소는 소비자가 무시한다(노트 relay 규칙 3).
+   * 선택 칸인 이유: 87 을 손으로 만드는 기존 시험 대역이 깨지지 않게 — 파서는 늘 키를 둔다.
+   */
+  budgetSync?: AdminBudgetSyncPos[];
 };
 
 /** 44 조립 입력. */
@@ -168,6 +202,19 @@ export type AdminCommandInput = {
    * `LaunchPlanService` 는 어댑터 `canSet` 거짓으로 op 10 을 보내지 않는다(라우트 503 LAUNCH_TAIL_PROBE_UNAVAILABLE).
    */
   launchTailProbeOffsetsUs?: readonly number[];
+  /**
+   * op 11 만 싣는다 — long(원 · 부호 있는 증감 · 출처 서버 저널 E 레코드 `realized_pnl_krw` 합). −2^63 ≤ v < 2^63 · 밖이면 조립이 throw.
+   * 위치 설정(`budgetSyncSet`)이면 0 이어야 한다(아니면 RangeError — 서버 code 1 고정 문구를 relay 가 먼저 막는다).
+   */
+  budgetDeltaKrw?: bigint;
+  /** op 11 만 싣는다 — 출처 서버 저널 epoch(`BUDGET_SYNC_EPOCH_RE` · 밖이면 RangeError). */
+  budgetSyncEpoch?: string;
+  /** op 11 만 싣는다 — 「여기까지」 seq(ulong · 0 ~ INT64_MAX · 밖이면 RangeError). */
+  budgetSyncSeq?: bigint;
+  /** op 11 만 싣는다 — relay 가 아는 서버 위치(「여기부터」 대조 · 0 ~ INT64_MAX). 위치 설정에서는 서버가 읽지 않는다. */
+  budgetSyncPrevSeq?: bigint;
+  /** op 11 만 싣는다 — 참 = 위치 설정 전용(위치 = `budgetSyncSeq` · 증감 0 필수). */
+  budgetSyncSet?: boolean;
 };
 
 /** 발사 계획 프로파일 — 94 의 `profile` · 44 의 `launch_profile`. 목록 정본 = shared `LaunchPlanProfile`(Q16 · N · G2). */
@@ -237,6 +284,12 @@ export type AdminCommandResult = {
   message: string;
   /** 서버 메모리 카운터 — **재기동 시 1 로 돌아간다.** 신선도 비교 키로 쓰지 않는다. */
   usersRev: bigint;
+  /**
+   * op 11 응답의 위치 칸(86 말미 · Phase 45) — 86 `budget_sync_epoch` 칸이 있을 때만 키를 둔다(빈 문자열 포함). **위치 있음 판정은
+   * 이 키 존재로만** 한다 — seq · budgetKrw 가 0 이면 FlatBuffers 기본값이라 바이트에 없을 수 있다(0 과 「없음」 은 구별되지 않는다).
+   * 실리는 갈래: 위치 설정 · 이미 반영 · 위치 불일치(17) · 반영. 위치 없음(14) · 형식 거부(1) 등에는 없다.
+   */
+  budgetSync?: { epoch: string; seq: bigint; budgetKrw: bigint };
 };
 
 /** 87 의 유저 1명. 비밀번호 없음. */
@@ -254,6 +307,12 @@ export type AdminUsersSnapshot = {
   /** 서버 메모리 카운터 — **재기동 시 1 로 돌아간다.** 신선도 비교 키로 쓰지 않는다(접속마다 op 5 로 전체 대조). */
   usersRev: bigint;
   users: AdminSnapshotUser[];
+  /**
+   * 그 서버 자기 저널 epoch(87 말미 · Phase 45) — **null = 구 서버(칸 없음 · op 11 을 보내지 않는다) · "" = 새 서버인데 저널 안 열림(대기)
+   * · 값 = 그 서버 자기 epoch**(출처 epoch 와 같으면 보내지 않는다). `undefined` 는 null 과 같게 본다(손으로 만든 87 대역).
+   * 87 전용 — planner · snapshot-sink · session-sync 는 읽지 않는다. 빈 문자열로 뭉개지 않는다(구 서버 신호가 사라진다 · Pitfall 7).
+   */
+  journalEpoch?: string | null;
 };
 
 /**

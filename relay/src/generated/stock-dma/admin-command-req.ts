@@ -123,8 +123,35 @@ launchTailProbeOffsetsUsArray():Int32Array|null {
   return offset ? new Int32Array(this.bb!.bytes().buffer, this.bb!.bytes().byteOffset + this.bb!.__vector(this.bb_pos + offset), this.bb!.__vector_len(this.bb_pos + offset)) : null;
 }
 
+budgetDeltaKrw():bigint {
+  const offset = this.bb!.__offset(this.bb_pos, 32);
+  return offset ? this.bb!.readInt64(this.bb_pos + offset) : BigInt('0');
+}
+
+budgetSyncEpoch():string|null
+budgetSyncEpoch(optionalEncoding:flatbuffers.Encoding):string|Uint8Array|null
+budgetSyncEpoch(optionalEncoding?:any):string|Uint8Array|null {
+  const offset = this.bb!.__offset(this.bb_pos, 34);
+  return offset ? this.bb!.__string(this.bb_pos + offset, optionalEncoding) : null;
+}
+
+budgetSyncSeq():bigint {
+  const offset = this.bb!.__offset(this.bb_pos, 36);
+  return offset ? this.bb!.readUint64(this.bb_pos + offset) : BigInt('0');
+}
+
+budgetSyncPrevSeq():bigint {
+  const offset = this.bb!.__offset(this.bb_pos, 38);
+  return offset ? this.bb!.readUint64(this.bb_pos + offset) : BigInt('0');
+}
+
+budgetSyncSet():boolean {
+  const offset = this.bb!.__offset(this.bb_pos, 40);
+  return offset ? !!this.bb!.readInt8(this.bb_pos + offset) : false;
+}
+
 static startAdminCommandReq(builder:flatbuffers.Builder) {
-  builder.startObject(14);
+  builder.startObject(19);
 }
 
 static addRequestId(builder:flatbuffers.Builder, requestId:bigint) {
@@ -215,6 +242,26 @@ static createLaunchTailProbeOffsetsUsVector(builder:flatbuffers.Builder, data:nu
 
 static startLaunchTailProbeOffsetsUsVector(builder:flatbuffers.Builder, numElems:number) {
   builder.startVector(4, numElems, 4);
+}
+
+static addBudgetDeltaKrw(builder:flatbuffers.Builder, budgetDeltaKrw:bigint) {
+  builder.addFieldInt64(14, budgetDeltaKrw, BigInt('0'));
+}
+
+static addBudgetSyncEpoch(builder:flatbuffers.Builder, budgetSyncEpochOffset:flatbuffers.Offset) {
+  builder.addFieldOffset(15, budgetSyncEpochOffset, 0);
+}
+
+static addBudgetSyncSeq(builder:flatbuffers.Builder, budgetSyncSeq:bigint) {
+  builder.addFieldInt64(16, budgetSyncSeq, BigInt('0'));
+}
+
+static addBudgetSyncPrevSeq(builder:flatbuffers.Builder, budgetSyncPrevSeq:bigint) {
+  builder.addFieldInt64(17, budgetSyncPrevSeq, BigInt('0'));
+}
+
+static addBudgetSyncSet(builder:flatbuffers.Builder, budgetSyncSet:boolean) {
+  builder.addFieldInt8(18, +budgetSyncSet, +false);
 }
 
 static endAdminCommandReq(builder:flatbuffers.Builder):flatbuffers.Offset {

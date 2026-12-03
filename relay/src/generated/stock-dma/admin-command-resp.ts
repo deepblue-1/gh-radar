@@ -49,8 +49,25 @@ usersRev():bigint {
   return offset ? this.bb!.readUint64(this.bb_pos + offset) : BigInt('0');
 }
 
+budgetSyncEpoch():string|null
+budgetSyncEpoch(optionalEncoding:flatbuffers.Encoding):string|Uint8Array|null
+budgetSyncEpoch(optionalEncoding?:any):string|Uint8Array|null {
+  const offset = this.bb!.__offset(this.bb_pos, 14);
+  return offset ? this.bb!.__string(this.bb_pos + offset, optionalEncoding) : null;
+}
+
+budgetSyncSeq():bigint {
+  const offset = this.bb!.__offset(this.bb_pos, 16);
+  return offset ? this.bb!.readUint64(this.bb_pos + offset) : BigInt('0');
+}
+
+budgetKrw():bigint {
+  const offset = this.bb!.__offset(this.bb_pos, 18);
+  return offset ? this.bb!.readUint64(this.bb_pos + offset) : BigInt('0');
+}
+
 static startAdminCommandResp(builder:flatbuffers.Builder) {
-  builder.startObject(5);
+  builder.startObject(8);
 }
 
 static addRequestId(builder:flatbuffers.Builder, requestId:bigint) {
@@ -73,18 +90,33 @@ static addUsersRev(builder:flatbuffers.Builder, usersRev:bigint) {
   builder.addFieldInt64(4, usersRev, BigInt('0'));
 }
 
+static addBudgetSyncEpoch(builder:flatbuffers.Builder, budgetSyncEpochOffset:flatbuffers.Offset) {
+  builder.addFieldOffset(5, budgetSyncEpochOffset, 0);
+}
+
+static addBudgetSyncSeq(builder:flatbuffers.Builder, budgetSyncSeq:bigint) {
+  builder.addFieldInt64(6, budgetSyncSeq, BigInt('0'));
+}
+
+static addBudgetKrw(builder:flatbuffers.Builder, budgetKrw:bigint) {
+  builder.addFieldInt64(7, budgetKrw, BigInt('0'));
+}
+
 static endAdminCommandResp(builder:flatbuffers.Builder):flatbuffers.Offset {
   const offset = builder.endObject();
   return offset;
 }
 
-static createAdminCommandResp(builder:flatbuffers.Builder, requestId:bigint, ok:boolean, code:number, messageOffset:flatbuffers.Offset, usersRev:bigint):flatbuffers.Offset {
+static createAdminCommandResp(builder:flatbuffers.Builder, requestId:bigint, ok:boolean, code:number, messageOffset:flatbuffers.Offset, usersRev:bigint, budgetSyncEpochOffset:flatbuffers.Offset, budgetSyncSeq:bigint, budgetKrw:bigint):flatbuffers.Offset {
   AdminCommandResp.startAdminCommandResp(builder);
   AdminCommandResp.addRequestId(builder, requestId);
   AdminCommandResp.addOk(builder, ok);
   AdminCommandResp.addCode(builder, code);
   AdminCommandResp.addMessage(builder, messageOffset);
   AdminCommandResp.addUsersRev(builder, usersRev);
+  AdminCommandResp.addBudgetSyncEpoch(builder, budgetSyncEpochOffset);
+  AdminCommandResp.addBudgetSyncSeq(builder, budgetSyncSeq);
+  AdminCommandResp.addBudgetKrw(builder, budgetKrw);
   return AdminCommandResp.endAdminCommandResp(builder);
 }
 }

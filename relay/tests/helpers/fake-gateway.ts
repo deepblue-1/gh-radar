@@ -177,6 +177,16 @@ export type AdminCommandRequest = {
   launchMarket: string;
   /** op 10 목록 모드 탐침 µs(vtable 30 · gh-trade Phase 50) — 칸 없음 = null · 빈 벡터 = [](끔). */
   launchTailProbeOffsetsUs: number[] | null;
+  /** op 11 증감(원 · long · vtable 32 · 부재 = 0n — Phase 45). */
+  budgetDeltaKrw: bigint;
+  /** op 11 출처 epoch(vtable 34) — 칸 없음 = null(빈 문자열과 구별 — 서버 ③ 판정 흉내). */
+  budgetSyncEpoch: string | null;
+  /** op 11 「여기까지」 seq(vtable 36 · 부재 = 0n). */
+  budgetSyncSeq: bigint;
+  /** op 11 「여기부터」 대조 위치(vtable 38 · 부재 = 0n). */
+  budgetSyncPrevSeq: bigint;
+  /** op 11 위치 설정(vtable 40 · 부재 = false). */
+  budgetSyncSet: boolean;
 };
 
 /** admin handler 결과 — 86 입력(생략 = 86 없음 · op 5) + 선택 87 입력. 둘 다 있으면 86 → 87 순서로 쓴다. */
@@ -209,6 +219,13 @@ export type FakeAdminState = {
    * 한도 복사」 · 값은 `costs` 가 계좌번호 키라 저절로 같다). 기본 false = 종전 code 7(AccountConflict).
    */
   allowSharedAccounts?: boolean;
+  /**
+   * Phase 45 — 서버 자기 저널 epoch(87 `journal_epoch`). **null · 생략 = 구 서버**(op 11 → code 1 「알 수 없는 명령입니다」 · 87 에 칸
+   * 없음 · 계좌 행 `budget_sync` 도 없음) · "" = 새 서버인데 저널 안 열림(op 11 → code 16) · 값 = 자기 epoch(출처와 같으면 code 15).
+   */
+  journalEpoch?: string | null;
+  /** Phase 45 — 계좌별 예수금 동기화 위치(정규화 계좌번호 → 출처 epoch → seq). op 11 이 처음 쓸 때 만든다. */
+  budgetSyncPos?: Map<string, Map<string, bigint>>;
 };
 
 /** Phase 36 — 서버 계좌 1개의 예수금 · 비용률. */
@@ -1019,6 +1036,11 @@ export function readAdminCommandRequest(msgType: number, payload: Buffer): Admin
       const arr = req.launchTailProbeOffsetsUsArray();
       return arr === null ? null : Array.from(arr);
     })(),
+    budgetDeltaKrw: req.budgetDeltaKrw(),
+    budgetSyncEpoch: req.budgetSyncEpoch(),
+    budgetSyncSeq: req.budgetSyncSeq(),
+    budgetSyncPrevSeq: req.budgetSyncPrevSeq(),
+    budgetSyncSet: req.budgetSyncSet(),
     account:
       a === null
         ? null
@@ -1047,13 +1069,23 @@ const FAKE_ADMIN_CODE = {
   NoSuchAccount: 8,
   Busy: 9,
   LastAccount: 12,
+  BudgetSyncNoPosition: 14,
+  BudgetSyncSelfEpoch: 15,
+  BudgetSyncNoJournal: 16,
+  BudgetSyncPosMismatch: 17,
 } as const;
+
+/** 서버 epoch 형식(`YYYYMMDD-` + 소문자 16진 32자) — gh-trade 판정 ③ 흉내. relay `BUDGET_SYNC_EPOCH_RE` 를 import 하지 않는다(같은 이유). */
+const FAKE_BUDGET_SYNC_EPOCH_RE = /^\d{8}-[0-9a-f]{32}$/;
+const FAKE_INT64_MAX = (1n << 63n) - 1n;
 
 /**
  * 87 입력 — 유저는 Map 순서(파일 순 흉내), 계좌는 priority 오름차순(안정 정렬). `state.costs` 에 그 계좌번호가 있으면 그 계좌의
  * 모든 유저 행에 같은 예수금 · 비용률을 싣는다(Phase 36 · 서버 계좌 단위 값) — 없으면 필드 없음(구 서버 · 미설정 = 0).
  */
 function adminSnapshotOf(state: FakeAdminState): FakeAdminUsersSnapshotInput {
+  // Phase 45 — 새 서버(journalEpoch 가 문자열 · "" 포함)만 87 에 journal_epoch 와 계좌 행 budget_sync(위치 없으면 길이 0)를 싣는다.
+  const newServer = typeof state.journalEpoch === "string";
   return {
     usersRev: state.usersRev,
     users: [...state.users].map(([userId, accounts]) => ({
@@ -1062,16 +1094,20 @@ function adminSnapshotOf(state: FakeAdminState): FakeAdminUsersSnapshotInput {
         .sort((x, y) => (x.priority ?? 0) - (y.priority ?? 0))
         .map((a) => {
           const cost = state.costs?.get(a.accountNo ?? "");
-          return cost !== undefined ? { ...a, ...cost } : { ...a };
+          const row = cost !== undefined ? { ...a, ...cost } : { ...a };
+          if (!newServer) return row;
+          const pos = state.budgetSyncPos?.get(a.accountNo ?? "");
+          return { ...row, budgetSync: pos === undefined ? [] : [...pos].map(([epoch, seq]) => ({ epoch, seq })) };
         }),
     })),
+    ...(newServer ? { journalEpoch: state.journalEpoch } : {}),
   };
 }
 
 /** 계좌 입력 → 7필드 완성본 (비교용 — op 3 멱등은 주문자 IP/MAC 까지 7필드 · gh-trade 인박스 261010 · 없음 = 빈 문자열). */
 function fullAccount(
   a: FakeAdminAccountInput,
-): Required<Omit<FakeAdminAccountInput, "budgetKrw" | "feePpm" | "sellTaxPpm">> {
+): Required<Omit<FakeAdminAccountInput, "budgetKrw" | "feePpm" | "sellTaxPpm" | "budgetSync">> {
   return {
     accountNo: a.accountNo ?? "",
     name: a.name ?? "",
@@ -1143,9 +1179,83 @@ export function defaultAdminHandler(state: FakeAdminState): FakeAdminHandler {
     return { ...reply, resp: { ...reply.resp, message } };
   };
 
+  /**
+   * Phase 45 op 11 AdjustAccountBudget(gh-trade 53 · 인박스 261203 판정 순서 ③ ~ ⑬ · 문구 원문 바이트 그대로). account_no 만 읽는다.
+   * 어느 갈래든 users_rev 를 올리지 않고 87 을 내지 않는다. 86 위치 칸(epoch · seq · budget_krw)은 ⑨ ⑪ ⑫ ⑬ 에만 싣는다.
+   * 구 서버(`journalEpoch` null · 생략)는 op 11 을 모른다 — code 1 「알 수 없는 명령입니다」.
+   */
+  const adjustBudget = (req: AdminCommandRequest): FakeAdminReply => {
+    if (typeof state.journalEpoch !== "string") return fail(req, FAKE_ADMIN_CODE.BadOp, "알 수 없는 명령입니다");
+    const accountNo = req.account?.accountNo ?? "";
+    // ② account 없음 · 빈 값 · 12자 초과
+    if (accountNo === "" || accountNo.length > 12) return fail(req, FAKE_ADMIN_CODE.BadAccountNo, "계좌번호가 비어 있습니다");
+    // ③ epoch 칸 없음 · 빈 값 · 형식 밖
+    const epoch = req.budgetSyncEpoch;
+    if (epoch === null || !FAKE_BUDGET_SYNC_EPOCH_RE.test(epoch)) {
+      return fail(req, FAKE_ADMIN_CODE.BadOp, "예수금 동기화 epoch 형식 오류(YYYYMMDD-32hex)");
+    }
+    // ④ seq 범위(원문 물결표는 붙여 쓴다)
+    if (req.budgetSyncSeq > FAKE_INT64_MAX) return fail(req, FAKE_ADMIN_CODE.BadOp, "예수금 동기화 seq 범위 밖(0~9223372036854775807)");
+    // ⑤ 위치 설정인데 증감 ≠ 0
+    if (req.budgetSyncSet && req.budgetDeltaKrw !== 0n) {
+      return fail(req, FAKE_ADMIN_CODE.BadOp, "예수금 동기화 위치 설정에는 증감을 실을 수 없습니다");
+    }
+    // ⑥ 저널 없음 · ⑦ 자기 epoch
+    if (state.journalEpoch === "") {
+      return fail(req, FAKE_ADMIN_CODE.BudgetSyncNoJournal, "이 서버 저널이 열리지 않아 예수금 동기화를 받을 수 없습니다");
+    }
+    if (epoch === state.journalEpoch) return fail(req, FAKE_ADMIN_CODE.BudgetSyncSelfEpoch, "자기 서버 저널의 증감은 반영하지 않습니다");
+    // ⑧ 그 서버에 그 계좌 행 없음
+    if (ownerOf(accountNo) === null) return fail(req, FAKE_ADMIN_CODE.NoSuchAccount, "이 서버에 없는 계좌");
+
+    const costs = (state.costs ??= new Map());
+    const all = (state.budgetSyncPos ??= new Map());
+    const positions = all.get(accountNo) ?? new Map<string, bigint>();
+    const budgetOf = (): bigint => costs.get(accountNo)?.budgetKrw ?? 0n;
+    const answer = (code: number, message: string, seq: bigint): FakeAdminReply => ({
+      resp: {
+        requestId: req.requestId,
+        ok: code === FAKE_ADMIN_CODE.Ok,
+        code,
+        message,
+        usersRev: state.usersRev,
+        budgetSyncEpoch: epoch,
+        budgetSyncSeq: seq,
+        budgetKrw: budgetOf(),
+      },
+    });
+    // ⑨ 위치 설정 — 없던 위치 · 덮어쓰기 모두 대입(prev 안 읽음)
+    if (req.budgetSyncSet) {
+      positions.set(epoch, req.budgetSyncSeq);
+      all.set(accountNo, positions);
+      return answer(FAKE_ADMIN_CODE.Ok, "예수금 동기화 위치 설정", req.budgetSyncSeq);
+    }
+    // ⑩ 위치 없음
+    const pos = positions.get(epoch);
+    if (pos === undefined) return fail(req, FAKE_ADMIN_CODE.BudgetSyncNoPosition, "예수금 동기화 위치 없음 — 위치 설정이 먼저 필요합니다");
+    // ⑪ 이미 반영
+    if (req.budgetSyncSeq <= pos) return answer(FAKE_ADMIN_CODE.Ok, "예수금 동기화 이미 반영", pos);
+    // ⑫ prev ≠ 위치
+    if (req.budgetSyncPrevSeq !== pos) {
+      return answer(FAKE_ADMIN_CODE.BudgetSyncPosMismatch, "예수금 동기화 위치 불일치 — 응답의 위치부터 다시 합산하세요", pos);
+    }
+    // ⑬ 반영 — 한도 0(미설정) 계좌는 증감을 버리고 위치만 · 증감 0 도 위치만 · 0 이하는 1원 고정
+    positions.set(epoch, req.budgetSyncSeq);
+    all.set(accountNo, positions);
+    const before = budgetOf();
+    if (before === 0n || req.budgetDeltaKrw === 0n) return answer(FAKE_ADMIN_CODE.Ok, "예수금 동기화 위치 전진", req.budgetSyncSeq);
+    let after = before + req.budgetDeltaKrw;
+    if (after <= 0n) after = 1n;
+    if (after === before) return answer(FAKE_ADMIN_CODE.Ok, "예수금 동기화 위치 전진", req.budgetSyncSeq);
+    const prevCost = costs.get(accountNo) ?? { budgetKrw: 0n, feePpm: 0, sellTaxPpm: 0 };
+    costs.set(accountNo, { ...prevCost, budgetKrw: after });
+    return answer(FAKE_ADMIN_CODE.Ok, "예수금 동기화 반영", req.budgetSyncSeq);
+  };
+
   return (req) => {
     if (req.op === 5) return { snapshot: adminSnapshotOf(state) };
     if (req.op === 6 || req.op === 7) return setCost(req);
+    if (req.op === 11) return adjustBudget(req);
     if (req.op < 1 || req.op > 5) return fail(req, FAKE_ADMIN_CODE.BadOp, "알 수 없는 명령입니다");
     if (req.userId === "") return fail(req, FAKE_ADMIN_CODE.BadUserId, "사용자 ID 가 비어 있습니다");
     const accounts = state.users.get(req.userId);
