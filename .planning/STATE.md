@@ -25,7 +25,7 @@ current_phase_name: 어드민 정산
 See: .planning/PROJECT.md (updated 2026-11-22 after Phase 44)
 
 **Core value:** 트레이더가 급등 종목을 빠르게 포착하고, 해당 종목의 시장 심리를 AI 요약으로 즉시 파악할 수 있어야 한다
-**Current focus:** v1.1 전 phase 완료 — 새 작업은 `/gsd-phase add` 또는 `/gsd-quick`
+**Current focus:** Phase 45 서버 간 예수금 동기화(2026-12-03 추가 · 미착수 — gh-trade 인계 노트 대기 → `/gsd-discuss-phase 45`)
 
 ## Current Position
 
@@ -63,6 +63,7 @@ Progress: [██████████] 100% (15/15 phases · 180/180 plans)
 - Phase 42 added (2026-11-12): 틱뷰어 봉차트·이동평균·수익률 겹쳐보기 — 사용자가 「1분봉/5분봉 · EMA/SMA · 거래량 · 누적/당일 평단 · 팀 누적/당일 수익률을 매집차트와 겹쳐 보고 싶다」 고 요청, 규모 조사 뒤 세 덩어리(봉 · 이동평균 · 거래량 / 당일 수익률 선 / 누적 평단 · 누적 수익률) 전부 진행으로 결정. 누적 수익률은 미실현 기준. **기존 차트는 건드리지 않고 새 차트를 따로 만들어 전환 스위치로 비교 후 채택 결정**. 누적 평단은 매집감지 보고서 payload `avg_px` 가 이미 있어 틱 열기 RPC 한 키 추가로 닿음(gh-trade 변경 없음). 그리는 방식(순수 SVG 권고 vs lightweight-charts)은 discuss 에서 확정. Phase 41 실행 중에 추가 — STATE 의 현재 위치 · 진행률 칸은 건드리지 않음
 - Phase 43 added (2026-11-12): 공개매수 공시 텔레그램 알림 — 트렐로 「전자공시에서 공개매수 뜨면, 텔레그램 알림」(gNcHVLC3) 검토. 한투 `news-title` 공시 피드에는 금감원 보고서류가 오지 않음(운영 DB 공시 1,993건 중 공개매수 0건 · 11-11 에스텍은 DART 07:48 → 한투 첫 관련 글 09:03), KIND 는 DART 보다 0 ~ 1분 늦고 공식 API 없음, DART RSS 는 지분공시 누락 → **OpenDART 공시검색 `pblntf_detail_ty=D004` 고정 주기 폴링**으로 결정. API 반영 지연 실측 0 ~ 수 초(12:45 ~ 13:10 · 8건 · 장전 표본 없음). 공식 API 운영 기준 적용(20,000회/일의 75%). OpenDART 키는 사용자 전달(Secret Manager 미등록) · 텔레그램 봇 토큰 · chat id 미보유. 카드의 「공개매수 설명회」 = 「공개매수설명서」 로 사용자 확정. 미결: 알림 범위 · 실행 자리 · 가격 본문 파싱. Phase 41 실행 중 · Phase 42 discuss 중(다른 세션)에 추가 — STATE 의 현재 위치 · 진행률 칸은 건드리지 않음. `phase.add` 가 한글 제목이라 디렉터리를 `43-` 로 만들어 `43-tender-offer-telegram-alert` 로 바꿈
 - Phase 44 added (2026-11-19): 어드민 정산 — 3인 팀(김현중 · 정근형 · 심쥬니) 수익 정산 화면 `/admin/settlement`. 사용자 요청으로 목업부터(스케치 033 · 1차 A/B/C 중 A 「사람 먼저」 → 2차 실제 내역 `a-real.html` 채택). 규칙 6개(묶음 2개 · 실현손익 합 · 정산 확정 ≠ 출금 · 쥬니 묶음 4억 회복 전 정산 없음 · 손실 −1억까지 심쥬니 · 8/10 법인 용역 3억 = 계좌 옮김 · 명의 대 몫 + 이체 누적)는 ROADMAP Phase 44 에 박제. DB 표 · server · 화면이 다 들어가 quick 대신 phase
+- Phase 45 added (2026-12-03): 서버 간 예수금 동기화 — gh-trade-05 가 상의 요청(KB117 이 11-30 부터 KB120 과 같은 계좌 2개로 가동 · 12-03 예수금 갈림 실측 = 「켜기 전 결정 — 예수금 갈림(Phase 36 D-03)」 현실화). B안(체결 증감 전달 · 44 op 11) 계약을 gh-trade-05 와 잠정 합의(relay 는 DB 적재 뒤 읽기 · 합친 증감 + 여기까지 seq · 위치는 서버 · op 6 시점 제한은 relay). 사용자 결정 「페이즈로 진행」(quick 아님). 정본 인계 노트 대기 · 디렉터리 `45-account-budget-sync`(한글 제목 slug 빈칸 → 영문 rename)
 
 ### Pending Todos
 
