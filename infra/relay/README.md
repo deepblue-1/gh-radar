@@ -689,6 +689,36 @@ sudo docker logs --since <t> gh-radar-relay 2>&1 | grep -E '\[QUOTE\]|\[HUB\] (q
 > 브라우저는 같은 원천(`QuoteStatus`)에서 `quote.state` 프레임을 받는다 — 배지는 3초 디바운스, 알림은 60초 유예라
 > 짧은 재접속은 배지에도 알림에도 드러나지 않는다.
 
+### `/healthz` `budgetSync` 해석
+
+서버 간 예수금 동기화(Phase 45)의 진단 계수다. **본문 전용 — 503 판정에도 uptime 알림 정책에도 들어가지 않는다(D-16).**
+동기화가 멈춰도 시세 · 주문 · 저널은 멀쩡하고, 멈춤은 계좌 메뉴가 사람에게 보인다. 그래서 이 블록 값이 나빠도 `/healthz` 는 200 그대로다.
+키는 12개 고정 — 계수 · 경과초 · `storeReady` 와 서버 키 목록(`legacyServerKeys`) 하나뿐이고, 계좌번호 · 사용자 식별자는 없다
+(서버 키는 `adminConns.<서버 키>` 와 같은 운영 이름). 원천은 `relay/src/admin/budget-sync.ts` 의 `health()` 다.
+
+```bash
+curl -s https://dma.jx1.io/healthz | jq .budgetSync
+# {"accountsOn":2,"accountsPaused":0,"accountsStopped":0,"inFlight":0,"lastSentAgeSec":12,"codeCounts":{"0":40},
+#  "laggingPairs":0,"seqRegressionSources":0,"epochInvalidSources":0,"legacyServers":2,"legacyServerKeys":["KB121","KYOBO127"],"storeReady":true}
+```
+
+| 키 | 뜻 · 정상 값 | 볼 때 |
+|---|---|---|
+| `accountsOn` | 동기화가 켜진 계좌 수(상태 표 `mode = on` · 저절로 멈춘 계좌 제외) | 기준점을 맞춘 계좌 수와 같아야 한다 |
+| `accountsPaused` | 사람이 멈춘 계좌 수 | 멈춘 기억이 없는데 늘면 계좌 메뉴에서 누가 멈췄는지(감사 로그 `route` `…/budget-sync/pause`) 확인 |
+| `accountsStopped` | 저절로 멈춘 계좌 수(relay 메모리 덮개 포함) · 정상 0 | **`> 0` 이면 계좌 메뉴에서 「저절로 멈춤」 이유를 확인**한다 — 원인을 고친 뒤 기준점 맞추기로만 다시 켜진다 |
+| `inFlight` | 응답(86)을 기다리는 체결 증감 전달 수 · 평소 0 ~ 몇 건 | 장중에 수십 건으로 쌓인 채 줄지 않으면 대상 서버 admin 연결(`adminConns.<키>.state`)부터 본다 |
+| `lastSentAgeSec` | 마지막 증감 전달 뒤 경과초 · 보낸 적 없으면 `null` | 장중 체결이 있는데 계속 커지기만 하면 전달이 멈춘 것 — `laggingPairs` · relay 로그 `[budget-sync]` 와 대조 |
+| `codeCounts` | 전달 응답 code(문자열 키) → 누적 횟수 · 대부분 `"0"` | **`"17"` 이 늘면 위치 불일치 → 즉시 재합산 1회가 돈 것**(계약 재량값). 계속 늘면 그 계좌 값을 계좌 메뉴에서 대조. `"14"` 위치 없음 · `"15"` 같은 체결 기록 세대는 그 계좌를 멈춘다(`accountsStopped`). `"16"` 저널 안 열림은 멈춤 없이 그 대상만 다음 깨움까지 쉰다 — 계속 늘면 그 서버 주문 기록기를 본다. `"8"` 은 그 서버에 계좌가 없음(다음 87 까지 대상에서 뺀다) |
+| `laggingPairs` | 켜진 계좌의 (대상, 출처) 쌍 중 알려진 마지막 체결이 대상 위치보다 앞선 쌍 수 · 평소 0(체결 직후 수 초만 잠깐 1 ~ 몇) | 수 분 넘게 0 이 아니면 전달이 밀린 것 — `inFlight` · 대상 서버 연결 확인 |
+| `seqRegressionSources` | 켜진 서버 중 주문 기록 seq 가 뒤로 간 적이 있는 서버 수 · 정상 0 | **`> 0` 이면 그 서버 저널 seq 역행** — 같은 epoch 에서 게이트웨이가 기록을 잃은 것. 그 서버를 가진 계좌 값을 계좌 메뉴에서 대조 |
+| `epochInvalidSources` | 켜진 서버 중 주문 기록 epoch 가 형식 밖인 서버 수 · 정상 0 | **`> 0` 이면 그 서버 저널 epoch 형식 확인**(gh-trade 저널 이름표) — 그 서버의 체결은 전달되지 않는다 |
+| `legacyServers` · `legacyServerKeys` | 켜져 있고 87 을 받은 서버 중 옛 빌드(87 에 주문 기록 식별자 칸이 없음)인 서버 수 · 키(레지스트리 순) | **동기화할 서버(첫날 KB120 · KB117 · KYOBO119 · KYOBO112)가 키 목록에 있으면 안 된다.** 올리지 않는 서버(KB121 · KYOBO127)는 켜져 붙어 있으면 남는 것이 정상이다. 옛 빌드 서버가 가진 계좌는 기준점 맞추기를 눌러도 켜지지 않고 「옛 버전」 멈춤으로 기록된다(45-04 구 서버 규칙) |
+| `storeReady` | 상태 표(`dma_budget_sync_accounts`)를 읽었는가 · 정상 `true`(부팅 직후 몇 초만 `false`) | **`false` 가 이어지면 상태 표를 못 읽는 중** — 기준점을 맞춘 적 있는 계좌의 예수금 저장이 「체결 기록 확인 전」(409 `BUDGET_SYNC_NOT_READY`)으로 거절된다. 60초 넘으면 relay 로그에 error 1줄(`상태 표를 60초 넘게 못 읽음`) — Supabase 도달성부터 본다 |
+
+> 이 블록은 503 · uptime 알림과 무관하다(D-16). 경보로 만들고 싶어져도 uptime JSONPath 에 걸지 않는다 — 계좌 하나의
+> 멈춤으로 relay 전체가 내려간 것처럼 보이게 된다. 장중에 볼 것은 `accountsStopped` · `storeReady` · `legacyServerKeys` 셋이다.
+
 ---
 
 ## 터널 정지 판정 절차 — wg-probe
