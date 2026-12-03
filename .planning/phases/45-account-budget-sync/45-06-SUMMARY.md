@@ -22,11 +22,11 @@ provides:
 affects: [45-07, 45-15, 45-16, 45-17]
 
 actuals:
-  tokens: 16300
+  tokens: 16600
   tasks: 3
-  commits: 5
+  commits: 7  # 코드 6 + 첫 SUMMARY 커밋 1 — 이 갱신 커밋 전 측정
 plan_head_before: 98d7e56cf240230aadf5af7e628058f41b5a0f89
-plan_head_after: ba2881bb47b278882b22b97965344198ec270a42
+plan_head_after: ddd1f32d97846b1beb0058ca04bf3e0594998171
 
 tech-stack:
   added: []
@@ -124,6 +124,8 @@ status: complete
 3. **Task 2 RED** — `6c3f2d10` (test) — 「P45 전진 · 예수금 0」 6건 + `prepareWrite` 빈 골격
 4. **Task 2 GREEN** — `112c0da2` (feat) — 뒤처짐 전진 · 예수금 0 전진 · 쓰기 직전 밀기
 5. **Task 3** — `ba2881bb` (test) — 2대 통합 7건 · `setBudgetSyncPos`
+6. **마무리 검토 수정** — `ddd1f32d` (fix) — 꼬리 합산 계좌번호 대체값을 평소 합산과 맞춤 + 시험 1건
+7. **첫 SUMMARY** — `e90e7691` (docs) · 갱신은 이 다음 docs 커밋
 
 ## TDD 기록
 
@@ -161,6 +163,14 @@ frontmatter `key-decisions` 참고.
 - **Files modified:** relay/src/admin/budget-sync.ts
 - **Committed in:** 1aa3dbfb
 
+**2. [Rule 1 - 버그] 꼬리 합산의 계좌번호 대체값이 평소 합산과 달랐다**
+- **Found during:** 마무리 검토(Task 3 뒤)
+- **Issue:** 저널 원문 계좌번호를 모를 때(relay 재시작 뒤 · 그 계좌 체결을 본 적 없음) 평소 합산(⑩)은 대상 87 원문을 쓰는데, 꼬리 합산은 상태 표 행 원문을 썼다. 두 모양이 다르면(예: 하이픈) 꼬리 합산이 체결 0 으로 읽힌다. 그러면 위치 설정이 그대로 나가 옛 epoch 꼬리를 영영 잃는다.
+- **Fix:** `#epochSwitch` 가 대상 계좌 `acct` 를 받아 `acct.accountNo` 로 대체한다.
+- **Files modified:** relay/src/admin/budget-sync.ts · relay/tests/budget-sync.test.ts(시험 「꼬리 합산의 계좌번호」)
+- **Verification:** 두 시험 파일 106/106 · typecheck 0
+- **Committed in:** ddd1f32d
+
 ### 플랜 문구 해석 · 모양 차이(기록)
 
 - `#heldEpochs` 를 86 code 0 만이 아니라 위치 칸이 실린 모든 86(0 · 17)에서 더한다. 17 의 위치 칸도 「그 서버가 그 epoch 위치를 가짐」 이라는 사실이다.
@@ -171,11 +181,12 @@ frontmatter `key-decisions` 참고.
 
 ---
 
-**Total deviations:** 1 auto-fixed(Rule 2) + 해석 · 모양 차이 5건. **Impact:** 범위 확대 없음. 가드 1건은 잘못된 위치가 찍히는 길을 막는다.
+**Total deviations:** 2 auto-fixed(Rule 2 · Rule 1) + 해석 · 모양 차이 5건. **Impact:** 범위 확대 없음. 둘 다 옛 epoch 꼬리를 틀리게 찍거나 잃는 길을 막는다.
 
 ## Issues Encountered
 
-- **verify 체인의 표지(`SYNC-EPOCH-OK` · `SYNC-ADVANCE-OK` · `SYNC-2GW-OK`)가 찍히지 않는다:** 체인 끝 `typecheck:tests` 가 기준선부터 있던 `relay/tests/admin-dispatcher.test.ts(179,33)` TS2345 1건으로 실패한다(이 플랜 범위 밖 · 45-04 · 45-05 와 같음). 단계를 나눠 돌렸다 — shared build ✓ · `tests/budget-sync.test.ts` 96/96 ✓ · `tests/budget-sync-gateway.test.ts` 9/9 ✓ · relay 시험 전체 67파일 2,167 통과 · 1 건너뜀 ✓ · `typecheck` 오류 0 ✓ · `typecheck:tests` 는 그 1건뿐(이 플랜 파일 오류 0).
+- **verify 체인의 표지(`SYNC-EPOCH-OK` · `SYNC-ADVANCE-OK` · `SYNC-2GW-OK`)가 찍히지 않는다:** 체인 끝 `typecheck:tests` 가 기준선부터 있던 `relay/tests/admin-dispatcher.test.ts(179,33)` TS2345 1건으로 실패한다(이 플랜 범위 밖 · 45-04 · 45-05 와 같음). 단계를 나눠 돌렸다 — shared build ✓ · `tests/budget-sync.test.ts` 97/97(수정 뒤) ✓ · `tests/budget-sync-gateway.test.ts` 9/9 ✓ · relay 시험 전체 67파일 2,167 통과 · 1 건너뜀 ✓(Task 3 커밋 시점 · 수정 커밋은 src 한 함수 + 단위 시험 1건이라 두 시험 파일만 다시 돌림) · `typecheck` 오류 0 ✓ · `typecheck:tests` 는 그 1건뿐(이 플랜 파일 오류 0).
+- 인박스: `docs/inbox/from-gh-trade/` 에서 front matter 가 `status: open` 인 노트는 처리 중인 `261203-budget-sync-op11.md` 하나뿐이다(다른 파일의 검색 결과는 본문 예시).
 - macOS 에 `timeout` 명령이 없어 처음 두 번 실행이 출력 없이 끝났다(exit 127). 상한 없이 다시 돌렸다.
 - 플랜 커밋 대장 파일(git-dir)은 만들지 않았다 — 하네스가 복합 git 명령을 막아 base `98d7e56c` 로 직접 측정했다(`git rev-list --count 98d7e56c..HEAD` = 5 · SUMMARY 커밋 전).
 
@@ -192,14 +203,14 @@ frontmatter `key-decisions` 참고.
 
 ## Next Phase Readiness
 
-- **45-07:** 게이트를 통과한 예수금 쓰기(op 6) 직전에 `await budgetSync.prepareWrite(broker, accountNo)` 를 부른다. reject 하지 않고, 출처 확정 위치가 null 인 출처는 0건으로 끝난다(게이트 ① 이 이미 거절했을 자리). 운영 결선: writer `on("committed")` → `onCommitted` · `on("position")` → `onSourcePosition` · admin "snapshot" → `onSnapshot`.
+- **45-07:** 게이트를 통과한 예수금 쓰기(op 6) 직전에 `await budgetSync.prepareWrite(broker, accountNo)` 를 부른다. reject 하지 않고, 출처 확정 위치가 null 인 출처는 0건으로 끝난다(게이트 ① 이 이미 거절했을 자리). **풀렸다고 위치가 다 밀렸다는 보장은 없다** — 전진 op 11 이 timeout · offline · code 17(⑨ 는 재시도하지 않는다)이면 그 작업은 쉬고 끝난다. 「밀었음」 을 확인해야 하면 45-16 게이트가 위치를 다시 봐야 한다. 운영 결선: writer `on("committed")` → `onCommitted` · `on("position")` → `onSourcePosition` · admin "snapshot" → `onSnapshot`.
 - **45-16:** 게이트 ③ 「epoch 변경 대기」 는 `#epochSwitchOf(target, key, acct, pos, prev)` 를 그대로 쓴다(`prev` = 그 출처 writer `previousEpoch()` · `pos` = `committedPosition()` 을 같은 동기 구간에서). 기준점 · 계좌 추가 복사의 위치 설정도 `#sendAdjust` 로만 보내면 「가진 적 있음」 이 저절로 기록된다. 기준점 맞추기로 위치를 다시 세우면 잃은 위치 멈춤이 풀린다.
 - **45-15:** gh-trade 노트를 닫을 때 「쓰기 직전 밀기」 한 줄을 알린다(위 보고 항목).
 
 ## Self-Check: PASSED
 
 - 파일 4개 존재: relay/src/admin/budget-sync.ts · relay/tests/budget-sync.test.ts · relay/tests/budget-sync-gateway.test.ts · relay/tests/helpers/fake-gateway.ts
-- 커밋 5개 이 브랜치 이력에 있음: 161a9ed0 · 1aa3dbfb · 6c3f2d10 · 112c0da2 · ba2881bb
+- 커밋 7개 이 브랜치 이력에 있음: 161a9ed0 · 1aa3dbfb · 6c3f2d10 · 112c0da2 · ba2881bb · e90e7691 · ddd1f32d
 
 ---
 *Phase: 45-account-budget-sync*
