@@ -58,37 +58,42 @@ patterns-established:
 requirements-completed: []
 
 coverage:
-  - deliverable: "계좌 메뉴 예수금 저장이 relay 계좌 경로를 계좌당 1회 부르고 registered 합집합을 싣는다 · 서버 결과를 사용자 fanout 으로 되접는다"
+  - id: D1
+    description: "계좌 메뉴 예수금 저장이 relay 계좌 경로를 계좌당 1회 부르고 registered 합집합을 싣는다 · 서버 결과를 사용자 fanout 으로 되접는다"
     human_judgment: false
     verification:
-      - kind: test
+      - kind: integration
         ref: "server/tests/routes/admin-accounts.test.ts#PUT /api/admin/accounts/:broker/:accountNo/budget — 계좌 단위 1회"
         status: pass
-  - deliverable: "게이트 거절 BUDGET_SYNC_BUSY · BUDGET_SYNC_NOT_READY 가 409 code 그대로(fanout 으로 접지 않음) · 다른 409 · 5xx · 클라이언트 없음은 사용자 항목 error"
+  - id: D2
+    description: "게이트 거절 BUDGET_SYNC_BUSY · BUDGET_SYNC_NOT_READY 가 409 code 그대로(fanout 으로 접지 않음) · 다른 409 · 5xx · 클라이언트 없음은 사용자 항목 error"
     human_judgment: false
     verification:
-      - kind: test
+      - kind: integration
         ref: "server/tests/routes/admin-accounts.test.ts#relay 409 BUDGET_SYNC_BUSY / BUDGET_SYNC_NOT_READY / CONFLICT / relay 500"
         status: pass
-  - deliverable: "기준점 맞추기 · 멈춤 Express 경로(바디 검증 · 409 통과 · 502 · 503 · 403)"
+  - id: D3
+    description: "기준점 맞추기 · 멈춤 Express 경로(바디 검증 · 409 통과 · 502 · 503 · 403)"
     human_judgment: false
     verification:
-      - kind: test
+      - kind: integration
         ref: "server/tests/routes/admin-accounts.test.ts#budget-sync/baseline · budget-sync/pause · 비관리자 403"
         status: pass
-  - deliverable: "relay 클라이언트 메서드 4개(경로 · 바디 · 인코딩)"
+  - id: D4
+    description: "relay 클라이언트 메서드 4개(경로 · 바디 · 인코딩)"
     human_judgment: false
     verification:
-      - kind: test
+      - kind: integration
         ref: "server/tests/routes/admin-accounts.test.ts#RelayAdminClient 계좌 단위 메서드"
         status: pass
-  - deliverable: "개요 예수금 읽기가 budgetSync · offline 을 모양 검사 뒤 넘긴다"
+  - id: D5
+    description: "개요 예수금 읽기가 budgetSync · offline 을 모양 검사 뒤 넘긴다"
     human_judgment: false
     verification:
-      - kind: test
+      - kind: integration
         ref: "server/tests/routes/admin.test.ts#K7 ~ K11"
         status: pass
-      - kind: command
+      - kind: other
         ref: "pnpm --filter @gh-radar/server exec vitest run tests/routes/admin.test.ts tests/routes/admin-settlement.test.ts --maxWorkers=2 && pnpm --filter @gh-radar/server run typecheck"
         status: pass
 
@@ -134,7 +139,7 @@ status: complete
 - REFACTOR — 바꿀 것이 없어 커밋 없음.
 - RED 증거: `.planning/phases/45-account-budget-sync/red-evidence/45-08-t1.{json,tap}` · `45-08-t2.{json,tap}`.
 
-## Verification
+## 검증 결과
 
 - `SERVER-ACCOUNTS-OK` — `pnpm --filter @gh-radar/shared build && … vitest run tests/routes/admin-accounts.test.ts --maxWorkers=2 && … typecheck` (정정 뒤 81 passed)
 - `SERVER-OVERVIEW-SYNC-OK` — `… vitest run tests/routes/admin.test.ts tests/routes/admin-settlement.test.ts --maxWorkers=2 && … typecheck` (63 passed)
