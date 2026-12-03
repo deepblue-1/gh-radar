@@ -40,6 +40,7 @@ import { makeFakeRelay, relayReject, type FakeRelayCall, type FakeRelayHandler }
 
 const COSTS_PATH = "/internal/admin/account-costs";
 const BUDGET_RE = /^\/internal\/admin\/accounts\/([^/]+)\/([^/]+)\/budget$/;
+const GATE_RE = /^\/internal\/admin\/accounts\/([^/]+)\/([^/]+)\/budget-gate$/;
 /** Phase 44 의 사용자 단위 예수금 경로 — Phase 45 정산은 부르지 않는다. */
 const OLD_BUDGET_RE = /^\/internal\/admin\/dma-users\/[^/]+\/accounts\/[^/]+\/[^/]+\/budget$/;
 
@@ -144,8 +145,15 @@ const echoOk = (b: BudgetBody) => ({
   data: { results: (b.only ?? b.registered).map((server) => ({ server, outcome: "ok" })) },
 });
 
-/** account-costs 는 costs(없으면 읽기 실패 status 0) · 예수금 PUT 은 budget 핸들러(없거나 undefined 면 보낸 서버마다 ok). */
-const relayOf = (o: { costs?: unknown | null; budget?: BudgetHandler } = {}) => {
+/** (45-09 · D-08) 되돌림 게이트 사전 확인 `POST …/budget-gate` 한 건. */
+type GateCall = { broker: string; accountNo: string; body: { registered: string[] } };
+type GateHandler = (g: GateCall) => RelayAdminResponse<unknown> | undefined;
+
+/**
+ * account-costs 는 costs(없으면 읽기 실패 status 0) · 예수금 PUT 은 budget 핸들러(없거나 undefined 면 보낸 서버마다 ok) ·
+ * 게이트 사전 확인은 gate 핸들러(없거나 undefined 면 가짜 relay 기본 200 `{ ok: true }`).
+ */
+const relayOf = (o: { costs?: unknown | null; budget?: BudgetHandler; gate?: GateHandler } = {}) => {
   const handler: FakeRelayHandler = async (c) => {
     if (c.path === COSTS_PATH) return o.costs === null ? { status: 0, data: null } : { status: 200, data: o.costs ?? costsOf() };
     const m = BUDGET_RE.exec(c.path);
@@ -153,10 +161,22 @@ const relayOf = (o: { costs?: unknown | null; budget?: BudgetHandler } = {}) => 
       const call = { broker: m[1]!, accountNo: m[2]!, body: c.body as BudgetBody };
       return (o.budget ? await o.budget(call) : undefined) ?? echoOk(call.body);
     }
+    const g = GATE_RE.exec(c.path);
+    if (g && c.method === "POST" && o.gate) {
+      return o.gate({ broker: g[1]!, accountNo: g[2]!, body: c.body as GateCall["body"] });
+    }
     return undefined;
   };
   return makeFakeRelay(handler);
 };
+
+const gateCalls = (calls: FakeRelayCall[]) =>
+  calls
+    .filter((c) => c.method === "POST" && GATE_RE.test(c.path))
+    .map((c) => {
+      const m = GATE_RE.exec(c.path)!;
+      return { broker: m[1], accountNo: m[2], body: c.body };
+    });
 
 const budgetCalls = (calls: FakeRelayCall[]) =>
   calls
@@ -1435,5 +1455,111 @@ describe("(45-09 · UI-SPEC ⑥) pendMessage — 체결 중 → 체결 기록 �
       kyH: { deltaKrw: 1, targetKrw: 2, reason: "timeout" },
     };
     expect(pendMessage(pend)).toBe("KB 정근형 · 교보 김현중 미반영 — 매매 서버에 보내지 못했어요");
+  });
+});
+
+// ─────────────────────────────────────────────────────────────────────────────
+// (45-09 · D-08) 거래 지우기 — 되돌림 게이트 사전 확인
+// ─────────────────────────────────────────────────────────────────────────────
+
+const GATE_BUSY_DEL = "지금은 체결 중이라 예수금을 되돌릴 수 없어요 — 스위치를 끄면 예수금은 그대로 두고 지워요";
+const GATE_NOT_READY_DEL = "지금은 체결 기록을 확인하지 못해 예수금을 되돌릴 수 없어요 — 스위치를 끄면 예수금은 그대로 두고 지워요";
+
+describe("(45-09 · D-08) DELETE /api/admin/settlement/ledger/:id — 되돌림 게이트 사전 확인", () => {
+  const del = (app: Parameters<typeof request>[0], id: number, reflect = true) =>
+    auth(request(app).delete(`/api/admin/settlement/ledger/${id}`)).send({ reflect });
+
+  it("사전 확인 409 BUDGET_SYNC_BUSY → 409 · 문장 그대로 · 지우기 RPC 0 · set_pend 0 · 예수금 쓰기 0", async () => {
+    const relay = relayOf({ gate: () => relayReject(409, "BUDGET_SYNC_BUSY") });
+    const { app, rec } = makeApp({}, relay.client);
+    const res = await del(app, 12);
+    expect(res.status).toBe(409);
+    expect(res.body.error).toEqual({ code: "BUDGET_SYNC_BUSY", message: GATE_BUSY_DEL });
+    expect(fns(rec)).toEqual(["admin_settlement_raw"]);
+    expect(budgetCalls(relay.calls)).toHaveLength(0);
+    expect(gateCalls(relay.calls)).toEqual([{ broker: "KB", accountNo: NO.kbG, body: { registered: ["KB120"] } }]);
+  });
+
+  it("(검토 Warning 3) 사전 확인 409 BUDGET_SYNC_NOT_READY → 409 · 「체결 기록을 확인하지 못해」 문장 · 지우기 RPC 0 · 쓰기 0", async () => {
+    const relay = relayOf({ gate: () => relayReject(409, "BUDGET_SYNC_NOT_READY") });
+    const { app, rec } = makeApp({}, relay.client);
+    const res = await del(app, 12);
+    expect(res.status).toBe(409);
+    expect(res.body.error).toEqual({ code: "BUDGET_SYNC_NOT_READY", message: GATE_NOT_READY_DEL });
+    expect(fns(rec)).not.toContain("settlement_ledger_delete");
+    expect(budgetCalls(relay.calls)).toHaveLength(0);
+  });
+
+  it("두 계좌 중 하나 BUSY · 하나 NOT_READY → BUSY 문장(체결 중이 참인 쪽을 앞세운다) · 계좌마다 1회", async () => {
+    const relay = relayOf({
+      costs: costsOf({ kyH: 1_084_000_000 }),
+      gate: (g) => relayReject(409, g.broker === "KB" ? "BUDGET_SYNC_NOT_READY" : "BUDGET_SYNC_BUSY"),
+    });
+    const { app, rec } = makeApp({}, relay.client);
+    const res = await del(app, 14);
+    expect(res.status).toBe(409);
+    expect(res.body.error).toEqual({ code: "BUDGET_SYNC_BUSY", message: GATE_BUSY_DEL });
+    expect(gateCalls(relay.calls)).toHaveLength(2);
+    expect(fns(rec)).not.toContain("settlement_ledger_delete");
+    expect(budgetCalls(relay.calls)).toHaveLength(0);
+  });
+
+  it("사전 확인 200 → 지우기 RPC 1 → 쓰기 1(지금 동작) · 사전 확인은 되돌릴 계좌마다 1회 · 바디 { registered }", async () => {
+    const relay = relayOf();
+    const { app, rec } = makeApp({}, relay.client);
+    const res = await del(app, 12);
+    expect(res.status).toBe(200);
+    expect(gateCalls(relay.calls)).toEqual([{ broker: "KB", accountNo: NO.kbG, body: { registered: ["KB120"] } }]);
+    expect(fns(rec).filter((f) => f === "settlement_ledger_delete")).toHaveLength(1);
+    expect(budgetCalls(relay.calls)).toEqual([put("kbG", 745_000_000, 845_000_000)]);
+    // 순서 — 사전 확인이 지우기 · 쓰기보다 앞이다.
+    const order = relay.calls.filter((c) => GATE_RE.test(c.path) || BUDGET_RE.test(c.path)).map((c) => c.method);
+    expect(order).toEqual(["POST", "PUT"]);
+  });
+
+  it("반영 끔 → 사전 확인 0회", async () => {
+    const relay = relayOf({ gate: () => relayReject(409, "BUDGET_SYNC_BUSY") });
+    const { app } = makeApp({}, relay.client);
+    const res = await del(app, 12, false);
+    expect(res.status).toBe(200);
+    expect(gateCalls(relay.calls)).toHaveLength(0);
+  });
+
+  it("되돌릴 것 없는 줄(반영 안 함) → 사전 확인 0회 · 지우기 RPC 1", async () => {
+    const relay = relayOf({ gate: () => relayReject(409, "BUDGET_SYNC_BUSY") });
+    const { app, rec } = makeApp({}, relay.client);
+    const res = await del(app, 13);
+    expect(res.status).toBe(200);
+    expect(gateCalls(relay.calls)).toHaveLength(0);
+    expect(fns(rec)).toContain("settlement_ledger_delete");
+  });
+
+  it("사전 확인 통과 뒤 쓰기만 409 BUSY(좁은 경합) → 지우기는 됨 · unreverted [kbG] · 「되돌리지 못했어요」 문장", async () => {
+    const relay = relayOf({ budget: () => relayReject(409, "BUDGET_SYNC_BUSY") });
+    const { app, rec } = makeApp({}, relay.client);
+    const res = await del(app, 12);
+    expect(res.status).toBe(200);
+    expect(fns(rec)).toContain("settlement_ledger_delete");
+    expect(res.body.unreverted).toEqual(["kbG"]);
+    expect(res.body.message).toBe(UNREVERTED_KBG);
+    expect(res.body.pend).toEqual({ kbG: { deltaKrw: -100_000_000, targetKrw: null, reason: "sync_busy" } });
+  });
+
+  it("사전 확인이 409 밖의 실패(relay 500) → 막지 않고 진행(지우기 RPC 1 · 쓰기 1)", async () => {
+    const relay = relayOf({ gate: () => relayReject(500, "INTERNAL") });
+    const { app, rec } = makeApp({}, relay.client);
+    const res = await del(app, 12);
+    expect(res.status).toBe(200);
+    expect(fns(rec)).toContain("settlement_ledger_delete");
+    expect(budgetCalls(relay.calls)).toHaveLength(1);
+  });
+
+  it("REVERT_UNREADABLE(못 읽음)은 사전 확인보다 먼저 — 사전 확인 0회 · 기존 문장", async () => {
+    const relay = relayOf({ costs: null, gate: () => relayReject(409, "BUDGET_SYNC_BUSY") });
+    const { app } = makeApp({}, relay.client);
+    const res = await del(app, 12);
+    expect(res.status).toBe(409);
+    expect(res.body.error).toEqual({ code: "REVERT_UNREADABLE", message: UNREADABLE_KBG });
+    expect(gateCalls(relay.calls)).toHaveLength(0);
   });
 });
