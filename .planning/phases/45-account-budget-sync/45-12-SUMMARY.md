@@ -20,6 +20,8 @@ actuals:
   tokens: 9700
   tasks: 2
   commits: 4
+plan_head_before: 98d7e56cf240230aadf5af7e628058f41b5a0f89
+plan_head_after: 79954b5c211e5f958a95f61f23505cb3eb854ea4
 
 tech-stack:
   added: []
@@ -85,11 +87,9 @@ coverage:
     human_judgment: true
     rationale: "실제 폭에서의 줄바꿈 · 겹침은 jsdom 이 레이아웃을 계산하지 않아 단위 시험으로 증명할 수 없다 — 플랜이 backstop(눈으로 확인)으로 지정"
 
-duration: 20min
+duration: 약 9분
 completed: 2026-12-03
 status: complete
-plan_head_before: 98d7e56cf240230aadf5af7e628058f41b5a0f89
-plan_head_after: 79954b5c211e5f958a95f61f23505cb3eb854ea4
 ---
 
 # Phase 45 Plan 12: 정산 화면 동기화 문구(⑤ 다름 줄 링크 · ⑥ 미반영 사유 · 다시 반영 안내 · 거절 문구) Summary
@@ -98,7 +98,7 @@ plan_head_after: 79954b5c211e5f958a95f61f23505cb3eb854ea4
 
 ## Performance
 
-- **Duration:** 약 20분(측정 기록 14:41:57Z 는 계획 · 계약 읽기 뒤)
+- **Duration:** 약 9분(측정 시작 14:41:57Z 는 계획 · 계약 읽기 뒤 — 읽기 시간은 빠져 있다)
 - **Started:** 2026-12-03T14:41:57Z
 - **Completed:** 2026-12-03T14:50:57Z
 - **Tasks:** 2
@@ -111,14 +111,23 @@ plan_head_after: 79954b5c211e5f958a95f61f23505cb3eb854ea4
 - ⑥ 펼침 예수금 줄 아래 안내 줄 `settlement-pend-guide`(12 `--muted-fg` · `break-keep` · 금액+조사 `whitespace-nowrap`) — `formatEokMan` · `josaEulReul`(account-editor export 그대로 import).
 - ⑥ `onRetry` — `syncBusy` 면 `T.retrySyncBusy`, 아니고 `syncNotReady` 면 `T.retrySyncNotReady`. 둘 다 접두 · server message 없이 그 문장만 `settlement-retry-error` 자리에 띄운다. 그 밖 실패는 기존 문구 그대로.
 
-### UI-SPEC 보충 — 이 플랜이 글자 그대로 쓴 두 줄(N3 · N4)
+### UI-SPEC 보충 6줄 — 「체결 기록 확인 전」 거절 문구(플랜 objective 표 · 사용자 보고용)
 
-| 번호 | 자리 | 문구 |
-|------|------|------|
-| N3 | ⑥ 거래 줄 미반영 사유(웹 `pendLines`) | 「KB 정근형 미반영 — 체결 기록을 확인하지 못해 반영하지 못했어요」 |
-| N4 | ⑥ 다시 반영이 또 거절됨(`settlement-retry-error`) | 「체결 기록을 아직 확인하지 못해 지금은 반영할 수 없어요 — 잠시 뒤 다시 눌러 주세요」 |
+BUSY 문구는 기존 그대로 두었다. 아래는 NOT_READY(`BUDGET_SYNC_NOT_READY` · relay 막 시작 · 체결 기록 관찰 비정상) 때 쓰는 새 문구다. 이 플랜은 N3 · N4 를 구현했다.
 
-보충 표의 나머지 줄(N1 · N2 · N5 · N6)은 45-10 · 45-11 · 45-09 · 45-18 몫이다.
+| 번호 | 자리 | 기존(BUSY · 그대로) | 보충(NOT_READY) | 구현 |
+|------|------|--------------------|-----------------|------|
+| N1 | ③ 계좌 시트 예수금 저장 거절 줄 | 「방금 체결이 있어 지금은 고칠 수 없어요 — 체결이 멈춘 뒤 다시 저장해 주세요(장 마감 뒤 권장).」 | 「체결 기록을 아직 확인하지 못해 지금은 고칠 수 없어요 — 잠시 뒤 다시 저장해 주세요.」 | 45-11 |
+| N2 | ② 기준점 맞추기 거절 줄 | 「방금 체결이 있어 지금은 맞출 수 없어요 — 체결이 멈춘 뒤 다시 눌러 주세요」 | 「체결 기록을 아직 확인하지 못해 지금은 맞출 수 없어요 — 잠시 뒤 다시 눌러 주세요」 | 45-10 |
+| **N3** | ⑥ 거래 줄 미반영 사유(server `pendMessage` · 웹 `pendLines`) | 「KB 정근형 미반영 — 체결 중이라 반영하지 못했어요」 | 「KB 정근형 미반영 — 체결 기록을 확인하지 못해 반영하지 못했어요」 | 45-09 · **45-12** |
+| **N4** | ⑥ 다시 반영이 또 거절됨(`settlement-retry-error`) | 「방금 체결이 있어 지금은 반영할 수 없어요 — 체결이 멈춘 뒤 다시 눌러 주세요」 | 「체결 기록을 아직 확인하지 못해 지금은 반영할 수 없어요 — 잠시 뒤 다시 눌러 주세요」 | **45-12** |
+| N5 | ⑧ 거래 지우기 거절 | 「지금은 체결 중이라 예수금을 되돌릴 수 없어요 — 스위치를 끄면 예수금은 그대로 두고 지워요」 | 「지금은 체결 기록을 확인하지 못해 예수금을 되돌릴 수 없어요 — 스위치를 끄면 예수금은 그대로 두고 지워요」 | 45-09 · 45-18 |
+| N6 | ⑧ 정산 취소 거절 | 「… 그대로 두고 취소해요」 | 「지금은 체결 기록을 확인하지 못해 예수금을 되돌릴 수 없어요 — 스위치를 끄면 예수금은 그대로 두고 취소해요」 | 45-09 · 45-18 |
+
+### 금지 사항(플랜 prohibitions) 확인
+
+- 미반영 칩은 기존 err 톤 그대로이고 「다시 반영」 도 기존 글자 링크 그대로다(warn 톤 · 채움 버튼으로 바꾸지 않았다 · 재량 18).
+- 갈린 계좌가 낀 묶음의 정산 확정을 잠그지 않았다. settle-sheet 시험 「kbG mismatch · syncTarget → … 정산 확정은 그대로 누를 수 있다」가 `confirmBtn().disabled === false` 를 잠근다(D-17).
 
 ## Task Commits
 
@@ -132,7 +141,7 @@ plan_head_after: 79954b5c211e5f958a95f61f23505cb3eb854ea4
 - **Task 1 RED** `c353ad43` — 대상 `open-pools-card.test.tsx > … > 두 계좌 중 하나만 대상 → 「KB 정근형 · 교보 김현중 — …」 + 링크 1개` · `gsd-tools check tdd-red-evidence` → `RED_EVIDENCE_OK`(target_test_failed · `-t` 로 대상만 · 12 중 1 실패). 의미 판정은 AssertionError, actual 「KB 정근형 · 교보 김현중 — 서버마다 예수금이 달라 주문 서버 값으로 계산했어요」(링크 꼬리 없음)이다. 계획한 바로 그 틈이며 import · 수집 오류가 아니다. 세 파일 실행에서는 3 실패 · 30 통과였다.
 - **Task 2 RED** `1cbcca03` — 대상 `activity-card.test.tsx > … > pendLines — sync_busy 한 계좌 → 체결 중 문장` · `RED_EVIDENCE_OK`. 의미 판정은 actual 「KB 정근형 미반영 — 매매 서버에 보내지 못했어요」다. sync_busy 가 기존 「보내지 못함」 묶음으로 빨려 들어가는 바로 그 틈이다. 두 파일 실행에서는 14 실패 · 33 통과였다. 처음부터 통과한 두 시험(미반영 없는 줄 · 둘 다 없음 + pend)은 회귀 잠금이다.
 - 증거 파일: `red-evidence/45-12-t1.{json,tap}` · `45-12-t2.{json,tap}`.
-- **GREEN 확인:** `src/components/settlement` 폴더 11 파일 179 통과 · webapp typecheck 오류 0 · 바꾼 소스 5개 eslint 경고 0. 플랜 verify 명령은 `SETTLE-LINK-OK` · `SETTLE-PEND-OK` 를 출력했다.
+- **GREEN 확인:** `src/components/settlement` 폴더 11 파일 179 통과 · webapp typecheck 오류 0 · 바꾼 소스 5개 eslint 경고 0. 최종 HEAD(`79954b5c` 뒤)에서 두 태스크의 `<automated>` 명령을 `&&` 그대로 다시 돌렸고 `SETTLE-LINK-OK` · `SETTLE-PEND-OK` 가 나왔다(플랜 `<verification>`).
 
 ## Files Created/Modified
 
