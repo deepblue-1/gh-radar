@@ -141,6 +141,7 @@ export class BudgetSync {
     this.#deps = deps;
     this.#now = deps.now ?? Date.now;
     this.#bootAtMs = this.#now();
+    void deps.store.whenReady().then(() => this.#recheckAfterStoreReady());
   }
 
   // ----------------------------------------------------------
@@ -320,32 +321,52 @@ export class BudgetSync {
    */
   #checkTargets(serverKey: string): void {
     const t = this.#targets.get(serverKey);
+    if (t === undefined) return;
+    this.#checkStops(serverKey, t);
+    this.#afterSnapshot(serverKey);
+  }
+
+  /**
+   * 저장소 첫 적재가 87 보다 늦으면(부팅 · 백오프 재적재) 그 사이 87 에는 켜진 계좌를 몰라 멈춤 판정을 못 했다 — 적재 직후 붙어 있는
+   * 서버마다 한 번 다시 본다(그 서버 다음 87 을 기다리면 참여 밖 구 서버는 끝내 잡히지 않는다). 작업 훅(`#afterSnapshot`)은 다시 부르지 않는다.
+   */
+  #recheckAfterStoreReady(): void {
+    if (this.#closed) return;
+    try {
+      for (const serverKey of [...this.#targets.keys()]) {
+        const t = this.#live(serverKey);
+        if (t !== undefined) this.#checkStops(serverKey, t);
+      }
+    } catch (err) {
+      logger.error({ err: String(err) }, "[budget-sync] 상태 표 적재 뒤 재판정 예외 — 무시하고 계속");
+    }
+  }
+
+  /** 켜진 계좌마다 구 서버 규칙 ② (나) · 같은 epoch 판정(저장소 미적재면 아무것도 하지 않는다 — 켜진 계좌를 모른다). */
+  #checkStops(serverKey: string, t: TargetState): void {
     const broker = this.#brokerOf(serverKey);
-    if (t === undefined || broker === undefined) return;
-    if (this.#deps.store.ready) {
-      for (const row of this.#deps.store.all()) {
-        if (row.mode !== "on" || row.broker !== broker) continue;
-        const key = budgetSyncKey(row.broker, row.accountNo);
-        if (this.#autoStopped.has(key)) continue;
-        const isMember = row.members.includes(serverKey);
-        // ② (나) — 그 계좌를 가진 서버(87 에 있거나 members · 참여 밖 포함)가 구 서버로 붙었다.
-        if ((t.accounts.has(key) || isMember) && t.journalEpoch === null) {
-          void this.#stop(row.broker, row.accountNo, row, { kind: "legacy_server", servers: [serverKey] });
-          continue;
-        }
-        if (!isMember) continue;
-        const twin = this.#sameEpochMember(serverKey, t.journalEpoch, row.members);
-        if (twin !== null) {
-          const servers = this.#registryOrder([serverKey, twin]);
-          logger.warn(
-            { servers, epoch: t.journalEpoch, account: maskAccountNo(row.accountNo) },
-            "[budget-sync] 참여 서버 둘이 같은 저널 epoch — 레지스트리 오설정 의심 · 그 계좌 동기화 멈춤",
-          );
-          void this.#stop(row.broker, row.accountNo, row, { kind: "same_epoch", servers });
-        }
+    if (broker === undefined || !this.#deps.store.ready) return;
+    for (const row of this.#deps.store.all()) {
+      if (row.mode !== "on" || row.broker !== broker) continue;
+      const key = budgetSyncKey(row.broker, row.accountNo);
+      if (this.#autoStopped.has(key)) continue;
+      const isMember = row.members.includes(serverKey);
+      // ② (나) — 그 계좌를 가진 서버(87 에 있거나 members · 참여 밖 포함)가 구 서버로 붙었다.
+      if ((t.accounts.has(key) || isMember) && t.journalEpoch === null) {
+        void this.#stop(row.broker, row.accountNo, row, { kind: "legacy_server", servers: [serverKey] });
+        continue;
+      }
+      if (!isMember) continue;
+      const twin = this.#sameEpochMember(serverKey, t.journalEpoch, row.members);
+      if (twin !== null) {
+        const servers = this.#registryOrder([serverKey, twin]);
+        logger.warn(
+          { servers, epoch: t.journalEpoch, account: maskAccountNo(row.accountNo) },
+          "[budget-sync] 참여 서버 둘이 같은 저널 epoch — 레지스트리 오설정 의심 · 그 계좌 동기화 멈춤",
+        );
+        void this.#stop(row.broker, row.accountNo, row, { kind: "same_epoch", servers });
       }
     }
-    this.#afterSnapshot(serverKey);
   }
 
   /**

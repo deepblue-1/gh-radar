@@ -117,6 +117,11 @@ function onRow(over: Partial<BudgetSyncRow> = {}): BudgetSyncRow {
 function fakeStore(rows: BudgetSyncRow[] = [], ready = true) {
   const map = new Map<string, BudgetSyncRow>(rows.map((r) => [budgetSyncKey(r.broker, r.accountNo), r]));
   const state = { ready, failUpsert: false, holdUpsert: null as null | Promise<void> };
+  let resolveReady: () => void = () => undefined;
+  const readyPromise = new Promise<void>((resolve) => {
+    resolveReady = resolve;
+  });
+  if (ready) resolveReady();
   const upsert = vi.fn(async (row: BudgetSyncRow): Promise<void> => {
     if (state.holdUpsert !== null) await state.holdUpsert;
     if (state.failUpsert) throw new Error("dma_budget_sync_accounts 쓰기 실패");
@@ -125,10 +130,16 @@ function fakeStore(rows: BudgetSyncRow[] = [], ready = true) {
   return {
     state,
     upsert,
+    /** 첫 적재 성공 흉내 — 행을 넣고 ready 를 켠 뒤 whenReady 를 푼다. */
+    markReady(rowsNow: BudgetSyncRow[] = []): void {
+      for (const r of rowsNow) map.set(budgetSyncKey(r.broker, r.accountNo), r);
+      state.ready = true;
+      resolveReady();
+    },
     get ready(): boolean {
       return state.ready;
     },
-    whenReady: () => Promise.resolve(),
+    whenReady: () => readyPromise,
     all: (): BudgetSyncRow[] => [...map.values()],
     get: (broker: DmaBroker, accountNo: string): BudgetSyncRow | undefined => map.get(budgetSyncKey(broker, accountNo)),
     notReadyForMs: (): number | null => (state.ready ? null : 0),
@@ -282,6 +293,30 @@ describe("BudgetSync — 상태부(45-04)", () => {
     await flush();
     expect(h.sync.modeOf("KB", ACCT)).toBe("on");
     expect(h.store.upsert).not.toHaveBeenCalled();
+  });
+
+  it("구 서버 규칙 ② (나) — 상태 표 적재 전에 온 구 서버 87 은 멈춤 0 · 적재 직후 다시 봐서 멈춤 1(참여 밖 KB121 · 다음 87 없이)", async () => {
+    const h = make({ ready: false });
+    h.deliver("KB121", snap("KB121", [{ accountNo: ACCT }], { journalEpoch: null }));
+    h.deliver("KB117", snap("KB117", [{ accountNo: ACCT }])); // 새 빌드 — 멈춤 아님
+    await flush();
+    expect(h.store.upsert).not.toHaveBeenCalled();
+    h.store.markReady([onRow()]);
+    await flush();
+    expect(h.store.upsert).toHaveBeenCalledTimes(1);
+    expect(h.store.upsert.mock.calls[0]?.[0]?.stopReasons).toEqual([legacy("KB121")]);
+    expect(h.sync.modeOf("KB", ACCT)).toBe("stopped");
+  });
+
+  it("상태 표 적재 직후 재판정은 끊긴 서버(새 87 없음)를 보지 않는다", async () => {
+    const h = make({ ready: false });
+    h.deliver("KB121", snap("KB121", [{ accountNo: ACCT }], { journalEpoch: null }), 2);
+    h.pipe("KB121").admin.generation = 4; // 다시 붙음 — 새 87 전
+    h.pipe("KB121").admin.snapshot = null;
+    h.store.markReady([onRow()]);
+    await flush();
+    expect(h.store.upsert).not.toHaveBeenCalled();
+    expect(h.sync.modeOf("KB", ACCT)).toBe("on");
   });
 
   it("구 서버 규칙 ④ — 행 없음 계좌 · paused 계좌를 가진 서버가 구 서버로 붙어도 멈춤 0 · upsert 0", async () => {
