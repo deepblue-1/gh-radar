@@ -1,13 +1,24 @@
 import type { Request } from "express";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import {
+  ADMIN_BUDGET_SYNC_BUSY,
+  ADMIN_BUDGET_SYNC_NOT_READY,
   SETTLEMENT_ACC_KEYS,
   SETTLEMENT_ACCOUNTS,
+  accountCostOf,
   addEffects,
   buildSettlementAccounts,
+  indexAccountCosts,
+  isBudgetSyncGateCode,
+  isGateRejectedPend,
+  normalizeAccountNo,
   nowBudgetsOfReads,
+  nowSourcesOfReads,
   pendAccKeys,
   reconcilePend,
+  type AdminAccountBudgetByAccountBody,
+  type AdminAccountBudgetByAccountResponse,
+  type AdminAccountCostsRaw,
   type DmaBroker,
   type SettlementAccKey,
   type SettlementAccountView,
@@ -17,13 +28,13 @@ import {
   type SettlementPendEntry,
   type SettlementPendReason,
   type SettlementRaw,
+  type SettlementRawAccount,
   type SettlementRawRead,
 } from "@gh-radar/shared";
 
 import { ApiError } from "../errors.js";
 import { DbError, audit, fetchAccountCosts } from "../routes/admin.js";
-import { fanoutAudit, fanoutOne } from "../routes/admin-accounts.js";
-import type { RelayAdminClient } from "./relay-admin-client.js";
+import { toProxyResult, type RelayAdminClient } from "./relay-admin-client.js";
 
 /**
  * Phase 44 — 정산 조회의 읽기 한 벌(44-RESEARCH Pattern 1). 화면 조회 · 뒤 플랜의 쓰기 직전 읽기가 같이 쓴다.
@@ -40,6 +51,11 @@ export interface SettlementRead {
   /** 이번에 relay 로 읽은 값 — 라우트가 `settlement_record_reads` 로 남긴다. */
   reads: SettlementRawRead[];
   nowIso: string;
+  /**
+   * 이번 읽기의 relay 예수금 응답 원문(Phase 45) — 못 읽었으면 null. 부분 반영 다시 반영(`retryPartial`)이 「받은 서버」 한 대의
+   * 지금 값을 여기서 꺼낸다(계좌 정본 값 `reads` 는 출처 서버 한 대 값뿐이라).
+   */
+  costs: AdminAccountCostsRaw | null;
 }
 
 const RAW_KEYS = ["accounts", "registry", "reads", "ledger", "settles"] as const;
@@ -58,7 +74,7 @@ export async function readSettlement(req: Request): Promise<SettlementRead> {
   const raw = rpc.data;
   const nowIso = new Date().toISOString();
   const { accounts, reads } = buildSettlementAccounts(raw, costs, nowIso);
-  return { raw, accounts, reads, nowIso };
+  return { raw, accounts, reads, nowIso, costs };
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -70,7 +86,10 @@ export async function readSettlement(req: Request): Promise<SettlementRead> {
 //              `reconcilePend`). 다시 반영 · 고치기 · 지우기 · 정산 취소 넷 다 이 대조를 거친다(CR-01).
 //   Pitfall 3  계좌 옮김 두 계좌는 병렬로 보낸다.
 //   Pitfall 8  결과 0건(빈 fan-out)은 반영됨이 아니다 — `results.length > 0` 을 함께 본다.
-// 대상 사용자는 정산 RPC(`admin_settlement_raw`)가 준 링크에서 고른다 — 계좌 메뉴의 대상 조회를 계좌마다 다시 부르지 않는다.
+// 대상 서버는 정산 RPC(`admin_settlement_raw`)가 준 링크에서 고른다 — 계좌 메뉴의 대상 조회를 계좌마다 다시 부르지 않는다.
+// Phase 45(D-04 · D-06 · D-07): 계좌마다 relay 계좌 단위 경로 1회(연결 사용자마다가 아니라) — 게이트 거절(409 `BUDGET_SYNC_BUSY` ·
+//   `BUDGET_SYNC_NOT_READY`)은 「안 감 · 확실」 이라 `sync_busy` · `sync_not_ready`(목표값 null), 일부 서버만 받으면 `partial` +
+//   `servers { ok, missed }`. 다시 반영은 partial 을 받은 서버 값으로 못 받은 서버에만 맞춘다(`retryPartial`).
 // ─────────────────────────────────────────────────────────────────────────────
 
 /** 감사 줄 · relay 오류 로그의 작업 이름. */
@@ -89,6 +108,10 @@ export interface ReflectPlanItem {
   block: ReflectBlock | null;
   /** 그 계좌에 active 등록 서버가 있는 연결 사용자(DMA id 오름차순 — RPC 순서). */
   users: string[];
+  /** 그 계좌 연결 링크의 active 등록 서버 키 합집합(Phase 45 · 레지스트리 순) — relay 바디 `registered`. */
+  servers: string[];
+  /** 이번 읽기의 출처 서버(Phase 45) — relay 바디 `basis.serverKey` · 못 읽었으면 null. */
+  basisServer: string | null;
   broker: DmaBroker;
   accountNo: string;
 }
@@ -100,6 +123,23 @@ function accLabel(acc: SettlementAccKey): string {
 /** 계좌 라벨을 화면 순서로 「 · 」 이음. */
 function accLabels(accs: readonly SettlementAccKey[]): string {
   return SETTLEMENT_ACC_KEYS.filter((k) => accs.includes(k)).map(accLabel).join(" · ");
+}
+
+/** 키 목록을 `order` 순으로(없는 키는 뒤 · 들어온 순) · 중복 제거. */
+function sortByOrder(keys: Iterable<string>, order: readonly string[]): string[] {
+  const pos = (k: string) => {
+    const i = order.indexOf(k);
+    return i < 0 ? Number.MAX_SAFE_INTEGER : i;
+  };
+  return [...new Set(keys)].sort((a, b) => pos(a) - pos(b));
+}
+
+/** 그 계좌 연결 링크들의 active 등록 서버 키 합집합(레지스트리 순) — relay 계좌 단위 경로의 `registered`. */
+function activeServersOf(account: SettlementRawAccount, raw: Pick<SettlementRaw, "registry">): string[] {
+  return sortByOrder(
+    account.links.flatMap((l) => l.servers.filter((s) => s.state === "active").map((s) => s.serverKey)),
+    raw.registry.map((r) => r.key),
+  );
 }
 
 /**
@@ -119,8 +159,18 @@ export function planReflect(read: SettlementRead, deltas: SettlementEffect): Ref
     const users = raw
       ? raw.links.filter((l) => l.servers.some((s) => s.state === "active")).map((l) => l.dmaUserId)
       : [];
-    const nowKrw = read.reads.find((r) => r.accKey === accKey)?.budgetKrw ?? null;
-    const base = { accKey, deltaKrw, nowKrw, users, broker: raw?.broker ?? def.broker, accountNo: raw?.accountNo ?? "" };
+    const r = read.reads.find((x) => x.accKey === accKey);
+    const nowKrw = r?.budgetKrw ?? null;
+    const base = {
+      accKey,
+      deltaKrw,
+      nowKrw,
+      users,
+      servers: raw ? activeServersOf(raw, read.raw) : [],
+      basisServer: r?.serverKey ?? null,
+      broker: raw?.broker ?? def.broker,
+      accountNo: raw?.accountNo ?? "",
+    };
     if (!raw || users.length === 0) {
       items.push({ ...base, targetKrw: null, block: "no_server" });
     } else if (nowKrw === null) {
@@ -144,45 +194,126 @@ export function planPend(plan: readonly ReflectPlanItem[]): SettlementPend {
   return pend;
 }
 
+/** relay 게이트 거절 code(Phase 45) — 어느 서버에도 안 감 · 확실. */
+type GateCode = typeof ADMIN_BUDGET_SYNC_BUSY | typeof ADMIN_BUDGET_SYNC_NOT_READY;
+
+/** relay 계좌 단위 예수금 호출 한 번의 해석 — 서버별 결과 · 게이트 거절 · 그 밖(보냈는지 모름 · 못 보냄). */
+type AccountSend =
+  | { kind: "results"; results: { server: string; outcome: string }[] }
+  | { kind: "gate"; code: GateCode }
+  | { kind: "error"; code: string };
+
 /**
- * 계획을 보낸다 — block 없는 계좌를 **병렬**로(Pitfall 3), 계좌마다 사용자별 op 6(`fanoutOne` — 거부 · 실패 · 클라이언트 없음은
- * 항목 error 로 접힌다). 「반영됨」 = 사용자 1명 이상 · 모든 항목 error 없음 · 결과 1건 이상 · 모든 outcome ok(한 대라도 실패면
- * 미반영 · Pitfall 8). 남은 계좌만 pend 로 돌려준다 — 결과에 timeout 이 하나라도 있으면 `timeout`, 아니면 `failed`.
- * 감사 줄은 계좌마다 1줄(증권사 · 계좌 키 · 목표값 · 팬아웃 요약 — 계좌번호 없음).
+ * relay `PUT /internal/admin/accounts/:broker/:accountNo/budget` 1회(Phase 45 · D-04 — 연결 사용자마다가 아니라 계좌당 한 번).
+ * 클라이언트 없음 · throw · 200 인데 results 가 배열 아님 · 그 밖 비200 은 `error`, 409 게이트 두 code 는 `gate`.
  */
-export async function sendReflect(req: Request, plan: readonly ReflectPlanItem[]): Promise<SettlementPend> {
+async function sendAccount(
+  req: Request,
+  target: { broker: DmaBroker; accountNo: string },
+  body: AdminAccountBudgetByAccountBody,
+): Promise<AccountSend> {
   const relay = req.app.locals.relayAdmin as RelayAdminClient | undefined;
+  if (!relay) return { kind: "error", code: "RELAY_UNAVAILABLE" };
+  let res: Awaited<ReturnType<RelayAdminClient["setAccountBudgetByAccount"]>>;
+  try {
+    res = await relay.setAccountBudgetByAccount(target.broker, target.accountNo, body, req.adminEmail!);
+  } catch {
+    return { kind: "error", code: "RELAY_FAILED" };
+  }
+  const r = toProxyResult(res, [400, 404, 409]);
+  if (r.status === 200) {
+    const results = (r.body as Partial<AdminAccountBudgetByAccountResponse> | null)?.results;
+    if (!Array.isArray(results)) return { kind: "error", code: "RELAY_FAILED" };
+    return {
+      kind: "results",
+      results: results.map((x) => ({ server: String(x?.server ?? ""), outcome: String(x?.outcome ?? "") })),
+    };
+  }
+  const code = (r.body as { error: { code: string } }).error.code;
+  if (r.status === 409 && isBudgetSyncGateCode(code)) return { kind: "gate", code };
+  return { kind: "error", code };
+}
+
+/** 감사 줄 조각 — 서버별 결과(`<서버>:<outcome>`) · 게이트 거절 code · 그 밖 오류 code(계좌번호 없음). */
+function sendAudit(sent: AccountSend): Record<string, unknown> {
+  if (sent.kind === "results") return { results: sent.results.map((x) => `${x.server}:${x.outcome}`) };
+  if (sent.kind === "gate") return { rejected: sent.code };
+  return { error: sent.code };
+}
+
+/** 게이트 거절 code → pend 사유(D-07 ① · 검토 Warning 3 — 둘 다 「안 감 · 확실」 이라 목표값 없음). */
+const gateReason = (code: GateCode): SettlementPendReason => (code === ADMIN_BUDGET_SYNC_BUSY ? "sync_busy" : "sync_not_ready");
+
+/**
+ * 보낸 한 계좌의 결과 → 남길 pend 항목(null = 반영됨).
+ * - 게이트 거절 → `sync_busy` · `sync_not_ready`(증감 · 목표값 null).
+ * - 서버별 결과 · 전부 ok(1건 이상) → 반영됨 / 일부 ok → `partial` + `servers { ok, missed }`(D-07 ② · 등록 순) /
+ *   ok 0 → 결과에 timeout 이 있으면 `timeout` 아니면 `failed`(결과 0건도 반영됨이 아니다 · Pitfall 8).
+ * - 그 밖(relay 없음 · throw · 다른 409 · 5xx) → `failed` + 목표값(「보냈는지 모름」 — Phase 44 뜻 · D-07 ③).
+ */
+function entryOfSend(it: ReflectPlanItem, budgetKrw: number, sent: AccountSend): SettlementPendEntry | null {
+  if (sent.kind === "gate") return { deltaKrw: it.deltaKrw, targetKrw: null, reason: gateReason(sent.code) };
+  if (sent.kind === "error") return { deltaKrw: it.deltaKrw, targetKrw: budgetKrw, reason: "failed" };
+  const ok = sortByOrder(
+    sent.results.filter((x) => x.outcome === "ok").map((x) => x.server),
+    it.servers,
+  );
+  const missed = sortByOrder(
+    sent.results.filter((x) => x.outcome !== "ok").map((x) => x.server),
+    it.servers,
+  );
+  if (ok.length > 0 && missed.length === 0) return null;
+  if (ok.length > 0) return { deltaKrw: it.deltaKrw, targetKrw: budgetKrw, reason: "partial", servers: { ok, missed } };
+  const timeout = sent.results.some((x) => x.outcome === "timeout");
+  return { deltaKrw: it.deltaKrw, targetKrw: budgetKrw, reason: timeout ? "timeout" : "failed" };
+}
+
+/** 계획 보내기의 결과 — 남은 pend + 계좌별 게이트 거절 code(다시 반영의 플래그 · 원래 기록 보존 판정용). */
+interface SendOutcome {
+  pend: SettlementPend;
+  gate: Partial<Record<SettlementAccKey, GateCode>>;
+}
+
+async function sendPlan(req: Request, plan: readonly ReflectPlanItem[]): Promise<SendOutcome> {
   const settled = await Promise.all(
-    plan.map(async (it): Promise<[SettlementAccKey, SettlementPendEntry | null]> => {
+    plan.map(async (it): Promise<[SettlementAccKey, SettlementPendEntry | null, GateCode | null]> => {
       if (it.block !== null || it.targetKrw === null) {
-        audit(req, SETTLEMENT_FANOUT_OP, it.broker, { accKey: it.accKey, block: it.block, users: it.users.length });
-        return [it.accKey, { deltaKrw: it.deltaKrw, targetKrw: null, reason: it.block ?? "no_server" }];
+        audit(req, SETTLEMENT_FANOUT_OP, it.broker, { accKey: it.accKey, block: it.block, servers: it.servers.length });
+        return [it.accKey, { deltaKrw: it.deltaKrw, targetKrw: null, reason: it.block ?? "no_server" }, null];
       }
       const budgetKrw = it.targetKrw;
-      const fanout = await Promise.all(
-        it.users.map((dma) =>
-          fanoutOne(relay, dma, SETTLEMENT_FANOUT_OP, (r) =>
-            r.setAccountBudget(dma, it.broker, it.accountNo, { budgetKrw }, req.adminEmail!),
-          ),
-        ),
-      );
+      const body: AdminAccountBudgetByAccountBody = {
+        budgetKrw,
+        registered: it.servers,
+        ...(it.basisServer !== null && it.nowKrw !== null ? { basis: { serverKey: it.basisServer, budgetKrw: it.nowKrw } } : {}),
+      };
+      const sent = await sendAccount(req, it, body);
       audit(req, SETTLEMENT_FANOUT_OP, it.broker, {
         accKey: it.accKey,
         budgetKrw,
-        users: it.users.length,
-        fanout: fanoutAudit(fanout),
+        servers: it.servers.length,
+        ...sendAudit(sent),
       });
-      const ok =
-        fanout.length > 0 &&
-        fanout.every((f) => f.error === null && f.results.length > 0 && f.results.every((x) => x.outcome === "ok"));
-      if (ok) return [it.accKey, null];
-      const timeout = fanout.some((f) => f.results.some((x) => x.outcome === "timeout"));
-      return [it.accKey, { deltaKrw: it.deltaKrw, targetKrw: budgetKrw, reason: timeout ? "timeout" : "failed" }];
+      return [it.accKey, entryOfSend(it, budgetKrw, sent), sent.kind === "gate" ? sent.code : null];
     }),
   );
   const pend: SettlementPend = {};
-  for (const [acc, entry] of settled) if (entry) pend[acc] = entry;
-  return pend;
+  const gate: SendOutcome["gate"] = {};
+  for (const [acc, entry, code] of settled) {
+    if (entry) pend[acc] = entry;
+    if (code) gate[acc] = code;
+  }
+  return { pend, gate };
+}
+
+/**
+ * 계획을 보낸다(Phase 45 · D-04 · D-06 · D-07) — block 없는 계좌를 **병렬**로(Pitfall 3), 계좌마다 relay 계좌 단위 경로 1회
+ * (바디 `{ budgetKrw: 지금 + 증감, registered: 그 계좌 active 서버, basis: { 이번 읽기 출처 서버, 지금 값 } }`). 남은 계좌만 pend 로
+ * 돌려준다(사유는 `entryOfSend`). 감사 줄은 계좌마다 1줄(증권사 · 계좌 키 · 목표값 · 서버 수 · 결과 요약 · 거절 code — 계좌번호 없음).
+ * 동기화가 켜지지 않은 계좌는 relay 가 게이트를 보지 않으므로 장중에도 지금처럼 반영된다 — server 는 시각으로 막지 않는다(D-06).
+ */
+export async function sendReflect(req: Request, plan: readonly ReflectPlanItem[]): Promise<SettlementPend> {
+  return (await sendPlan(req, plan)).pend;
 }
 
 /** 증감 한 벌 → 계획 + 보내기. 남은 계좌 pend. */
@@ -190,7 +321,10 @@ export async function reflectDeltas(req: Request, read: SettlementRead, deltas: 
   return sendReflect(req, planReflect(read, deltas));
 }
 
-/** 계좌별로 합친 pend → 줄별 pend — 그 계좌에 증감이 있는 줄마다 `{ deltaKrw: 그 줄 자기 증감, targetKrw: 합친 목표값, reason }`. */
+/**
+ * 계좌별로 합친 pend → 줄별 pend — 그 계좌에 증감이 있는 줄마다 `{ deltaKrw: 그 줄 자기 증감, targetKrw: 합친 목표값, reason,
+ * servers? }`(부분 반영이면 같은 servers — 한 번의 보내기 결과다).
+ */
 function splitPend(rows: readonly { id: number; effect: SettlementEffect }[], merged: SettlementPend): Map<number, SettlementPend> {
   const out = new Map<number, SettlementPend>();
   for (const r of rows) {
@@ -198,7 +332,7 @@ function splitPend(rows: readonly { id: number; effect: SettlementEffect }[], me
     for (const acc of pendAccKeys(merged)) {
       const d = r.effect[acc] ?? 0;
       const e = merged[acc]!;
-      if (d !== 0) p[acc] = { deltaKrw: d, targetKrw: e.targetKrw, reason: e.reason };
+      if (d !== 0) p[acc] = { deltaKrw: d, targetKrw: e.targetKrw, reason: e.reason, ...(e.servers ? { servers: e.servers } : {}) };
     }
     out.set(r.id, p);
   }
@@ -228,21 +362,133 @@ export function nowOf(read: SettlementRead): SettlementNowBudgets {
 }
 
 /**
- * 다시 반영(D-26) — 못 보낸 계좌만. 목표값 대조(shared `reconcilePend` — 고치기 · 지우기 · 정산 취소와 같은 판정)로
- * 지금 값 = 기록된 목표값인 계좌는 앞 시도가 실제로 들어간 것이라 보내지 않고 반영됨으로 정리한다(Pitfall 2 — 두 번 더하지 않음).
- * 보냈지만 지금 못 읽어 들어갔는지 모르는 계좌는 보내지도 않고 원래 항목(목표값 포함)을 그대로 남긴다 — 목표값을 지우면 다음
- * 대조의 근거가 사라진다. 나머지는 `deltaKrw` 를 증감으로 다시 계획 · 보내기.
+ * 다시 반영 결과(Phase 45) — `retryPend` · `retryPartial` 공용. 이번 다시 반영 중 게이트 거절 code 가 `BUDGET_SYNC_BUSY` 였으면
+ * `syncBusy`, `BUDGET_SYNC_NOT_READY` 였으면 `syncNotReady`(둘 다 나올 수 있다 · 웹이 문구를 고른다 — 문장 대조 금지).
  */
-export async function retryPend(req: Request, read: SettlementRead, pend: SettlementPend): Promise<SettlementPend> {
-  const { pend: left, unknown } = reconcilePend(pend, nowOf(read));
+export interface RetryResult {
+  pend: SettlementPend;
+  syncBusy: boolean;
+  syncNotReady: boolean;
+}
+
+function flagsOf(codes: Iterable<GateCode | null | undefined>): Pick<RetryResult, "syncBusy" | "syncNotReady"> {
+  const list = [...codes];
+  return {
+    syncBusy: list.includes(ADMIN_BUDGET_SYNC_BUSY),
+    syncNotReady: list.includes(ADMIN_BUDGET_SYNC_NOT_READY),
+  };
+}
+
+/**
+ * 다시 반영(D-26 · Phase 45 D-07 ① ② ③) — 못 보낸 계좌만.
+ *
+ * ① `partial` 항목은 목표값 대조 전에 따로 빼서 `retryPartial`(받은 서버 값을 못 받은 서버에만 — 받은 서버에 두 번 더하지 않음).
+ * ② 나머지는 shared `reconcilePend`(이번 읽기 출처 서버 포함 — 고치기 · 지우기 · 정산 취소와 같은 판정):
+ *    지금 값 = 기록된 목표값이면 앞 시도가 들어간 것이라 보내지 않고 정리(Pitfall 2 · D-07 ③ — 그 사이 체결로 값이 달라졌으면 한 번
+ *    더 더해질 수 있음을 받아들인다 · 드묾 · 계좌 메뉴에서 고친다) · 보냈지만 지금 못 읽은 계좌는 원래 항목 그대로 ·
+ *    게이트 거절 항목(`sync_busy` · `sync_not_ready`)은 대조 없이 누른 순간의 값 ± 금액 · 나머지는 `deltaKrw` 를 증감으로 다시 보낸다.
+ *    다시 보낸 것이 또 게이트에 거절되면: 원래 게이트 거절 항목만 사유를 이번 code 쪽으로 바꾸고(증감 · 목표값 null 그대로), 그 밖
+ *    항목(목표값 있는 failed · timeout 등)은 **원래 기록을 그대로 둔다** — 목표값이 지워지면 다음 다시 반영이 들어간 것을 또 더한다.
+ * ③ 두 결과의 플래그를 OR 로 합친다.
+ */
+export async function retryPend(req: Request, read: SettlementRead, pend: SettlementPend): Promise<RetryResult> {
+  const partial: SettlementPend = {};
+  const rest: SettlementPend = {};
+  for (const acc of pendAccKeys(pend)) {
+    const e = pend[acc]!;
+    if (e.reason === "partial") partial[acc] = e;
+    else rest[acc] = e;
+  }
+  const [p, r] = await Promise.all([retryPartial(req, read, partial), retryRest(req, read, rest)]);
+  return {
+    pend: { ...r.pend, ...p.pend },
+    syncBusy: p.syncBusy || r.syncBusy,
+    syncNotReady: p.syncNotReady || r.syncNotReady,
+  };
+}
+
+/** `retryPend` ② — partial 밖의 항목. */
+async function retryRest(req: Request, read: SettlementRead, rest: SettlementPend): Promise<RetryResult> {
+  if (pendAccKeys(rest).length === 0) return { pend: {}, syncBusy: false, syncNotReady: false };
+  const { pend: left, unknown } = reconcilePend(rest, nowOf(read), nowSourcesOfReads(read.reads));
   const deltas: SettlementEffect = {};
   for (const acc of pendAccKeys(left)) {
     const e = left[acc]!;
     if (!unknown.includes(acc) && e.deltaKrw !== 0) deltas[acc] = e.deltaKrw;
   }
-  const out = await reflectDeltas(req, read, deltas);
+  const sent = await sendPlan(req, planReflect(read, deltas));
+  const out: SettlementPend = {};
+  for (const acc of pendAccKeys(sent.pend)) {
+    const before = left[acc]!;
+    out[acc] = sent.gate[acc] !== undefined && !isGateRejectedPend(before.reason) ? before : sent.pend[acc]!;
+  }
   for (const acc of unknown) out[acc] = left[acc]!;
-  return out;
+  return { pend: out, ...flagsOf(Object.values(sent.gate)) };
+}
+
+/** 한 서버 · 한 계좌의 지금 예수금(67 live 가 있으면 그것 · 없으면 87) — 모르면 null. */
+function serverValueOf(
+  costs: ReturnType<typeof indexAccountCosts>,
+  serverKey: string,
+  account: SettlementRawAccount,
+): number | null {
+  const rows = costs.get(serverKey)?.get(normalizeAccountNo(account.accountNo));
+  const dma = account.links.find((l) => l.servers.some((s) => s.serverKey === serverKey))?.dmaUserId ?? "";
+  return accountCostOf(rows, dma)?.budgetKrw ?? null;
+}
+
+/**
+ * 부분 반영 다시 반영(D-07 ②) — `partial` 항목마다 받은 서버 한 대(이번 읽기 출처 서버가 ok 에 있으면 그것 · 아니면 ok 중 등록 순
+ * 첫 서버)의 지금 값 V 를 못 받은 서버에만 보낸다(`only: missed` · `basis: { 그 서버, V }`) — 받은 서버에는 다시 보내지 않는다.
+ * 모두 받으면 정리 · 일부면 missed 를 줄여 partial 로 남김. V 를 모르거나 1원 미만이면 보내지 않고 그대로.
+ * **게이트에 거절되면(409 BUSY · NOT_READY) 항목을 손대지 않는다**(사유 · 목표값 · servers 그대로 — sync_busy 로 바꾸면 다음 다시
+ * 반영이 받은 서버에도 지금 값 ± 금액을 보낸다 · 검토 pass-2 Warning 4) — code 쪽 플래그만. 그 밖 실패도 그대로.
+ */
+export async function retryPartial(req: Request, read: SettlementRead, pend: SettlementPend): Promise<RetryResult> {
+  const sources = nowSourcesOfReads(read.reads);
+  const costs = indexAccountCosts(read.costs);
+  const registry = read.raw.registry.map((r) => r.key);
+  const settled = await Promise.all(
+    pendAccKeys(pend).map(async (acc): Promise<[SettlementAccKey, SettlementPendEntry | null, GateCode | null]> => {
+      const e = pend[acc]!;
+      const keep: [SettlementAccKey, SettlementPendEntry, null] = [acc, e, null];
+      const account = read.raw.accounts.find((a) => a.accKey === acc);
+      const ok = e.servers?.ok ?? [];
+      const missed = e.servers?.missed ?? [];
+      if (!account || ok.length === 0 || missed.length === 0) return keep;
+      const src = sources[acc];
+      const from = src !== undefined && ok.includes(src) ? src : ok[0]!;
+      const v = serverValueOf(costs, from, account);
+      if (v === null || v < 1) {
+        audit(req, SETTLEMENT_FANOUT_OP, account.broker, { accKey: acc, partial: "value_unknown", from });
+        return keep;
+      }
+      const registered = activeServersOf(account, read.raw);
+      const sent = await sendAccount(req, account, {
+        budgetKrw: v,
+        registered,
+        only: missed,
+        basis: { serverKey: from, budgetKrw: v },
+      });
+      audit(req, SETTLEMENT_FANOUT_OP, account.broker, {
+        accKey: acc,
+        budgetKrw: v,
+        partial: { from, only: missed },
+        ...sendAudit(sent),
+      });
+      if (sent.kind === "gate") return [acc, e, sent.code];
+      if (sent.kind !== "results") return keep;
+      const landed = new Set(sent.results.filter((x) => x.outcome === "ok").map((x) => x.server));
+      const still = missed.filter((s) => !landed.has(s));
+      if (still.length === 0) return [acc, null, null];
+      if (still.length === missed.length) return keep;
+      const nowOk = sortByOrder([...ok, ...missed.filter((s) => landed.has(s))], registry);
+      return [acc, { ...e, servers: { ok: nowOk, missed: still } }, null];
+    }),
+  );
+  const out: SettlementPend = {};
+  for (const [acc, entry] of settled) if (entry) out[acc] = entry;
+  return { pend: out, ...flagsOf(settled.map(([, , code]) => code)) };
 }
 
 /**
@@ -251,7 +497,8 @@ export async function retryPend(req: Request, read: SettlementRead, pend: Settle
  * 대조의 근거가 사라진다(CR-01).
  */
 export function assertReconcilable(read: SettlementRead, pend: SettlementPend): void {
-  const { unknown } = reconcilePend(pend, nowOf(read));
+  // Phase 45 — partial 은 이번 읽기 출처 서버로 판정한다(체결로 값이 움직여도 흔들리지 않는다 · D-07).
+  const { unknown } = reconcilePend(pend, nowOf(read), nowSourcesOfReads(read.reads));
   if (unknown.length === 0) return;
   throw new ApiError(
     409,
@@ -286,12 +533,21 @@ export function unrevertedMessage(accKeys: readonly SettlementAccKey[]): string 
   return `${accLabels(accKeys)} 예수금은 되돌리지 못했어요 — 계좌 메뉴에서 맞춰 주세요`;
 }
 
-/** 남은 pend 의 화면 문장(UI-SPEC 문구 정본) — 사유별 한 문장씩(못 보냄 → 1원 미만 순) · 문장끼리는 「 / 」. */
+/**
+ * 남은 pend 의 화면 문장(UI-SPEC 문구 정본 ⑥ · 보충 N3) — 사유별 한 문장씩 · 문장끼리는 「 / 」. 순서(재량 32 · 웹 `pendLines` 와 같은
+ * 문장 · 같은 순서): 체결 중(sync_busy) → 체결 기록 확인 전(sync_not_ready) → 보내지 못함(failed · timeout · partial · 못 읽음 ·
+ * 서버 없음) → 1원 미만.
+ */
 export function pendMessage(pend: SettlementPend): string {
   const keys = pendAccKeys(pend);
-  const below = keys.filter((k) => pend[k]!.reason === "below_one");
-  const other = keys.filter((k) => pend[k]!.reason !== "below_one");
+  const of = (reason: SettlementPendReason) => keys.filter((k) => pend[k]!.reason === reason);
+  const busy = of("sync_busy");
+  const notReady = of("sync_not_ready");
+  const below = of("below_one");
+  const other = keys.filter((k) => !busy.includes(k) && !notReady.includes(k) && !below.includes(k));
   const parts: string[] = [];
+  if (busy.length > 0) parts.push(`${accLabels(busy)} 미반영 — 체결 중이라 반영하지 못했어요`);
+  if (notReady.length > 0) parts.push(`${accLabels(notReady)} 미반영 — 체결 기록을 확인하지 못해 반영하지 못했어요`);
   if (other.length > 0) parts.push(`${accLabels(other)} 미반영 — 매매 서버에 보내지 못했어요`);
   if (below.length > 0) parts.push(`${accLabels(below)} 미반영 — 예수금이 0 이하가 되어 보내지 않았어요`);
   return parts.join(" / ");

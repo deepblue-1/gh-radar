@@ -10,6 +10,7 @@ import {
   cumProfit,
   effectDiff,
   formatEokMan,
+  nowSourcesOfReads,
   pendAccKeys,
   poolAccountRows,
   reflectEffect,
@@ -219,7 +220,9 @@ const accountsOf = (e: SettlementEffect) => Object.keys(e) as SettlementAccKey[]
  */
 function revertOf(read: SettlementRead, rows: readonly SettlementLedgerRow[]): SettlementEffect {
   const now = nowOf(read);
-  return effectDiff(addEffects(rows.map((r) => appliedEffectAt(r, now, { unknownApplied: true }))), {});
+  // Phase 45 — partial 은 이번 읽기 출처 서버로 판정(출처가 ok 면 들어감 · missed 면 안 들어감 · D-07).
+  const sources = nowSourcesOfReads(read.reads);
+  return effectDiff(addEffects(rows.map((r) => appliedEffectAt(r, now, { unknownApplied: true, sources }))), {});
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -328,7 +331,7 @@ async function saveLedger(
     if (old.settleId !== null) throw SettleLinked();
     // CR-01 — 옛 pend 를 목표값으로 대조한 뒤 계산한다(이미 들어간 증감을 다시 보내지 않는다). 모르는 계좌가 있으면 409.
     assertReconcilable(read, old.pend);
-    deltas = effectDiff(appliedEffectAt(old, nowOf(read)), reflectEffect(body));
+    deltas = effectDiff(appliedEffectAt(old, nowOf(read), { sources: nowSourcesOfReads(read.reads) }), reflectEffect(body));
   }
   const plan = planReflect(read, deltas);
 
@@ -477,15 +480,18 @@ adminSettlementRouter.post("/settlement/ledger/:id/retry", async (req, res, next
       res.json(empty);
       return;
     }
-    const pend = await retryPend(req, read, row.pend);
+    const { pend, syncBusy, syncNotReady } = await retryPend(req, read, row.pend);
     await recordPend(req, [{ id, pend }]);
     const left = pendAccKeys(pend);
-    audit(req, "settlement-ledger-retry", row.kind, { id, accounts: before, left });
+    audit(req, "settlement-ledger-retry", row.kind, { id, accounts: before, left, syncBusy, syncNotReady });
+    // Phase 45 — 이번 다시 반영이 게이트에 거절된 code 쪽 플래그(참일 때만 · 웹이 응답 칸으로 문구를 고른다 · 문장 대조 금지).
     const out: SettlementWriteResponse = {
       ok: true,
       id,
       pend,
       ...(left.length > 0 ? { message: pendMessage(pend) } : {}),
+      ...(syncBusy ? { syncBusy: true } : {}),
+      ...(syncNotReady ? { syncNotReady: true } : {}),
     };
     res.json(out);
   } catch (e) {
