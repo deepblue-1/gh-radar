@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { configure, fireEvent, render, screen } from '@testing-library/react';
+import { cleanup, configure, fireEvent, render, screen } from '@testing-library/react';
 import type { ReactNode } from 'react';
 
 import { CONFIRM_TEXT, SettleConfirm, cancelConfirmText, deleteConfirmText } from '../settle-confirm';
@@ -19,6 +19,10 @@ import type { ReflectLine } from '../reflect-box';
  * | 비행 중 | busy | 두 버튼 비활성 · 확정 aria-busy · Esc 로 안 닫힘 |
  * | 실패 | error | role alert 줄 |
  * | 확정 잠금 | confirmDisabled | 확정만 비활성 |
+ *
+ * Phase 45(45-18):
+ * | ⑦ 확인 창 장중 줄(place=confirm) | 모두 켜짐 / 섞임 | 장중 줄 없음 / 기존 줄 |
+ * | ⑧ 거절(server 409 BUDGET_SYNC_BUSY · BUDGET_SYNC_NOT_READY) | server 문장 | alert 줄에 글자 그대로(접두 없음) · 창 유지 · 두 단추 활성 |
  */
 
 // 실패 메시지에 DOM 덤프를 붙이지 않는다 — 한 줄 메시지라 TAP 보고(RED 증거)가 깨지지 않는다.
@@ -202,6 +206,92 @@ describe('SettleConfirm', () => {
     expect((screen.getByRole('button', { name: '닫기' }) as HTMLButtonElement).disabled).toBe(false);
   });
 
+  it('(45-18 · ⑦) 장중 · 되돌릴 계좌가 모두 켜짐 → 장중 줄 없음 / 섞임 → 기존 줄 하나', () => {
+    const syncLine: ReflectLine = { ...LINE, sync: true };
+    const plainLine: ReflectLine = { ...LINE, accKey: 'kyH', label: '교보 김현중' };
+    renderConfirm({ reflect: { on: true, onToggle: vi.fn(), lines: [syncLine], marketHours: true } });
+    expect(screen.queryByText('체결과 겹치면 어긋날 수 있어요')).toBeNull();
+    expect(screen.queryByText(/체결 중이면 반영이 미뤄질 수 있어요/)).toBeNull();
+    cleanup();
+    renderConfirm({ reflect: { on: true, onToggle: vi.fn(), lines: [syncLine, plainLine], marketHours: true } });
+    expect(screen.getByText('체결과 겹치면 어긋날 수 있어요')).toBeTruthy();
+    expect(screen.queryByText(/체결 중이면 반영이 미뤄질 수 있어요/)).toBeNull();
+  });
+});
+
+/**
+ * ⑧ — server 가 code(BUSY · NOT_READY)에 맞는 문장을 이미 골랐다(45-09 · UI-SPEC ⑧ · 보충 N5 · N6).
+ * 확인 창은 받은 문장을 그대로 하단 위 `role="alert"` 줄에 싣는다 — 창 유지 · 두 단추 다시 누를 수 있음.
+ * (이 창은 `error` 를 그대로 그리므로 Phase 44 그대로도 통과한다 — 시험은 「글자 그대로 · 창 유지 · 단추 활성」 을 잠근다.)
+ */
+describe('(45-18 · D-08 · ⑧) 지우기 · 정산 취소 거절 표시', () => {
+  const REJECTS: { name: string; title: string; label: string; message: string }[] = [
+    {
+      name: '지우기 · BUSY',
+      title: CONFIRM_TEXT.deleteTitle,
+      label: CONFIRM_TEXT.delete,
+      message: '지금은 체결 중이라 예수금을 되돌릴 수 없어요 — 스위치를 끄면 예수금은 그대로 두고 지워요',
+    },
+    {
+      name: '지우기 · NOT_READY(보충 N5)',
+      title: CONFIRM_TEXT.deleteTitle,
+      label: CONFIRM_TEXT.delete,
+      message: '지금은 체결 기록을 확인하지 못해 예수금을 되돌릴 수 없어요 — 스위치를 끄면 예수금은 그대로 두고 지워요',
+    },
+    {
+      name: '정산 취소 · BUSY',
+      title: CONFIRM_TEXT.cancelTitle,
+      label: CONFIRM_TEXT.cancel,
+      message: '지금은 체결 중이라 예수금을 되돌릴 수 없어요 — 스위치를 끄면 예수금은 그대로 두고 취소해요',
+    },
+    {
+      name: '정산 취소 · NOT_READY(보충 N6)',
+      title: CONFIRM_TEXT.cancelTitle,
+      label: CONFIRM_TEXT.cancel,
+      message: '지금은 체결 기록을 확인하지 못해 예수금을 되돌릴 수 없어요 — 스위치를 끄면 예수금은 그대로 두고 취소해요',
+    },
+  ];
+
+  for (const r of REJECTS) {
+    it(`${r.name} — alert 줄에 server 문장 그대로 · 창 유지 · 두 단추 활성 · 스위치 끄고 다시 누를 수 있음`, () => {
+      const onConfirm = vi.fn();
+      const onToggle = vi.fn();
+      render(
+        <SettleConfirm
+          open
+          title={r.title}
+          body={r.title === CONFIRM_TEXT.deleteTitle ? deleteConfirmText(MOVE_ROW, NOW) : cancelConfirmText(SETTLE, 0, NOW)}
+          confirmLabel={r.label}
+          reflect={{ on: true, onToggle, lines: [{ ...LINE, sync: true }], marketHours: true }}
+          busy={false}
+          error={r.message}
+          onClose={vi.fn()}
+          onConfirm={onConfirm}
+        />,
+      );
+      const dlg = screen.getByRole('alertdialog');
+      const alert = screen.getByRole('alert');
+      expect(alert.textContent).toBe(r.message);
+      expect(alert.className).toContain('text-[var(--destructive)]');
+      expect(alert.className).toContain('break-keep');
+      expect(dlg.contains(alert)).toBe(true);
+      // 「체결 중이라」 는 BUSY 에만 — NOT_READY 문장에는 없다(문장을 화면이 바꾸지 않는다).
+      expect(alert.textContent?.includes('체결 중이라')).toBe(r.name.includes('BUSY'));
+      const close = screen.getByRole('button', { name: CONFIRM_TEXT.close }) as HTMLButtonElement;
+      const ok = screen.getByRole('button', { name: r.label }) as HTMLButtonElement;
+      expect(close.disabled).toBe(false);
+      expect(ok.disabled).toBe(false);
+      const sw = screen.getByRole('switch', { name: '예수금에도 반영' }) as HTMLButtonElement;
+      expect(sw.disabled).toBe(false);
+      fireEvent.click(sw);
+      expect(onToggle).toHaveBeenCalledWith(false);
+      fireEvent.click(ok);
+      expect(onConfirm).toHaveBeenCalledTimes(1);
+    });
+  }
+});
+
+describe('SettleConfirm 상수', () => {
   it('정산 취소 문구 · 실패 문구 상수', () => {
     expect(CONFIRM_TEXT.cancelTitle).toBe('정산 취소');
     expect(CONFIRM_TEXT.cancel).toBe('정산 취소');
