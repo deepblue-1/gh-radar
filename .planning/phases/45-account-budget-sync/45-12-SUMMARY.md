@@ -170,6 +170,12 @@ None - no external service configuration required.
 - ⑦ ⑧(예수금에도 반영 장중 줄 · 지우기 · 취소 거절)은 같은 웨이브의 45-18 몫이다. 이 플랜과 겹치는 파일은 없다.
 - 남은 확인은 backstop 두 개다(⑤ 폰 320 ~ 768 줄 꺾임 · ⑥ 폰 360 · 390 펼침 겹침). 사람이 눈으로 본다(45-15 UAT).
 
+## Self-Check: PASSED
+
+- 파일: `45-12-SUMMARY.md` · `red-evidence/45-12-t1.{json,tap}` · `45-12-t2.{json,tap}` 있음
+- 커밋: `c353ad43` · `8e870225` · `1cbcca03` · `79954b5c` 모두 HEAD 조상
+- 수락 기준: T1 링크 문구 grep 3 · syncLink 4 · settle-row 변경 없음 / T2 여섯 grep 각 1 · 폴더 시험 179 통과 · typecheck 0
+
 ---
 *Phase: 45-account-budget-sync*
 *Completed: 2026-12-03*
