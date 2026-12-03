@@ -17,6 +17,7 @@ import {
   JournalWriter,
   toApplyEvent,
   type JournalApplyEvent,
+  type JournalCommitted,
   type JournalWriterDeps,
 } from "../src/journal/writer.js";
 import { STRATEGY_STREAM, createStrategyWriter, type StrategyApplyEvent } from "../src/journal/strategy-stream.js";
@@ -732,5 +733,307 @@ describe("전략 스트림 서술자 (Phase 25) — 커서 칸 · 적용 RPC · 
     for (const c of calls) expect(c.arg).toMatchObject({ gateway: GATEWAY, stream: "strategy" });
     db.release();
     await flush();
+  });
+});
+
+// ============================================================
+// Phase 45 Plan 04 Task 1 — committed 깨움 · committedPosition 확정 위치 한 쌍 · position · previousEpoch
+// ============================================================
+
+describe("Phase 45 — committed 이벤트 · 확정 위치 한 쌍 · position · previousEpoch", () => {
+  const E1 = `20261203-${"1".repeat(32)}`;
+  const E2 = `20261203-${"2".repeat(32)}`;
+  const E3 = `20261203-${"3".repeat(32)}`;
+  const writers: JournalWriter[] = [];
+  const make = (db: ReturnType<typeof fakeDb>): JournalWriter => {
+    const w = writerWith(db);
+    writers.push(w);
+    return w;
+  };
+  /** 체결(E) 레코드 — 계좌만 바꾼다. */
+  const fill = (seq: number, accountNo = "11112222-01"): JournalRecord => ({ ...record(seq), noticeType: "E", accountNo });
+  const cursorOf = (epoch: string | null, lastSeq: number): { cursor: CursorResponse } => ({
+    cursor: { data: { journal_epoch: epoch, last_seq: lastSeq }, error: null },
+  });
+  const collect = (w: JournalWriter) => {
+    const committed: JournalCommitted[] = [];
+    const positions: Array<{ epoch: string; seq: number }> = [];
+    w.on("committed", (e) => committed.push(e));
+    w.on("position", (p) => positions.push(p));
+    return { committed, positions };
+  };
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+
+  afterEach(() => {
+    for (const w of writers) w.close();
+    writers.length = 0;
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  it("P45-W1 투영 행 0개 배치(E 두 건 · A 한 건)도 committed 1회 · fills 계좌별 maxSeq · applied 0회", async () => {
+    const db = fakeDb(); // rows: [] 기본
+    const w = make(db);
+    const { committed } = collect(w);
+    const applied: unknown[] = [];
+    w.on("applied", (rows) => applied.push(rows));
+    w.beginEpoch(E1, { resync: false, headSeq: 0 });
+    w.push([fill(1, "37728502101"), record(2), fill(3, "37728502101")]);
+    await flush();
+    expect(committed).toEqual([{ epoch: E1, lastSeq: 3, fills: [{ accountNo: "37728502101", maxSeq: 3 }] }]);
+    expect(applied).toHaveLength(0);
+  });
+
+  it("P45-W2 같은 계좌 E 3건(seq 5 · 7 · 9) → maxSeq 9 하나 · 다른 계좌는 따로", async () => {
+    const db = fakeDb(cursorOf(E1, 4));
+    const w = make(db);
+    await w.readCursor();
+    const { committed } = collect(w);
+    w.beginEpoch(E1, { resync: false, headSeq: 4 });
+    // seq 는 연속이어야 하므로 계좌를 섞는다 — A 계좌 5 · 7 · 9, B 계좌 6 · 8.
+    w.push([fill(5, "A1"), fill(6, "B1"), fill(7, "A1"), fill(8, "B1"), fill(9, "A1")]);
+    await flush();
+    expect(committed).toHaveLength(1);
+    const fills = [...(committed[0]?.fills ?? [])].sort((a, b) => a.accountNo.localeCompare(b.accountNo));
+    expect(fills).toEqual([
+      { accountNo: "A1", maxSeq: 9 },
+      { accountNo: "B1", maxSeq: 8 },
+    ]);
+  });
+
+  it("P45-W3 적용 실패 배치 → committed 없음 · 재시도 성공 뒤 1회 · lastSeq 는 RPC 반환 last_seq 숫자", async () => {
+    const db = fakeDb();
+    db.script.push("error", "ok");
+    const w = make(db);
+    const { committed } = collect(w);
+    w.beginEpoch(E1, { resync: false, headSeq: 0 });
+    w.push([fill(1)]);
+    await flush();
+    expect(committed).toEqual([]);
+    await vi.advanceTimersByTimeAsync(1_000);
+    await flush();
+    expect(committed).toHaveLength(1);
+    expect(committed[0]?.lastSeq).toBe(1); // 가짜 RPC 는 문자열 "1" 을 준다
+  });
+
+  it("P45-W4 committed 리스너 throw → error 1줄 · 재전송 없음 · applied 리스너도 불림 · 다음 배치 정상", async () => {
+    const dbRow = (seq: number): JournalOrderDbRow => ({
+      id: "00000000-0000-4000-8000-000000000451",
+      trade_date: "2026-12-03",
+      account_no: "11112222-01",
+      isin: "KR7005930003",
+      stock_code: "005930",
+      exchange: "KRX",
+      board: null,
+      side: "B",
+      order_type: "N",
+      org_order_no: null,
+      qty: 10,
+      price: 70_000,
+      order_no: "0000100001",
+      filled_qty: 10,
+      modified_qty: 0,
+      status: "filled",
+      result_code: 0,
+      notice_type: "E",
+      message: null,
+      origin: "manual",
+      requester: null,
+      request_kind: null,
+      last_seq: seq,
+      created_at: "2026-12-03T00:00:01+00:00",
+      updated_at: "2026-12-03T00:00:02+00:00",
+    });
+    const db = fakeDb({ rowsOf: (events) => events.map((e) => dbRow(e.seq)) });
+    const errorSpy = vi.spyOn(logger, "error");
+    const w = make(db);
+    let throws = 0;
+    w.on("committed", () => {
+      throws += 1;
+      throw new Error("listener boom");
+    });
+    const applied: unknown[] = [];
+    w.on("applied", (rows) => applied.push(rows));
+    w.beginEpoch(E1, { resync: false, headSeq: 0 });
+    w.push([fill(1)]);
+    await flush();
+    expect(throws).toBe(1);
+    expect(applied).toHaveLength(1);
+    expect(w.queueDepth).toBe(0);
+    const hits = errorSpy.mock.calls.filter((c) => String(c[1]).includes("committed 리스너 예외"));
+    expect(hits).toHaveLength(1);
+    expect(JSON.stringify(hits)).not.toContain("11112222-01");
+    w.push([fill(2)]);
+    await flush();
+    expect(db.calls.map((c) => c.args.p_events.map((e) => e.seq))).toEqual([[1], [2]]); // 재전송 없음
+    expect(throws).toBe(2);
+    expect(applied).toHaveLength(2);
+  });
+
+  it("P45-W5 committedPosition — 커서 (E1, 50) → 그 쌍 · 커서 행 없음 → null · epoch 칸 빈 값 → null", async () => {
+    const w = make(fakeDb(cursorOf(E1, 50)));
+    expect(w.committedPosition()).toBeNull();
+    await w.readCursor();
+    expect(w.committedPosition()).toEqual({ epoch: E1, seq: 50 });
+
+    const none = make(fakeDb({ cursor: { data: null, error: null } }));
+    await none.readCursor();
+    expect(none.committedPosition()).toBeNull();
+
+    const blank = make(fakeDb(cursorOf("", 50)));
+    await blank.readCursor();
+    expect(blank.committedPosition()).toBeNull();
+  });
+
+  it("P45-W6 beginEpoch(E2) 뒤 → null · 큐의 옛 E1 배치 커밋도 null · 첫 E2 커밋 → (E2, 3) · committed 쌍과 같은 저장", async () => {
+    const db = fakeDb({ ...cursorOf(E1, 5_037), defaultStep: "hold" });
+    const w = make(db);
+    await w.readCursor();
+    const { committed } = collect(w);
+    const seen: unknown[] = [];
+    w.on("committed", () => seen.push(w.committedPosition()));
+    w.beginEpoch(E1, { resync: false, headSeq: 5_037 });
+    w.push([fill(5_038)]); // 보류 중
+    await flush();
+    w.push([fill(5_039), fill(5_040)]); // E1 로 큐에 남는다
+    w.beginEpoch(E2, { resync: false, headSeq: 0 });
+    expect(w.committedPosition()).toBeNull();
+    expect(w.lastAppliedSeq).toBe(5_037); // 게터는 옛 값 그대로 — 그래서 쌍을 게터로 짝지으면 안 된다
+    w.push([fill(1), fill(2), fill(3)]);
+
+    db.release();
+    await flush();
+    expect(w.committedPosition()).toBeNull();
+    db.release();
+    await flush();
+    expect(committed[1]).toMatchObject({ epoch: E1, lastSeq: 5_040 });
+    expect(w.committedPosition()).toBeNull(); // 옛 epoch 의 큰 seq 가 새 epoch 위치로 찍히지 않는다
+    db.release();
+    await flush();
+    expect(committed[2]).toMatchObject({ epoch: E2, lastSeq: 3 });
+    expect(w.committedPosition()).toEqual({ epoch: E2, seq: 3 });
+    expect(seen[2]).toEqual({ epoch: E2, seq: 3 }); // committed 리스너 안에서 이미 새 쌍
+  });
+
+  it("P45-W7 같은 epoch resync(head ≥ 받은 seq) → 쌍 그대로 · seq 역행 → 쌍 그대로 · seqRegressions 1", async () => {
+    const w = make(fakeDb(cursorOf(E1, 42)));
+    await w.readCursor();
+    w.beginEpoch(E1, { resync: true, headSeq: 50 });
+    expect(w.committedPosition()).toEqual({ epoch: E1, seq: 42 });
+
+    const r = make(fakeDb(cursorOf(E1, 42)));
+    await r.readCursor();
+    r.beginEpoch(E1, { resync: false, headSeq: 40 });
+    expect(r.committedPosition()).toEqual({ epoch: E1, seq: 42 });
+    expect(r.health().seqRegressions).toBe(1);
+  });
+
+  it("P45-W8 position — 커서 적재 1회 · 행 없음 0 · beginEpoch 0 · 옛 E1 커밋 0 · 첫 E2 커밋 1(committed 뒤) · 두 번째 E2 0", async () => {
+    const none = make(fakeDb({ cursor: { data: null, error: null } }));
+    const noneEv = collect(none);
+    await none.readCursor();
+    expect(noneEv.positions).toEqual([]);
+
+    const db = fakeDb({ ...cursorOf(E1, 50), defaultStep: "hold" });
+    const w = make(db);
+    const order: string[] = [];
+    const ev = collect(w);
+    w.on("committed", () => order.push("committed"));
+    w.on("position", () => order.push("position"));
+    await w.readCursor();
+    expect(ev.positions).toEqual([{ epoch: E1, seq: 50 }]);
+
+    w.beginEpoch(E1, { resync: false, headSeq: 50 });
+    w.push([fill(51)]);
+    await flush();
+    w.beginEpoch(E2, { resync: false, headSeq: 0 });
+    expect(ev.positions).toHaveLength(1);
+    w.push([fill(1), fill(2), fill(3)]);
+    db.release(); // 옛 E1 배치
+    await flush();
+    expect(ev.positions).toHaveLength(1);
+    db.release(); // 첫 E2 배치
+    await flush();
+    expect(ev.positions).toEqual([
+      { epoch: E1, seq: 50 },
+      { epoch: E2, seq: 3 },
+    ]);
+    expect(order.slice(-2)).toEqual(["committed", "position"]);
+    w.push([fill(4)]);
+    await flush();
+    db.release(); // 두 번째 E2 배치
+    await flush();
+    expect(ev.committed).toHaveLength(3);
+    expect(ev.positions).toHaveLength(2);
+  });
+
+  it("P45-W9 position 리스너 throw → error 1줄 · 다음 배치 정상", async () => {
+    const db = fakeDb();
+    const errorSpy = vi.spyOn(logger, "error");
+    const w = make(db);
+    const { committed } = collect(w);
+    w.on("position", () => {
+      throw new Error("boom");
+    });
+    w.beginEpoch(E1, { resync: false, headSeq: 0 });
+    w.push([fill(1)]);
+    await flush();
+    const hits = errorSpy.mock.calls.filter((c) => String(c[1]).includes("position 리스너 예외"));
+    expect(hits).toHaveLength(1);
+    w.push([fill(2)]);
+    await flush();
+    expect(committed).toHaveLength(2);
+    expect(w.queueDepth).toBe(0);
+  });
+
+  it("P45-W10 previousEpoch — 커서 E1 null · beginEpoch(E2) null · 옛 E1 커밋 null · 첫 E2 커밋 리스너 안에서 E1 · 두 번째 E2 도 E1", async () => {
+    const db = fakeDb({ ...cursorOf(E1, 50), defaultStep: "hold" });
+    const w = make(db);
+    const inListener: Array<{ prev: string | null; pos: unknown }> = [];
+    w.on("committed", () => inListener.push({ prev: w.previousEpoch(), pos: w.committedPosition() }));
+    await w.readCursor();
+    expect(w.previousEpoch()).toBeNull();
+    w.beginEpoch(E1, { resync: false, headSeq: 50 });
+    w.push([fill(51)]);
+    await flush();
+    w.beginEpoch(E2, { resync: false, headSeq: 0 });
+    expect(w.previousEpoch()).toBeNull();
+    w.push([fill(1), fill(2), fill(3)]);
+    db.release();
+    await flush();
+    expect(w.previousEpoch()).toBeNull();
+    db.release();
+    await flush();
+    expect(inListener[1]).toEqual({ prev: E1, pos: { epoch: E2, seq: 3 } });
+    w.push([fill(4)]);
+    await flush();
+    db.release();
+    await flush();
+    expect(w.previousEpoch()).toBe(E1);
+  });
+
+  it("P45-W11 previousEpoch — 재시작(새 기록기 · E1 커밋 0건): 커서 E1 → beginEpoch(E2) → 첫 E2 커밋 → E1", async () => {
+    const w = make(fakeDb(cursorOf(E1, 50)));
+    await w.readCursor();
+    w.beginEpoch(E2, { resync: false, headSeq: 0 });
+    w.push([fill(1)]);
+    await flush();
+    expect(w.committedPosition()).toEqual({ epoch: E2, seq: 1 });
+    expect(w.previousEpoch()).toBe(E1);
+  });
+
+  it("P45-W12 previousEpoch — 커밋 없이 지나간 epoch 는 표지가 아니다: 커서 E1 → E2(커밋 0) → E3 첫 커밋 → E1", async () => {
+    const w = make(fakeDb(cursorOf(E1, 50)));
+    await w.readCursor();
+    w.beginEpoch(E2, { resync: false, headSeq: 0 });
+    w.beginEpoch(E3, { resync: false, headSeq: 0 });
+    expect(w.previousEpoch()).toBeNull();
+    w.push([fill(1)]);
+    await flush();
+    expect(w.committedPosition()).toEqual({ epoch: E3, seq: 1 });
+    expect(w.previousEpoch()).toBe(E1);
   });
 });
