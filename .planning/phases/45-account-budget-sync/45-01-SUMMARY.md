@@ -37,6 +37,7 @@ key-files:
     - .planning/phases/45-account-budget-sync/.tdd/45-01-T3-red-G.json
     - .planning/phases/45-account-budget-sync/.tdd/45-01-T3-red-L.json
     - .planning/phases/45-account-budget-sync/.tdd/45-01-T3-red.report.tap
+    - .planning/phases/45-account-budget-sync/.tdd/45-01-T3-red.pino.txt
   modified:
     - relay/src/generated/StockDMA.fbs
     - relay/src/generated/stock-dma.ts
@@ -132,7 +133,7 @@ status: complete
 - RED `4ef60c15` → GREEN `92a7a85d` 순서. RED 증거 `.tdd/45-01-T3-red-{C2,G,L}.json` — 세 건 모두 `gsd-tools check tdd-red-evidence` = `RED_EVIDENCE_OK`(target_test_failed).
 - semanticAssessment: C2 는 `5,11,5`(prevRev null 에서 보정 op 5) · G 는 게터 없음(undefined) · L 은 op 11 code 0 로그가 `info` — 셋 다 계획한 단언에서 의도한 이유로 실패.
 - RED 단계에 이미 통과한 시험: envelope P45 코덱 9건 · 트레이서 2건 · P45-C1 — Task 2 가 플랜 설계대로 먼저 구현했기 때문(조사 완료 · 시험 오류 아님).
-- 보고서 정리: vitest tap-flat 은 `--outputFile` 을 쓰지 않아 stdout 으로 냈고, `LOG_LEVEL=silent` 에도 남는 pino 초기화 줄 3개를 `.tdd/45-01-T3-red.pino.log` 로 분리했다(TAP 본문 무편집). 다중행 diff 가 TAP 문법을 깨서 RED 세 단언을 한 줄 문자열 비교(`join(",")`)로 바꿨다 — 단언 의미는 같다.
+- 보고서 정리: vitest tap-flat 은 `--outputFile` 을 쓰지 않아 stdout 으로 냈고, `LOG_LEVEL=silent` 에도 남는 pino 초기화 줄 3개를 `.tdd/45-01-T3-red.pino.txt` 로 분리했다(`*.log` 는 gitignore 라 `.txt` 로 커밋 · 증거 JSON 의 command 문구 속 `.pino.log` 는 이 파일)(TAP 본문 무편집). 다중행 diff 가 TAP 문법을 깨서 RED 세 단언을 한 줄 문자열 비교(`join(",")`)로 바꿨다 — 단언 의미는 같다.
 
 ## Deviations from Plan
 
@@ -163,6 +164,8 @@ status: complete
 
 ## Issues Encountered
 
+- **T2 · T3 `<verify>` 한 줄 체인은 0 아닌 코드로 끝난다** — `TRACER-WIRE-OK` · `CODEC-CONN-OK` 는 찍히지 않았다. 원인은 체인 끝의 `typecheck:tests` 가 아래 기존 TS2345 1건으로 실패하기 때문이고, 그 앞 단계(트레이서 · relay 전체 · 여덟 파일 vitest · `typecheck`)는 모두 통과했다. 트레이서 게이트(end-of-phase · automated 만)는 이 한 단계를 뺀 전부로 통과 판정했다. 같은 체인을 쓰는 뒤 relay 플랜도 같은 곳에서 멈춘다. 기준선은 Task 1 커밋 뒤(Task 2 시작 전)에 쟀다 — 손 코드 변경 전이다.
+
 - **기존 실패(이 플랜 밖):** `pnpm --filter @gh-radar/relay run typecheck:tests` 가 실행 전부터 `tests/admin-dispatcher.test.ts(179,33)` TS2345 1건(AdminCommandRequest 리터럴에 launch 칸 누락)으로 실패한다. 이 플랜 뒤에도 그 1건뿐이다(새 오류 0). 범위 밖이라 고치지 않았다.
 
 ## 검증 결과
@@ -171,7 +174,9 @@ status: complete
 - Task 3 verify 여덟 파일: 570 통과 · 실패 0
 - `typecheck` 오류 0 · `typecheck:tests` 기존 1건 외 0
 - 생성물 커밋(d9ddbcfa)만 `relay/src/generated/` 를 바꿨다 — 다른 세 커밋은 생성물 경로 0
-- 직렬화 점검: 87 계좌의 bigint `budgetSync` 를 통째로 JSON · DB 로 내보내는 운영 경로 없음(snapshot-sink · admin-api · dispatcher 모두 필드를 골라 옮김)
+- 직렬화 점검(추적한 경로): snapshot-sink(`flattenSnapshot` · `toApplyUsers`) · admin-api(`res.json` 12곳 — 계좌는 필드를 골라 옮김) · dispatcher(`fresh.snapshot` 은 내부 판정만) · planner(op 에는 의도 계좌 `sendable` · 계좌번호만 실림 — 87 계좌 객체가 op · 응답으로 나가지 않음). 87 계좌의 bigint `budgetSync` 를 통째로 JSON · DB 로 내보내는 경로는 찾지 못했다. 배열은 동기화를 켜기 전까지 비어 있다.
+- 생성물 경로: `git show --name-only` 로 0350d52c · 4ef60c15 · 92a7a85d 각각 `relay/src/generated/` 0건 확인.
+- `AdminConn.generation` 하류 가정: 45-05 는 `currentSnapshot() !== null && admin.generation === 기억한 세대`(같음 비교)만 쓴다 — 「+1」 가정 없음. 끊김 ~ 재연결 사이 세대는 어떤 87 이벤트와도 같지 않지만 그때 `currentSnapshot()` 이 null 이라 같은 조건에서 걸러진다.
 
 ## Known Stubs
 
