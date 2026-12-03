@@ -1,24 +1,39 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import {
+  ADMIN_BUDGET_SYNC_BUSY,
+  ADMIN_BUDGET_SYNC_NOT_READY,
   budgetSyncKey,
   budgetSyncViewOf,
+  isSettlementMarketHours,
+  parseBudgetKrw,
   resolveEffectiveOrderServer,
   type AdminAccountMaster,
   type AdminBudgetSyncStopReason,
+  type AdminServerResult,
   type AdminUsersOverview,
   type BudgetSyncStatus,
   type BudgetSyncView,
 } from "@gh-radar/shared";
 
 import { Button } from "@/components/ui/button";
-import { pauseAdminAccountBudgetSync } from "@/lib/admin-api";
+import { Input } from "@/components/ui/input";
+import { baselineAdminAccountBudgetSync, pauseAdminAccountBudgetSync } from "@/lib/admin-api";
+import { ApiClientError } from "@/lib/api";
 import { cn } from "@/lib/utils";
 
-import { EDIT_ERROR_LINE, WARN_LINE, josaEunNeun } from "./account-editor";
+import {
+  CostChipView,
+  EDIT_ERROR_LINE,
+  WARN_LINE,
+  costChipOf,
+  formatBudgetInput,
+  josaEunNeun,
+  type CostChip,
+} from "./account-editor";
 import { linkedAccountOf } from "./account-linked-summary";
-import { ADMIN_BUTTON_PRIMARY, ADMIN_CHIP_BASE, ADMIN_TONE_CLASS } from "./reflect-chip";
+import { ADMIN_BUTTON_PRIMARY, ADMIN_BUTTON_SECONDARY, ADMIN_CHIP_BASE, ADMIN_TONE_CLASS } from "./reflect-chip";
 
 /**
  * account-budget-sync — 계좌 시트 「서버 간 동기화」 블록(① · Phase 45 D-14 · D-15 · D-18 · D-21) + 「기준점 맞추기」 패널(② · D-10 ~ D-12).
@@ -52,6 +67,8 @@ const won = (krw: number) => `${KO_NUM.format(krw)}원`;
 /** 여러 서버 키 — 「KB117 · KB121」(조사는 마지막 키로). */
 const keysText = (keys: readonly string[]) => keys.join(" · ");
 const lastKey = (keys: readonly string[]) => keys[keys.length - 1] ?? "";
+/** 패널 설명의 서버 수 낱말(재량 13). */
+const COUNT_WORD: Readonly<Record<number, string>> = { 2: "두", 3: "세", 4: "네", 5: "다섯" };
 
 export const ACCOUNT_BUDGET_SYNC_TEXT = {
   title: "서버 간 동기화",
@@ -91,6 +108,30 @@ export const ACCOUNT_BUDGET_SYNC_TEXT = {
     `${keysText(keys)} ${josaIGa(lastKey(keys))} 옛 버전이라 받을 수 없어요 — 서버를 올린 뒤 기준점을 맞춰 주세요`,
   stopSameEpoch: (a: string, b: string) => `${a} ${josaGwaWa(a)} ${b} 의 주문 기록 식별자가 같아요 — 전달을 멈췄어요`,
   pauseFailed: "멈추지 못했어요 — 다시 눌러 주세요",
+  // ── ② 「기준점 맞추기」 패널 ──
+  panelTitle: "기준점 맞추기",
+  /** 설명 — 등록 서버 수에 따라 두 · 세 · 네(재량 13). */
+  panelDesc: (count: number) =>
+    `고른 값으로 ${COUNT_WORD[count] ?? String(count)} 서버의 예수금을 맞추고, 지금부터의 체결만 서로 전달해요.`,
+  optionsLabel: "맞출 값",
+  orderServerChip: "주문 서버",
+  custom: "직접 입력",
+  customAria: "직접 입력 금액(원)",
+  wonUnit: "원",
+  /** 장중 줄(평일 08:00 ~ 20:00 KST · D-19 꼴). */
+  market: "장 마감 뒤에 하는 것이 안전해요 — 맞추는 순간 체결이 겹치면 다시 어긋날 수 있어요.",
+  cancel: "취소",
+  /** 실행 단추 — 고른 값 + 「원으로 맞추고 시작」(D-11) · 값이 없거나 0 이면 「맞추고 시작」(비활성 · 재량 14). */
+  run: (krw: number | null) => (krw !== null ? `${KO_NUM.format(krw)}원으로 맞추고 시작` : "맞추고 시작"),
+  /** 거절(409 BUDGET_SYNC_BUSY · D-12) — 마침표 없음(결정 원문). */
+  rejectBusy: "방금 체결이 있어 지금은 맞출 수 없어요 — 체결이 멈춘 뒤 다시 눌러 주세요",
+  /** 거절(409 BUDGET_SYNC_NOT_READY · UI-SPEC 보충 N2 — 45-12 objective 표). */
+  rejectNotReady: "체결 기록을 아직 확인하지 못해 지금은 맞출 수 없어요 — 잠시 뒤 다시 눌러 주세요",
+  /** 일부 실패(재량 9) — 「KB117 · KB121 에는 …」. */
+  partial: (keys: readonly string[]) => `${keysText(keys)} 에는 맞추지 못했어요 — 다시 누르면 고른 값으로 모든 서버를 다시 맞춰요`,
+  /** 요청 자체 실패(재량 10). */
+  failed: "기준점을 맞추지 못했어요 — 다시 눌러 주세요",
+  busyChip: (serverKey: string) => `${serverKey} · 보내는 중`,
 } as const;
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -223,6 +264,281 @@ function statusLinesOf(view: BudgetSyncView): { tone: "note" | "warn" | "err"; t
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
+// ② 「기준점 맞추기」 패널
+// ─────────────────────────────────────────────────────────────────────────────
+
+type Choice = { kind: "server"; key: string } | { kind: "custom" } | null;
+const CUSTOM = "custom";
+
+const OPTION_ROW =
+  "flex min-h-11 cursor-pointer items-center gap-2 rounded-[8px] bg-[var(--muted)] px-3 py-2 text-[13px] leading-[1.5] sm:min-h-9";
+const OPTION_ON = "shadow-[inset_0_0_0_1.5px_var(--primary)]";
+
+function RadioDot({ on }: { on: boolean }) {
+  return (
+    <span
+      aria-hidden="true"
+      className={cn(
+        "size-4 flex-none rounded-full",
+        on ? "border-[5px] border-[var(--primary)]" : "border-[1.5px] border-[var(--faint)]",
+      )}
+    />
+  );
+}
+
+/**
+ * 패널(UI-SPEC ② · 블록 안에서 펼침 · 모달 아님). 열 때마다 새로 그려진다 — 「취소」 뒤 다시 열면 주문 서버 미리 선택 · 줄 없음.
+ * 실행 중에도 패널 · 시트 닫기는 막지 않는다(요청은 끝까지 간다 · 재량 25).
+ */
+function BaselinePanel({
+  view,
+  account,
+  onClose,
+  onChanged,
+}: {
+  view: BudgetSyncView;
+  account: AdminAccountMaster;
+  onClose: () => void;
+  onChanged: () => void;
+}) {
+  const T = ACCOUNT_BUDGET_SYNC_TEXT;
+  const servers = view.servers;
+  const selectable = (s: (typeof servers)[number]) => s.connected && s.budgetKrw !== null;
+  const panelRef = useRef<HTMLDivElement>(null);
+  const groupRef = useRef<HTMLDivElement>(null);
+
+  const [choice, setChoice] = useState<Choice>(() => {
+    const order = servers.find((s) => s.serverKey === view.orderServer);
+    return order && selectable(order) ? { kind: "server", key: order.serverKey } : null;
+  });
+  const [customText, setCustomText] = useState("");
+  const [market] = useState(() => isSettlementMarketHours());
+  const [running, setRunning] = useState(false);
+  const [reject, setReject] = useState<"busy" | "notReady" | null>(null);
+  const [failed, setFailed] = useState(false);
+  const [results, setResults] = useState<AdminServerResult[] | null>(null);
+
+  useEffect(() => {
+    panelRef.current?.focus({ preventScroll: true });
+  }, []);
+
+  const chosenKrw = (() => {
+    if (choice?.kind === "server") return servers.find((s) => s.serverKey === choice.key)?.budgetKrw ?? null;
+    if (choice?.kind === "custom") {
+      const p = parseBudgetKrw(customText);
+      return p.ok ? p.krw : null;
+    }
+    return null;
+  })();
+  // 빈 칸 · 0 은 맞출 값이 아니다(0 = 예수금 해제 · parseBudgetKrw("") 는 0 ok 라 따로 막는다).
+  const value = chosenKrw !== null && chosenKrw > 0 ? chosenKrw : null;
+
+  const ids = [...servers.map((s) => s.serverKey), CUSTOM];
+  const enabledAt = (i: number) => {
+    const s = servers[i];
+    return s === undefined || selectable(s);
+  };
+  const choiceId = choice === null ? null : choice.kind === "custom" ? CUSTOM : choice.key;
+  const tabStop = choiceId ?? ids.find((_, i) => enabledAt(i)) ?? CUSTOM;
+
+  const pick = (id: string) => {
+    if (running) return;
+    const next: Choice = id === CUSTOM ? { kind: "custom" } : { kind: "server", key: id };
+    if (id !== choiceId) setReject(null);
+    setChoice(next);
+  };
+
+  const onGroupKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
+    if (e.target instanceof HTMLInputElement) return; // 칸 안의 방향키는 글자 이동
+    const at = choiceId === null ? -1 : ids.indexOf(choiceId);
+    const n = ids.length;
+    const step = (from: number, dir: 1 | -1) => {
+      for (let k = 1; k <= n; k++) {
+        const i = (((from + dir * k) % n) + n) % n;
+        if (enabledAt(i)) return i;
+      }
+      return -1;
+    };
+    let to: number;
+    if (e.key === "ArrowDown" || e.key === "ArrowRight") to = step(at < 0 ? -1 : at, 1);
+    else if (e.key === "ArrowUp" || e.key === "ArrowLeft") to = step(at < 0 ? 0 : at, -1);
+    else if (e.key === "Home") to = step(-1, 1);
+    else if (e.key === "End") to = step(n, -1);
+    else if (e.key === " " || e.key === "Enter") {
+      const id = (e.target as HTMLElement).dataset.option;
+      if (id !== undefined && enabledAt(ids.indexOf(id))) {
+        e.preventDefault();
+        pick(id);
+      }
+      return;
+    } else return;
+    e.preventDefault();
+    if (running || to < 0) return;
+    pick(ids[to]!);
+    groupRef.current?.querySelectorAll<HTMLElement>('[role="radio"]')[to]?.focus();
+  };
+
+  const run = async () => {
+    if (value === null || running) return;
+    setReject(null);
+    setFailed(false);
+    setResults(null);
+    setRunning(true);
+    try {
+      const res = await baselineAdminAccountBudgetSync(account.broker, account.accountNo, value);
+      const list = Array.isArray(res?.results) ? res.results : [];
+      // 결과 0건(옛 빌드 서버가 그 계좌를 가져 relay 가 아무 데도 보내지 않음)도 전부 ok 와 같이 닫는다 — 다시 읽은 블록이 말한다.
+      if (list.every((r) => r.outcome === "ok")) {
+        onClose();
+        onChanged();
+        return;
+      }
+      setResults(list);
+      onChanged();
+    } catch (err) {
+      // 분기는 code 로만(문장 대조 금지) · 서버 message 원문은 보이지 않는다(재량 12).
+      if (err instanceof ApiClientError && err.code === ADMIN_BUDGET_SYNC_BUSY) setReject("busy");
+      else if (err instanceof ApiClientError && err.code === ADMIN_BUDGET_SYNC_NOT_READY) setReject("notReady");
+      else setFailed(true);
+    } finally {
+      setRunning(false);
+    }
+  };
+
+  const failedKeys = results?.filter((r) => r.outcome !== "ok").map((r) => r.server) ?? [];
+  const chips: CostChip[] | null = running
+    ? servers.map((s) => ({ server: s.serverKey, tone: "only", text: T.busyChip(s.serverKey), title: null, busy: true }))
+    : results !== null
+      ? results.map((r) => ({ ...costChipOf(r), title: null }))
+      : null;
+
+  return (
+    <div
+      ref={panelRef}
+      tabIndex={-1}
+      data-slot="account-budget-sync-panel"
+      className="flex flex-col gap-2 rounded-[12px] border border-[var(--border-subtle)] p-3 outline-none"
+    >
+      <p className="text-[13px] leading-[1.5] font-semibold text-[var(--fg)]">{T.panelTitle}</p>
+      <p className={NOTE_LINE}>{T.panelDesc(servers.length)}</p>
+
+      <div
+        ref={groupRef}
+        role="radiogroup"
+        aria-label={T.optionsLabel}
+        onKeyDown={onGroupKeyDown}
+        className="flex flex-col gap-2"
+      >
+        {servers.map((s) => {
+          const on = choiceId === s.serverKey;
+          const ok = selectable(s);
+          return (
+            <div
+              key={s.serverKey}
+              role="radio"
+              aria-checked={on}
+              aria-disabled={ok ? undefined : true}
+              tabIndex={tabStop === s.serverKey ? 0 : -1}
+              data-slot="account-budget-sync-option"
+              data-option={s.serverKey}
+              onClick={() => ok && pick(s.serverKey)}
+              className={cn(OPTION_ROW, on && OPTION_ON, !ok && "cursor-default opacity-50")}
+            >
+              <RadioDot on={on} />
+              <span className="font-semibold text-[var(--fg)]">{s.serverKey}</span>
+              {s.serverKey === view.orderServer && <span className={DIM_CHIP}>{T.orderServerChip}</span>}
+              {!s.connected ? (
+                <span className={cn(ADMIN_CHIP_BASE, ADMIN_TONE_CLASS.warn, "ml-auto")}>{T.offline}</span>
+              ) : s.budgetKrw === null ? (
+                <span className="ml-auto whitespace-nowrap text-[var(--faint)]">{T.unknownValue}</span>
+              ) : (
+                <span className="ml-auto font-semibold whitespace-nowrap tabular-nums text-[var(--fg)]">
+                  {s.budgetKrw === 0 ? T.unset : won(s.budgetKrw)}
+                </span>
+              )}
+            </div>
+          );
+        })}
+        <div
+          role="radio"
+          aria-checked={choiceId === CUSTOM}
+          tabIndex={tabStop === CUSTOM ? 0 : -1}
+          data-slot="account-budget-sync-option"
+          data-option={CUSTOM}
+          onClick={() => pick(CUSTOM)}
+          className={cn(OPTION_ROW, choiceId === CUSTOM && OPTION_ON)}
+        >
+          <RadioDot on={choiceId === CUSTOM} />
+          <span className="font-semibold whitespace-nowrap text-[var(--fg)]">{T.custom}</span>
+          <span className="ml-auto flex items-center gap-1">
+            <Input
+              size="sm"
+              inputMode="numeric"
+              autoComplete="off"
+              aria-label={T.customAria}
+              placeholder="0"
+              readOnly={running}
+              value={customText}
+              onFocus={() => pick(CUSTOM)}
+              onChange={(e) => {
+                if (running) return;
+                setCustomText(formatBudgetInput(e.target.value));
+                pick(CUSTOM);
+              }}
+              className="h-9 w-32 bg-[var(--card)] px-2 text-right font-semibold tabular-nums sm:h-8"
+            />
+            <span className="text-[var(--muted-fg)]">{T.wonUnit}</span>
+          </span>
+        </div>
+      </div>
+
+      {market && (
+        <p data-slot="account-budget-sync-market" className={WARN}>
+          {T.market}
+        </p>
+      )}
+      {reject !== null && (
+        <p data-slot="account-budget-sync-reject" role="alert" className={ERR}>
+          {reject === "busy" ? T.rejectBusy : T.rejectNotReady}
+        </p>
+      )}
+      {failed && (
+        <p data-slot="account-budget-sync-failed" role="alert" className={ERR}>
+          {T.failed}
+        </p>
+      )}
+      {!running && failedKeys.length > 0 && (
+        <p data-slot="account-budget-sync-partial" role="alert" className={ERR}>
+          {T.partial(failedKeys)}
+        </p>
+      )}
+      {chips !== null && (
+        <div data-slot="account-budget-sync-results" className="flex flex-wrap gap-1">
+          {chips.map((c) => (
+            <CostChipView key={c.server} chip={c} />
+          ))}
+        </div>
+      )}
+
+      <div className="flex flex-wrap justify-end gap-2">
+        <Button size="sm" variant="secondary" className={cn(HEAD_BUTTON, ADMIN_BUTTON_SECONDARY)} disabled={running} onClick={onClose}>
+          {T.cancel}
+        </Button>
+        <Button
+          size="sm"
+          className={PRIMARY_BUTTON}
+          disabled={value === null || running}
+          aria-busy={running || undefined}
+          onClick={run}
+        >
+          {T.run(value)}
+        </Button>
+      </div>
+    </div>
+  );
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
 // ① 블록
 // ─────────────────────────────────────────────────────────────────────────────
 
@@ -239,6 +555,15 @@ export function AccountBudgetSync({ account, overview, onChanged }: AccountBudge
   const [panelOpen, setPanelOpen] = useState(false);
   const [pauseBusy, setPauseBusy] = useState(false);
   const [pauseError, setPauseError] = useState(false);
+  const actionsRef = useRef<HTMLDivElement>(null);
+  const restoreFocus = useRef(false);
+
+  // 패널이 닫히면 포커스를 다시 보이는 머리 단추로(재량 34 — 성공 뒤 상태가 바뀌어 연 단추가 없을 수 있어 첫 단추).
+  useEffect(() => {
+    if (panelOpen || !restoreFocus.current) return;
+    restoreFocus.current = false;
+    actionsRef.current?.querySelector<HTMLButtonElement>("button")?.focus({ preventScroll: true });
+  }, [panelOpen]);
 
   if (view.status === "none") return null;
   const status = view.status;
@@ -248,6 +573,15 @@ export function AccountBudgetSync({ account, overview, onChanged }: AccountBudge
   const showResume = status === "paused" || status === "stopped";
   const showPause = status === "on" || status === "diverged";
   const lines = statusLinesOf(view);
+
+  const openPanel = () => {
+    setPauseError(false);
+    setPanelOpen(true);
+  };
+  const closePanel = () => {
+    restoreFocus.current = true;
+    setPanelOpen(false);
+  };
 
   const onPause = async () => {
     if (pauseBusy) return;
@@ -272,9 +606,9 @@ export function AccountBudgetSync({ account, overview, onChanged }: AccountBudge
           {T.chip[status]}
         </span>
         {!panelOpen && (showBaseline || showResume || showPause) && (
-          <div data-slot="account-budget-sync-actions" className="ml-auto flex items-center gap-2">
+          <div ref={actionsRef} data-slot="account-budget-sync-actions" className="ml-auto flex items-center gap-2">
             {(showBaseline || showResume) && (
-              <Button size="sm" className={PRIMARY_BUTTON} disabled={pauseBusy} onClick={() => setPanelOpen(true)}>
+              <Button size="sm" className={PRIMARY_BUTTON} disabled={pauseBusy} onClick={openPanel}>
                 {showResume ? T.resume : T.baseline}
               </Button>
             )}
@@ -343,6 +677,8 @@ export function AccountBudgetSync({ account, overview, onChanged }: AccountBudge
           ))}
         </div>
       )}
+
+      {panelOpen && <BaselinePanel view={view} account={account} onClose={closePanel} onChanged={onChanged} />}
 
       {pauseError && (
         <p data-slot="account-budget-sync-pause-error" role="alert" className={ERR}>
