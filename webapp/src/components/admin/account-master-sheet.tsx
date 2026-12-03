@@ -34,6 +34,7 @@ import {
   ResultChips,
   chipOfResult,
 } from "./account-editor";
+import { AccountBudgetSync, accountBudgetSyncView } from "./account-budget-sync";
 import {
   flattenFanout,
   linkedAccountOf,
@@ -69,6 +70,10 @@ import { ADMIN_SEGMENT_ITEM, ADMIN_SEGMENT_ROOT } from "./role-segment";
  * (칸마다 Enter · 포커스 이탈 즉시 저장 · 상태기계 그대로) — 저장 = `PUT /api/admin/accounts/:broker/:accountNo/budget · /fee` 팬아웃
  * (`flattenFanout` 으로 칩 라벨 「<DMA id> · <서버>」). 표시값 · 불일치 · 「확인 전」 은 사용자 개요(`overview` prop)를 사용자마다 집계.
  * 연결 0명(active 자리 0)은 세 칸 비활성 + 「사용자에게 연결된 뒤 설정할 수 있어요 …」 · 요청 없음.
+ *
+ * **Phase 45 — 「서버 간 동기화」 블록(① · D-14).** 같은 구역 안 세 칸 · 연결 0명 안내 다음(구역을 닫는 선 앞 · 「쓰는 사용자」 앞)에
+ * account-budget-sync `AccountBudgetSync`. 멈춤 · 기준점 맞추기 · 예수금 저장이 끝나면 기존 `onSaved` 재조회로 다시 읽는다(상시
+ * 폴링 없음 · 재량 19). 동기화 상태를 읽은 대상 계좌는 세 칸의 예수금 불일치 줄을 감춘다(D-15 · `hideBudgetMismatch`).
  */
 
 export const ACCOUNT_MASTER_SHEET_TEXT = {
@@ -447,6 +452,10 @@ function EditSheet({ account, overview, onSaved, onDeleted, onClose }: EditProps
   const costs = summarizeLinkedCosts(linkedAccount);
   const endpoint = kbAccount ? summarizeLinkedOrderEndpoint(linkedAccount) : null;
   const mismatched = settable && endpoint !== null && endpoint.mismatches.length > 0;
+  // Phase 45 D-15(재량 35) — 동기화 상태를 읽은 대상 계좌(블록이 보이고 「확인 전」 이 아님)는 기존 예수금 불일치 줄을 감춘다.
+  // 대상 아님 · 확인 전은 지금 화면 그대로(상태를 모르는 동안 실제 갈림이 경고 없이 묻히지 않게).
+  const syncStatus = accountBudgetSyncView(account, overview).status;
+  const syncRead = syncStatus !== "none" && syncStatus !== "unknown";
 
   // IP/MAC 초깃값 · 초안 — 시트를 연 순간 정본 표시 표기로 고정(재조회가 덮지 않는다 · D-17).
   const [endpointDraft, setEndpointDraft] = useState<{ initial: EndpointFields; draft: EndpointFields }>(() => {
@@ -681,12 +690,15 @@ function EditSheet({ account, overview, onSaved, onDeleted, onClose }: EditProps
           releaseOn={account}
           disabled={!settable}
           onChanged={onSaved}
+          hideBudgetMismatch={syncRead}
         />
         {!settable && (
           <p data-slot="account-sheet-costs-not-linked" className={cn("mt-1.5", NOTE)}>
             {T.notLinkedNote}
           </p>
         )}
+        {/* Phase 45 ① — 대상 아님(연결 0명 포함)이면 블록이 아무것도 그리지 않는다 · 멈춤 · 맞추기 뒤 기존 재조회 경로(재량 19). */}
+        <AccountBudgetSync account={account} overview={overview} onChanged={onSaved} />
       </section>
 
       <div className={HR} />
