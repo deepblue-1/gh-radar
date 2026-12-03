@@ -1,0 +1,149 @@
+TAP version 13
+1..141
+ok 1 - tests/budget-sync.test.ts > BudgetSync — 상태부(45-04) > 상수 정본 — 조용함 10초 · 뒤처짐 2,000 seq · 전진 간격 60초 · INT64_MAX # SKIP
+ok 2 - tests/budget-sync.test.ts > BudgetSync — 상태부(45-04) > 세대 — 세대 2 뒤 세대 1 의 늦은 87 은 무시 · 세대 3 의 87 은 위치를 통째로 교체(세대 2 위치 사라짐) # SKIP
+ok 3 - tests/budget-sync.test.ts > BudgetSync — 상태부(45-04) > 세대 — 재접속으로 admin 세대가 올랐는데 새 87 이 아직 없으면 그 서버 위치를 모른다(앞 세대 기억을 쓰지 않는다) # SKIP
+ok 4 - tests/budget-sync.test.ts > BudgetSync — 상태부(45-04) > 87 위치 중 그 서버 자기 epoch 항목은 버린다(노트 relay 규칙 3) # SKIP
+ok 5 - tests/budget-sync.test.ts > BudgetSync — 상태부(45-04) > onCommitted — 체결 계좌의 마지막 체결 시각(켜지지 않은 계좌도) · 체결을 본 적 없는 계좌는 부팅부터 잰다 # SKIP
+ok 6 - tests/budget-sync.test.ts > BudgetSync — 상태부(45-04) > 구 서버 규칙 ② (나) — 켜진 계좌 · members KB117 의 87 journalEpoch null → stopped legacy_server [KB117] · upsert 1 · 같은 87 반복은 겹치지 않음 # SKIP
+ok 7 - tests/budget-sync.test.ts > BudgetSync — 상태부(45-04) > 구 서버 규칙 ② (나) — members 밖 KB121 이 그 계좌를 87 에 가진 채 구 서버로 붙음 → legacy_server [KB121] · upsert 1 # SKIP
+ok 8 - tests/budget-sync.test.ts > BudgetSync — 상태부(45-04) > members 밖 KB121 이 새 빌드(journalEpoch 값)로 붙음 → 멈춤 0 · upsert 0(화면은 값 다름) # SKIP
+ok 9 - tests/budget-sync.test.ts > BudgetSync — 상태부(45-04) > KB121 구 서버인데 그 계좌가 87 에 없고 members 도 아님 → 멈춤 0 # SKIP
+ok 10 - tests/budget-sync.test.ts > BudgetSync — 상태부(45-04) > 구 서버 규칙 ② (나) — 상태 표 적재 전에 온 구 서버 87 은 멈춤 0 · 적재 직후 다시 봐서 멈춤 1(참여 밖 KB121 · 다음 87 없이) # SKIP
+ok 11 - tests/budget-sync.test.ts > BudgetSync — 상태부(45-04) > 상태 표 적재 직후 재판정은 끊긴 서버(새 87 없음)를 보지 않는다 # SKIP
+ok 12 - tests/budget-sync.test.ts > BudgetSync — 상태부(45-04) > 구 서버 규칙 ④ — 행 없음 계좌 · paused 계좌를 가진 서버가 구 서버로 붙어도 멈춤 0 · upsert 0 # SKIP
+ok 13 - tests/budget-sync.test.ts > BudgetSync — 상태부(45-04) > 구 서버 규칙 ② (가) 의 기록 자리 — 행 없는 계좌 stopAccount(legacy_server) → 새 행 { stopped · members [] } upsert 1 # SKIP
+ok 14 - tests/budget-sync.test.ts > BudgetSync — 상태부(45-04) > stopAccount — 이미 멈춘 계좌에 다른 이유는 더하고 같은 이유는 겹치지 않는다 # SKIP
+ok 15 - tests/budget-sync.test.ts > BudgetSync — 상태부(45-04) > same_epoch — 두 참여 서버 87 epoch 가 같은 값 → [KB120, KB117](등록 순) · warn 1줄 # SKIP
+ok 16 - tests/budget-sync.test.ts > BudgetSync — 상태부(45-04) > same_epoch — KB117 87 epoch == KB120 기록기 확정 위치 쌍의 epoch(KB120 admin 끊김) → 멈춤 # SKIP
+ok 17 - tests/budget-sync.test.ts > BudgetSync — 상태부(45-04) > 검토 Blocker 1 — 두 참여 서버 87 journalEpoch 가 모두 "" → 멈춤 0 · upsert 0 · on 그대로 # SKIP
+ok 18 - tests/budget-sync.test.ts > BudgetSync — 상태부(45-04) > 검토 Blocker 1 — KB117 87 "" · KB120 기록기 확정 위치 null → 비교 안 함 · upsert 0 # SKIP
+ok 19 - tests/budget-sync.test.ts > BudgetSync — 상태부(45-04) > 검토 Blocker 1 — KB117 87 epoch 값 · KB120 확정 위치 null → 87 끼리만 비교(다르면 멈춤 0) # SKIP
+ok 20 - tests/budget-sync.test.ts > BudgetSync — 상태부(45-04) > 같은 epoch 비교는 members 끼리만 — members 밖 KB121 87 epoch 이 KB120 과 같아도 멈춤 0 # SKIP
+ok 21 - tests/budget-sync.test.ts > BudgetSync — 상태부(45-04) > 저장소 upsert 실패 → 메모리는 stopped(덮개) · error 1줄(계좌번호 마스킹) # SKIP
+ok 22 - tests/budget-sync.test.ts > BudgetSync — 상태부(45-04) > 검토 Warning 3 — modeOf: 미적재 · 붙은 KB117 87 에 위치 → unknown / 미적재 · 위치 없음 → off # SKIP
+ok 23 - tests/budget-sync.test.ts > BudgetSync — 상태부(45-04) > 검토 Warning 3 — modeOf: 적재 뒤 행 paused → paused · 행 없음 → off · on → on · 덮개 → stopped # SKIP
+ok 24 - tests/budget-sync.test.ts > BudgetSync — 상태부(45-04) > states — 저장소 미적재 → null # SKIP
+ok 25 - tests/budget-sync.test.ts > BudgetSync — 상태부(45-04) > states — 행 없음 계좌(붙은 서버 87 에 있음)는 mode off · 키는 budgetSyncKey · pausedAt 은 행 그대로 # SKIP
+ok 26 - tests/budget-sync.test.ts > BudgetSync — 상태부(45-04) > caughtUp — 붙은 참여 대상 × 다른 참여 출처 모든 쌍에서 아는 위치 ≥ 아는 마지막 체결(같은 epoch) → true # SKIP
+ok 27 - tests/budget-sync.test.ts > BudgetSync — 상태부(45-04) > caughtUp — 한 쌍이라도 위치 < 마지막 체결 → false # SKIP
+ok 28 - tests/budget-sync.test.ts > BudgetSync — 상태부(45-04) > caughtUp — 출처의 마지막 체결을 모르면 false(경고하지 않는 쪽) # SKIP
+ok 29 - tests/budget-sync.test.ts > BudgetSync — 상태부(45-04) > caughtUp — 마지막 체결 epoch 와 위치 epoch 가 다르면 false(다른 epoch 위치와 견주지 않는다) # SKIP
+ok 30 - tests/budget-sync.test.ts > BudgetSync — 상태부(45-04) > caughtUp — 끊긴 서버(87 없음)는 판정에서 빠진다 · 예수금 0 대상은 빠진다 # SKIP
+ok 31 - tests/budget-sync.test.ts > BudgetSync — 상태부(45-04) > 검토 Warning 4 — members 가 KB120 하나뿐(쌍 0개) · on → caughtUp true # SKIP
+ok 32 - tests/budget-sync.test.ts > BudgetSync — 상태부(45-04) > lastBudget — 45-05 가 86 으로 채우기 전에는 undefined # SKIP
+ok 33 - tests/budget-sync.test.ts > BudgetSync — 상태부(45-04) > resetGeneration — 그 서버 대상 상태를 비운다(새 87 전에는 위치를 모른다) # SKIP
+ok 34 - tests/budget-sync.test.ts > BudgetSync — 상태부(45-04) > 공개 입력은 예외를 삼키고 error 로그 — 리스너가 기록기 · AdminConn 을 깨지 않는다 # SKIP
+ok 35 - tests/budget-sync.test.ts > BudgetSync — P45 전달(45-05) > 기본 — KB120 체결 → KB117 로 op 11 1건(합 · E · 상한 = 확정 위치 seq · prev = 87 위치) · 86 code 0 → 위치 · lastBudget · caughtUp # SKIP
+ok 36 - tests/budget-sync.test.ts > BudgetSync — P45 전달(45-05) > 1건 비행 — 비행 중 committed 두 번 → 비행 1건 · 끝난 뒤 정확히 1번 더(상한 = 그때 다시 읽은 확정 위치) # SKIP
+ok 37 - tests/budget-sync.test.ts > BudgetSync — P45 전달(45-05) > 합산 증감 0 · 체결 0 → op 11 없음 # SKIP
+ok 38 - tests/budget-sync.test.ts > BudgetSync — P45 전달(45-05) > 합산 증감 0 · 체결 0 → 그 쌍은 따라잡음으로 기록(relay 재시작 뒤 체결 이벤트 없이도 caughtUp) # SKIP
+ok 39 - tests/budget-sync.test.ts > BudgetSync — P45 전달(45-05) > 체결 있음 · 증감 0(매수만) → 증감 0 op 11 로 위치를 민다 # SKIP
+ok 40 - tests/budget-sync.test.ts > BudgetSync — P45 전달(45-05) > code 17 → 86 위치부터 즉시 1회 재합산 · 또 17 이면 쉼 · 다음 깨움은 두 번째 86 위치부터 # SKIP
+ok 41 - tests/budget-sync.test.ts > BudgetSync — P45 전달(45-05) > code 14 → 저절로 멈춤 no_position [KB117] · 뒤 committed 에도 op 11 0건 # SKIP
+ok 42 - tests/budget-sync.test.ts > BudgetSync — P45 전달(45-05) > code 15 → 저절로 멈춤 same_epoch [KB120, KB117](출처 · 대상 등록 순) # SKIP
+ok 43 - tests/budget-sync.test.ts > BudgetSync — P45 전달(45-05) > code 16 → 멈춤 아님 · 다음 committed 에서 다시 보낸다 # SKIP
+ok 44 - tests/budget-sync.test.ts > BudgetSync — P45 전달(45-05) > code 8 → 다음 87 전까지 KB117 은 그 계좌 대상 아님 · 같은 세대 87 뒤 다시 보낸다(멈춤 아님) # SKIP
+ok 45 - tests/budget-sync.test.ts > BudgetSync — P45 전달(45-05) > code 1 → error 로그 + 저절로 멈춤 relay_error [KB117](의도된 영구 멈춤) # SKIP
+ok 46 - tests/budget-sync.test.ts > BudgetSync — P45 전달(45-05) > code 5 → error 로그 + 저절로 멈춤 relay_error [KB117](의도된 영구 멈춤) # SKIP
+ok 47 - tests/budget-sync.test.ts > BudgetSync — P45 전달(45-05) > code 99 → error 로그 + 저절로 멈춤 relay_error [KB117](의도된 영구 멈춤) # SKIP
+ok 48 - tests/budget-sync.test.ts > BudgetSync — P45 전달(45-05) > D-02 ④ — KB117 이 E120 위치를 모름 · 예수금 > 0 → op 11 0건 · sum 0회 · no_position [KB117] 멈춤 # SKIP
+ok 49 - tests/budget-sync.test.ts > BudgetSync — P45 전달(45-05) > D-02 ④ — KB117 위치 없음 · 예수금 0 → op 11 0건 · 멈춤 아님 # SKIP
+ok 50 - tests/budget-sync.test.ts > BudgetSync — P45 전달(45-05) > 노트 규칙 5 — KB117 예수금 0(위치 있음) → 위치 판정 뒤 쉼 · sum 0회 · op 11 0건 · 멈춤 아님 # SKIP
+ok 51 - tests/budget-sync.test.ts > BudgetSync — P45 전달(45-05) > KB117 87 journalEpoch ""(저널 안 열림) → op 11 0건 · sum 0회 · 멈춤 아님 · upsert 0 # SKIP
+ok 52 - tests/budget-sync.test.ts > BudgetSync — P45 전달(45-05) > 검토 Blocker 1 — KB120 확정 위치 null · KB117 첫 87 · KB120 committed → op 11 0 · sum 0 · upsert 0 · error 0 / 위치가 생긴 뒤 committed → 1건 # SKIP
+ok 53 - tests/budget-sync.test.ts > BudgetSync — P45 전달(45-05) > 검토 Blocker 1 — 두 서버 확정 위치 null · 두 87 journalEpoch "" · 양쪽 committed → 멈춤 0 · upsert 0 · sum 0 # SKIP
+ok 54 - tests/budget-sync.test.ts > BudgetSync — P45 전달(45-05) > 출처 쌍 깨움 — 첫 87 때 쉬었던 작업을 onSourcePosition 이 체결 없이 깨운다 · 체결 없는 다른 켜진 계좌는 sum 만(증감 0 → op 11 0) # SKIP
+ok 55 - tests/budget-sync.test.ts > BudgetSync — P45 전달(45-05) > 출처 확정 위치 epoch 가 형식 밖(대문자) → op 11 0 · relay_error [KB120] 멈춤 · error 로그 1줄 # SKIP
+ok 56 - tests/budget-sync.test.ts > BudgetSync — P45 전달(45-05) > KB117 87 epoch == KB120 확정 위치 epoch(둘 다 값) → same_epoch [KB120, KB117] 멈춤 · op 11 0 # SKIP
+ok 57 - tests/budget-sync.test.ts > BudgetSync — P45 전달(45-05) > 검토 Blocker 2 — KB120 확정 위치 null(새 epoch 커밋 전)인데 옛 epoch 배치 committed(lastSeq 5,000) → op 11 0 · sum 0 · 멈춤 0 # SKIP
+ok 58 - tests/budget-sync.test.ts > BudgetSync — P45 전달(45-05) > D-09 — 끊긴 대상 KB117(87 없음)은 건너뛰고 붙은 참여 대상 KB121 에는 보낸다 # SKIP
+ok 59 - tests/budget-sync.test.ts > BudgetSync — P45 전달(45-05) > D-09 — KB117 admin 세대가 87 기억과 다름(다시 붙음 · 새 87 전) → op 11 0 # SKIP
+ok 60 - tests/budget-sync.test.ts > BudgetSync — P45 전달(45-05) > 노트 규칙 1 — 86 이 돌아오기 전 세대가 바뀌면 86 위치 · 예수금을 기억하지 않는다(새 87 위치부터) # SKIP
+ok 61 - tests/budget-sync.test.ts > BudgetSync — P45 전달(45-05) > 출처 판정은 서버 키 — KB117 자기 체결은 KB117 로 가지 않고 KB120 로만 # SKIP
+ok 62 - tests/budget-sync.test.ts > BudgetSync — P45 전달(45-05) > members 밖 KB121(새 빌드)은 대상도 출처도 아니다 — op 11 0 · 멈춤 0 # SKIP
+ok 63 - tests/budget-sync.test.ts > BudgetSync — P45 전달(45-05) > 모드 paused 계좌 → op 11 0 · sum 0 # SKIP
+ok 64 - tests/budget-sync.test.ts > BudgetSync — P45 전달(45-05) > 모드 stopped 계좌 → op 11 0 · sum 0 # SKIP
+ok 65 - tests/budget-sync.test.ts > BudgetSync — P45 전달(45-05) > 모드 행 없음 계좌 → op 11 0 · sum 0 # SKIP
+ok 66 - tests/budget-sync.test.ts > BudgetSync — P45 전달(45-05) > 접속 직후 — 대상 새 세대의 첫 87 → 밀린 구간 1회 · 같은 세대의 두 번째 87 → sum 0 · op 11 0(위치 · 예수금만 갱신) # SKIP
+ok 67 - tests/budget-sync.test.ts > BudgetSync — P45 전달(45-05) > 상태 표 적재가 87 보다 늦으면 적재 직후 붙은 대상마다 접속 직후 1회를 한다 # SKIP
+ok 68 - tests/budget-sync.test.ts > BudgetSync — P45 전달(45-05) > 송신 자리 재확인 — 합산 동안 KB117 세대가 바뀌면 op 11 을 보내지 않는다 # SKIP
+ok 69 - tests/budget-sync.test.ts > BudgetSync — P45 전달(45-05) > 합산 동안 계좌가 멈춤(paused)으로 바뀌면 op 11 을 보내지 않는다 # SKIP
+ok 70 - tests/budget-sync.test.ts > BudgetSync — P45 전달(45-05) > 예수금은 87 값과 86 기억 중 나중 것 — 86 예수금 0 뒤 쉼 · 같은 세대 87 이 값을 주면 다시 보낸다 # SKIP
+ok 71 - tests/budget-sync.test.ts > BudgetSync — P45 전달(45-05) > timeout · offline → 멈춤 아님 · 다음 깨움에서 다시 # SKIP
+ok 72 - tests/budget-sync.test.ts > BudgetSync — P45 전달(45-05) > sum 실패 → error 로그 · op 11 0 · 멈춤 아님 # SKIP
+ok 73 - tests/budget-sync.test.ts > BudgetSync — P45 전달(45-05) > counters — 마지막 송신 시각 · code 별 횟수 # SKIP
+ok 74 - tests/budget-sync.test.ts > BudgetSync — P45 전달(45-05) > 검토 Warning 7 — seqRegressionSources: KB120 기록기 seqRegressions 2 · KB117 0 → 1 / 둘 다 0 → 0 # SKIP
+ok 75 - tests/budget-sync.test.ts > BudgetSync — P45 전달(45-05) > T-19-14 — op 11 송신 · 결과 · 거부 로그에 계좌번호 원문이 없다(마스킹만) # SKIP
+ok 76 - tests/budget-sync.test.ts > BudgetSync — P45 epoch 변경(45-06) > 검토 Blocker 2 — 확정 위치 null 동안 옛 E1 배치 committed → 아무것도 안 감 · 첫 E2 커밋 뒤 옛 꼬리 → E2 위치 설정 0 → E2 평소 순서 # SKIP
+ok 77 - tests/budget-sync.test.ts > BudgetSync — P45 epoch 변경(45-06) > wait 깨움 — 첫 E2 배치에 체결 없던 계좌 B 도 position 신호로 옛 꼬리 → E2 위치 설정 0 → E2 합산 # SKIP
+ok 78 - tests/budget-sync.test.ts > BudgetSync — P45 epoch 변경(45-06) > 검토 pass-2 Warning 1 — relay 재시작 뒤 이전 epoch: 기록기 이름표로 옛 꼬리 → 위치 설정 → 평소 / 첫 E2 커밋 전에는 0건 # SKIP
+ok 79 - tests/budget-sync.test.ts > BudgetSync — P45 epoch 변경(45-06) > 꼬리 합산의 계좌번호 — 저널 원문을 모르면(그 계좌 체결을 본 적 없음) 평소 합산과 같은 대상 87 원문을 쓴다 # SKIP
+ok 80 - tests/budget-sync.test.ts > BudgetSync — P45 epoch 변경(45-06) > 앞 epoch 꼬리에 체결 0 → 꼬리 op 11 없이 위치 설정만 · 이어서 E2 평소 # SKIP
+ok 81 - tests/budget-sync.test.ts > BudgetSync — P45 epoch 변경(45-06) > KB117 이 E1 · E2 둘 다 위치 없음(예수금 > 0) → no_position 멈춤 · op 11 0 # SKIP
+ok 82 - tests/budget-sync.test.ts > BudgetSync — P45 epoch 변경(45-06) > 기록기 previousEpoch() null(쌍의 epoch 가 첫 epoch) · KB117 에 E2 위치 없음 → no_position 멈춤 · op 11 0 # SKIP
+ok 83 - tests/budget-sync.test.ts > BudgetSync — P45 epoch 변경(45-06) > 잃은 위치 — 이 프로세스가 KB117 의 E2 위치를 본 뒤 새 세대 87 에서 E2 가 사라지고 E1 만 남음 → 위치 설정 0 · no_position 멈춤 # SKIP
+ok 84 - tests/budget-sync.test.ts > BudgetSync — P45 epoch 변경(45-06) > 계기 규칙 — 예수금 0 · E1 위치만 → 평소 깨움에서 꼬리 없이 위치 설정 1건 · E2 sum 0 / 뒤 committed 0건 / 첫 E2 커밋 전 0건 # SKIP
+ok 85 - tests/budget-sync.test.ts > BudgetSync — P45 epoch 변경(45-06) > 예수금 0 · E1 · E2 둘 다 위치 없음 / previousEpoch() null → op 11 0 · sum 0 · 멈춤 0 · upsert 0 # SKIP
+ok 86 - tests/budget-sync.test.ts > BudgetSync — P45 epoch 변경(45-06) > 위치 설정 86 code 1 → 그 작업 쉼(위치 기억 안 함 · 멈춤 아님) · 다음 committed 에서 다시 위치 설정 # SKIP
+ok 87 - tests/budget-sync.test.ts > BudgetSync — P45 epoch 변경(45-06) > 위치 설정 86 code 14 → 45-05 분기 그대로 멈춤 · 평소 op 11 없음 # SKIP
+ok 88 - tests/budget-sync.test.ts > BudgetSync — P45 epoch 변경(45-06) > 위치 설정 86 code 15 → 45-05 분기 그대로 멈춤 · 평소 op 11 없음 # SKIP
+ok 89 - tests/budget-sync.test.ts > BudgetSync — P45 전진 · 예수금 0(45-06) > 뒤처짐 > 2,000 → 증감 0 전진 1건(seq = 확정 위치 · prev = 위치) · 60초 안 0건 · 60초 뒤 다시 1건 # SKIP
+ok 90 - tests/budget-sync.test.ts > BudgetSync — P45 전진 · 예수금 0(45-06) > 뒤처짐 ≤ 2,000 → 0건 # SKIP
+ok 91 - tests/budget-sync.test.ts > BudgetSync — P45 전진 · 예수금 0(45-06) > 검토 Blocker 2 — 확정 위치 null(E2 커밋 전 · 옛 E1 seq 5,000) · KB117 E2 = 0 · E1 = 300 · 체결 없는 E1 committed → 전진 0건 # SKIP
+ok 92 - tests/budget-sync.test.ts > BudgetSync — P45 전진 · 예수금 0(45-06) > 예수금 0 · 쌍 epoch 위치 있음 — 체결 committed → 0건 / 뒤처짐 > 2,000 → 증감 0 전진 1건(sum 0회) # SKIP
+ok 93 - tests/budget-sync.test.ts > BudgetSync — P45 전진 · 예수금 0(45-06) > prepareWrite — 예수금 0 대상만 출처별 증감 0 전진(seq = 출처 확정 위치) · 예수금 > 0 · 두 위치 없는 0 대상 · 확정 위치 null 출처 0건 · 멈춤 0 # SKIP
+ok 94 - tests/budget-sync.test.ts > BudgetSync — P45 전진 · 예수금 0(45-06) > 계기 규칙 — 평소 깨움의 위치 설정이 쉰 뒤: 체결 없는 committed 0건 · prepareWrite 가 위치 설정 → 증감 0 전진 · 뒤 예수금 > 0 이면 E2 만 합산 # SKIP
+ok 95 - tests/budget-sync.test.ts > BudgetSyncStore > 부팅 select 실패 → ready false · 백오프 뒤 재시도 성공 → ready true · whenReady 풀림 # SKIP
+ok 96 - tests/budget-sync.test.ts > BudgetSyncStore > get — 하이픈 계좌번호 377-28502-101 이 37728502101 행을 찾는다 · 모양 위반 행은 버리고 warn # SKIP
+ok 97 - tests/budget-sync.test.ts > BudgetSyncStore > upsert — 성공 뒤에만 메모리 교체(onConflict broker,account_no · snake_case) · 실패면 reject 하고 메모리 불변 # SKIP
+ok 98 - tests/budget-sync.test.ts > BudgetSync — P45 게이트 · 기준점 · 멈춤(45-16) > gate — 행 없음 · paused · stopped → { gated: false }(게이트 없음 · op 0건) # SKIP
+ok 99 - tests/budget-sync.test.ts > BudgetSync — P45 게이트 · 기준점 · 멈춤(45-16) > 검토 Warning 3 — 저장소 미적재 · 그 계좌 위치가 어느 붙은 87 에도 없음 → { gated: false }(켠 적 없는 계좌는 막지 않는다) # SKIP
+ok 100 - tests/budget-sync.test.ts > BudgetSync — P45 게이트 · 기준점 · 멈춤(45-16) > 검토 Warning 3 — 저장소 미적재 · KB117 87 에 위치 있음 → booting / 저장소가 그 뒤 적재(행 on) → 다음 gate 는 on 규칙으로 # SKIP
+ok 101 - tests/budget-sync.test.ts > BudgetSync — P45 게이트 · 기준점 · 멈춤(45-16) > relay 시작 5초 · 체결 본 적 없음 → booting(NOT_READY 무리) # SKIP
+ok 102 - tests/budget-sync.test.ts > BudgetSync — P45 게이트 · 기준점 · 멈춤(45-16) > on · 마지막 체결 3초 전 → recent_fill · 10초 지나면 통과 # SKIP
+ok 103 - tests/budget-sync.test.ts > BudgetSync — P45 게이트 · 기준점 · 멈춤(45-16) > on · KB117(참여) 관찰자 replaying(admin 붙음) → journal # SKIP
+ok 104 - tests/budget-sync.test.ts > BudgetSync — P45 게이트 · 기준점 · 멈춤(45-16) > 검토 Warning 3 — on · KB121(등록 · 참여 밖 · 새 빌드) 관찰자 replaying → 통과 · KB121 은 쓰기 대상에 든다 # SKIP
+ok 105 - tests/budget-sync.test.ts > BudgetSync — P45 게이트 · 기준점 · 멈춤(45-16) > 검토 Blocker 2 — on · KB120 확정 위치 null(epoch 바뀜 · 새 epoch 커밋 전) → journal # SKIP
+ok 106 - tests/budget-sync.test.ts > BudgetSync — P45 게이트 · 기준점 · 멈춤(45-16) > on · KB120 기록기 큐 깊이 1 → lagging(기록이 아직 DB 로 넘어가는 중) # SKIP
+ok 107 - tests/budget-sync.test.ts > BudgetSync — P45 게이트 · 기준점 · 멈춤(45-16) > on · KB117 위치(E120 120) 뒤 KB120 확정 130 · 합산에 체결 1 → lagging · 합산 인자는 (120, 130] # SKIP
+ok 108 - tests/budget-sync.test.ts > BudgetSync — P45 게이트 · 기준점 · 멈춤(45-16) > on · 위치 뒤 합산이 체결 0 → 통과 / 합산 실패 → journal(체결 기록 확인 못 함) # SKIP
+ok 109 - tests/budget-sync.test.ts > BudgetSync — P45 게이트 · 기준점 · 멈춤(45-16) > A-3 — basis(KB120, 387,401,657) · op 5 새 87 = 387,396,657 → basis_changed / 87 없음 · 계좌 없음 → basis_changed / 같음 → 통과 # SKIP
+ok 110 - tests/budget-sync.test.ts > BudgetSync — P45 게이트 · 기준점 · 멈춤(45-16) > A-3 — basis 는 켜진 계좌에만(행 없음이면 op 5 를 보내지 않는다) # SKIP
+not ok 111 - tests/budget-sync.test.ts > BudgetSync — P45 게이트 · 기준점 · 멈춤(45-16) > 모두 통과 → { gated: true, targets: [KB120, KB117], offline: [] } · 아무 서버에도 보내지 않는다 # time=6.01ms
+    ---
+    error:
+        name: "TypeError"
+        message: "h.sync.gate is not a function"
+    at: "/Users/alex/repos/gh-radar/.claude/worktrees/agent-a74ba62162bcdb707/relay/tests/budget-sync.test.ts:1964:25"
+    ...
+ok 112 - tests/budget-sync.test.ts > BudgetSync — P45 게이트 · 기준점 · 멈춤(45-16) > D-09 — KB117 admin 끊김 → targets [KB120] · offline [KB117](거절 아님) # SKIP
+ok 113 - tests/budget-sync.test.ts > BudgetSync — P45 게이트 · 기준점 · 멈춤(45-16) > D-02 · D-09 — 끊긴 참여 출처 KB117 의 확정 위치 null(재시작 뒤 아직 안 붙음)은 그 쌍을 보지 않는다 → 통과 # SKIP
+ok 114 - tests/budget-sync.test.ts > BudgetSync — P45 게이트 · 기준점 · 멈춤(45-16) > 검토 참고 — on · ③ 에서 KB117 위치 없음(쌍 epoch · 이전 epoch 둘 다 · 예수금 > 0) → no_position 멈춤 기록 · { gated: false } # SKIP
+ok 115 - tests/budget-sync.test.ts > BudgetSync — P45 게이트 · 기준점 · 멈춤(45-16) > 검토 반영 — epoch 변경 대기(KB120 확정 { E2, 3 } · 이전 E1 · KB117 E2 없음 · E1 = 300) → lagging · 멈춤 0 · upsert 0 # SKIP
+ok 116 - tests/budget-sync.test.ts > BudgetSync — P45 게이트 · 기준점 · 멈춤(45-16) > 검토 pass-2 Warning 1 — 같은 상태를 relay 메모리가 빈 새 BudgetSync(E1 이벤트를 받은 적 없음)로 → 역시 lagging · 멈춤 0 # SKIP
+ok 117 - tests/budget-sync.test.ts > BudgetSync — P45 게이트 · 기준점 · 멈춤(45-16) > previousEpoch() null · KB117 E2 위치 없음 → no_position 멈춤 기록 · { gated: false } # SKIP
+ok 118 - tests/budget-sync.test.ts > BudgetSync — P45 게이트 · 기준점 · 멈춤(45-16) > ③ 의 대상은 예수금 > 0 만 — KB117 예수금 0 · 위치 없음 → 통과 · 멈춤 0 # SKIP
+ok 119 - tests/budget-sync.test.ts > BudgetSync — P45 게이트 · 기준점 · 멈춤(45-16) > budgetSyncGateCodeOf — 체결 · 전달 중 = BUDGET_SYNC_BUSY · 확인 전 = BUDGET_SYNC_NOT_READY # SKIP
+ok 120 - tests/budget-sync.test.ts > BudgetSync — P45 게이트 · 기준점 · 멈춤(45-16) > baseline — 마지막 체결 3초 전 → BudgetSyncBusyError(recent_fill) · 아무 op 0건 · upsert 0 # SKIP
+ok 121 - tests/budget-sync.test.ts > BudgetSync — P45 게이트 · 기준점 · 멈춤(45-16) > 검토 Blocker 2 — KB120 확정 위치 null(E2 로 바뀜 · 옛 E1 5,000) → journal · op 0건 / 첫 E2 커밋 뒤 → KB117 위치 설정 seq 는 E2 자신의 3 # SKIP
+ok 122 - tests/budget-sync.test.ts > BudgetSync — P45 게이트 · 기준점 · 멈춤(45-16) > baseline 통과 — 서버마다 op 6(387,401,657) → 서로의 확정 위치로 위치 설정 · 결과 둘 다 ok · 표 on · members 둘 · 이유 비움 # SKIP
+ok 123 - tests/budget-sync.test.ts > BudgetSync — P45 게이트 · 기준점 · 멈춤(45-16) > baseline 뒤 KB120 체결 → KB117 로 위치 설정 seq 다음부터 평소 op 11(멈춤 0) # SKIP
+ok 124 - tests/budget-sync.test.ts > BudgetSync — P45 게이트 · 기준점 · 멈춤(45-16) > baseline — budgetKrw 0 은 받지 않는다(RangeError · op 0건) # SKIP
+ok 125 - tests/budget-sync.test.ts > BudgetSync — P45 게이트 · 기준점 · 멈춤(45-16) > 검토 반영 — 저장소 미적재면 위치 유무와 상관없이 booting · op 6 0건 · op 11 0건 · upsert 0 # SKIP
+ok 126 - tests/budget-sync.test.ts > BudgetSync — P45 게이트 · 기준점 · 멈춤(45-16) > A-8 — KB117 위치 설정 code 1 → KB117 결과 failed · 모드 on · members [KB120] · 멈춤 아님 # SKIP
+ok 127 - tests/budget-sync.test.ts > BudgetSync — P45 게이트 · 기준점 · 멈춤(45-16) > 두 서버 모두 op 6 실패 → 모드 불변 · 결과 둘 다 failed · upsert 0 · op 11 0건 # SKIP
+ok 128 - tests/budget-sync.test.ts > BudgetSync — P45 게이트 · 기준점 · 멈춤(45-16) > 검토 pass-2 Warning 2 — 시작 전 계좌 · 켬 표 쓰기 실패 → BudgetSyncStoreError · 여전히 off · error 1줄(마스킹) · 뒤 committed op 11 0 / 다시 누르면 켜짐 # SKIP
+ok 129 - tests/budget-sync.test.ts > BudgetSync — P45 게이트 · 기준점 · 멈춤(45-16) > 검토 pass-2 Warning 2 — 저절로 멈춘 계좌(덮개) · 켬 쓰기 실패 → BudgetSyncStoreError · 여전히 stopped(덮개 그대로) # SKIP
+ok 130 - tests/budget-sync.test.ts > BudgetSync — P45 게이트 · 기준점 · 멈춤(45-16) > 검토 pass-2 Warning 2 — 이미 on · 다시 맞추기 · 켬 쓰기 실패 → BudgetSyncStoreError · relay_error 멈춤(upsert 시도 1회) · 뒤 committed op 11 0 # SKIP
+ok 131 - tests/budget-sync.test.ts > BudgetSync — P45 게이트 · 기준점 · 멈춤(45-16) > 검토 pass-2 Warning 3 — 구 서버 규칙 ② (가): KB121 이 그 계좌를 가진 채 구 서버 → op 0건(세 서버) · results: [] · stopped legacy [KB121] # SKIP
+ok 132 - tests/budget-sync.test.ts > BudgetSync — P45 게이트 · 기준점 · 멈춤(45-16) > 검토 pass-2 Warning 3 — 구 서버가 둘(KB117 · KB121) → 이유 둘(서버마다 하나 · 레지스트리 순) # SKIP
+ok 133 - tests/budget-sync.test.ts > BudgetSync — P45 게이트 · 기준점 · 멈춤(45-16) > 구 서버 규칙 ③ — KB121 이 끊긴 채(빌드 모름) baseline → KB121 결과 offline · KB120 · KB117 로 켜짐 # SKIP
+ok 134 - tests/budget-sync.test.ts > BudgetSync — P45 게이트 · 기준점 · 멈춤(45-16) > 검토 Warning 4 · 2대 — KB117 끊긴 채 baseline → offline · members [KB120] → KB117 다시 붙음(값 다름 · 위치 없음) → 멈춤 0 · caughtUp true · op 11 0 # SKIP
+ok 135 - tests/budget-sync.test.ts > BudgetSync — P45 게이트 · 기준점 · 멈춤(45-16) > 검토 Warning 4 · 3대 — KB121 끊긴 채 baseline → members [KB120, KB117] → KB121 새 빌드로 복귀 → 체결 op 11 은 KB117 로만 · 멈춤 0 # SKIP
+ok 136 - tests/budget-sync.test.ts > BudgetSync — P45 게이트 · 기준점 · 멈춤(45-16) > 검토 pass-2 Warning 3 — 구 빌드 쌍둥이: 같은 순서에서 KB121 이 구 서버로 복귀 → stopped legacy [KB121] · 뒤 committed op 11 0 # SKIP
+ok 137 - tests/budget-sync.test.ts > BudgetSync — P45 게이트 · 기준점 · 멈춤(45-16) > D-21 — 멈춘 계좌 다시 켬 → 위치 설정이 옛 위치를 덮음 · 멈춤 이유 비움 · members = 이번 ok 서버 # SKIP
+ok 138 - tests/budget-sync.test.ts > BudgetSync — P45 게이트 · 기준점 · 멈춤(45-16) > baseline 표 쓰기 성공은 그 계좌의 덮개 멈춤을 지운다(표 쓰기 실패로 남은 저절로 멈춤 → 다시 켬) # SKIP
+ok 139 - tests/budget-sync.test.ts > BudgetSync — P45 게이트 · 기준점 · 멈춤(45-16) > pause — on → upsert paused · pausedAt · updatedBy · 뒤 committed op 11 0 · 같은 저장소로 새 BudgetSync 도 paused · 0건 # SKIP
+ok 140 - tests/budget-sync.test.ts > BudgetSync — P45 게이트 · 기준점 · 멈춤(45-16) > 검토 pass-2 참고 1 — pause: 행 없음 → BudgetSyncNotOnError / upsert 실패 → BudgetSyncStoreError · 모드 그대로 / 미적재 → BudgetSyncBusyError(booting) · upsert 0 # SKIP
+ok 141 - tests/budget-sync.test.ts > BudgetSync — P45 게이트 · 기준점 · 멈춤(45-16) > pause — 저절로 멈춘 계좌(덮개)도 사람 멈춤으로 바꾸고 덮개를 지운다 # SKIP
