@@ -27,6 +27,8 @@ import { PersonDot } from "./open-pools-card";
  * - 그 사람이 몫을 가진 묶음에 예수금 미설정 계좌가 있으면 큰 숫자 · 「정산 전 수익 중 내 몫」 · 「지금 몫 전체」 가 「—」.
  *   「정산한 수익 중 남겨 둔 돈」 · 「넣어 둔 원금」 은 그대로(목업 `person().unk`).
  * - 줄 조건은 목업 그대로: 원금 보조 줄은 두 묶음에 소속된 사람만(값 0 인 묶음은 글자에서 뺀다) · 손실 줄은 손실이 있을 때만.
+ *   보조 줄은 묶음을 밝힌다 — 수익 몫 「<묶음 이름> 묶음에서 <금액>」 · 원금 「<묶음 이름> 묶음에 <금액>」. 묶음 이름이 사람 이름과
+ *   같아 「쥬니 1억 5,000만」 이 쥬니가 넣은 돈으로 읽혔다(2026-12-04 사용자 지적).
  * - 계산은 shared `personSummary` 한 벌 · 금액은 shared 억 · 만 포매터만.
  */
 
@@ -55,11 +57,11 @@ function PersonCard({ person, ctx }: { person: SettlementPerson; ctx: Settlement
   const isGuard = Object.values(SETTLEMENT_POOLS).some((def) => def.guard === person);
 
   const openSub = opens
-    .map(([pid, v]) => `${SETTLEMENT_POOLS[pid].name} ${v === null ? "—" : formatEokManSigned(v)}`)
+    .map(([pid, v]) => `${SETTLEMENT_POOLS[pid].name} 묶음에서 ${v === null ? "—" : formatEokManSigned(v)}`)
     .join(" · ");
   const capSub = caps
     .filter(([, v]) => v !== 0)
-    .map(([pid, v]) => `${SETTLEMENT_POOLS[pid].name} ${formatEokMan(v)}`)
+    .map(([pid, v]) => `${SETTLEMENT_POOLS[pid].name} 묶음에 ${formatEokMan(v)}`)
     .join(" · ");
 
   return (
