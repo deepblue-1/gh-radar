@@ -79,6 +79,14 @@ D-20 선행 조건. 결과는 맨 아래 「켜기 전 확인 결과 (D-20)」 �
 - SERVER-LIVE 2c4b9644 — Cloud Run `APP_VERSION=2c4b9644`(직전 `e8e9ee5b` 은 조상) · 스모크 15/15 PASS.
 - PUSHED 130 — `git push origin 2c4b9644:master`(efa50c23..2c4b9644). 그 사이 옆 세션(gh-radar-72)이 master 에 얹은 `c269bbd1 fix(settlement)` 는 그 세션 몫이라 같이 밀지 않았다.
 
+### 수정본 배포 기록 (코드 리뷰 19건 · 메인 세션 · 2026-12-04 20:07 KST ~)
+
+- 대상 `6249d2ff`(fix(45) 21커밋 `79cbdb15..8cabb95d` + 문서). 배포 전 relay · server 모두 `2c4b9644` — 조상 확인. DB 변경 없음.
+- relay `6249d2ff` — `/healthz` 200 · 저널 4게이트 live · `budgetSync` `{accountsOn 4 · accountsPaused 0 · accountsStopped 0 · inFlight 0 · laggingPairs 0 · legacyServerKeys [] · epochInvalidSources 0 · storeReady true}`. WR-06 이전 epoch 되살림 줄은 없음 — 4게이트 모두 14일 안에 다른 epoch 체결이 없어 되살릴 것이 없고, 조회 실패 warn 도 없음. `[DMA] 프레임 드롭` warn 은 배포 전(19시대)에도 같은 꼴로 있던 것.
+- SERVER-LIVE 6249d2ff — Cloud Run `APP_VERSION=6249d2ff` · 스모크 15/15 PASS(CORS · RELAY · TICKGW 값은 라이브 env 와 대조).
+- PUSHED 37 — `git push origin 6249d2ff:master`(2c4b9644..6249d2ff). 옆 세션 `c269bbd1 fix(settlement)` 도 사용자 허락으로 함께.
+- gh-trade 알림 노트 `../gh-trade/docs/inbox/from-gh-radar/261204-budget-sync-retry-volume.md`(op 11 재시도 호출 양 · op 6 대상 변화 — 계약 변경 없음).
+
 ## 계좌마다 켜기
 
 장 마감(`20:00`) 뒤, 「켜기 전 확인」 에서 막히지 않은 KB · 교보 대상 계좌 **전부**를 하나씩(D-20). 첫날 기준점은 주문 서버 값이다 — 12-03 `10:38` 실측에서 갈림은 전부 KB120 체결이 KB117 에 가지 않은 몫이라 KB120 값이 맞다(45-CONTEXT specifics · 화면 기본 선택과 같다).
