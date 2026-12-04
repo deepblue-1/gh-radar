@@ -1386,15 +1386,16 @@ describe("BudgetSync — P45 epoch 변경(45-06)", () => {
     expect(h.sync.modeOf("KB", ACCT)).toBe("on");
   });
 
-  it("꼬리 합산의 계좌번호 — 저널 원문을 모르면(그 계좌 체결을 본 적 없음) 평소 합산과 같은 대상 87 원문을 쓴다", async () => {
-    const h = setup({ rows: [onRow({ accountNo: "3772850-2101" })] }); // 상태 표 행은 하이픈 모양 · 87 은 원문 ACCT
+  it("리뷰 WR-08 — 꼬리 · 평소 합산의 계좌번호: 저널 원문을 모르면(그 계좌 체결을 본 적 없음) 대상 87 원문이 아니라 상태 표 행(= 마스터) 문자열", async () => {
+    const MASTER = "3772850-2101";
+    const h = setup({ rows: [onRow({ accountNo: MASTER })] }); // 상태 표 행(마스터)은 하이픈 모양 · 대상 KB117 87 은 ACCT
     answerOk(h.pipe("KB117").admin);
-    sumBy(h, { [`${ACCT}|${E1}`]: { deltaKrw: -300n, fills: 1, lastFillSeq: 310n } });
+    sumBy(h, { [`${MASTER}|${E1}`]: { deltaKrw: -300n, fills: 1, lastFillSeq: 310n } });
     firstE2Commit(h, 3, []); // 첫 E2 배치에 이 계좌 체결 없음 — position 신호로 깨어난다
     await flush(80);
     expect(h.sum.mock.calls.map((c) => [c[0].epoch, c[0].accountNo])).toEqual([
-      [E1, ACCT],
-      [E2, ACCT],
+      [E1, MASTER],
+      [E2, MASTER],
     ]);
     expect(adj(h.pipe("KB117").admin.command.mock.calls[0]?.[0])).toMatchObject({ epoch: E1, seq: 310n, prev: 300n, delta: -300n });
   });
@@ -1969,6 +1970,20 @@ describe("BudgetSync — P45 게이트 · 기준점 · 멈춤(45-16)", () => {
     h.sum.mockResolvedValue(FILL);
     expect(await busyReason(h.sync.gate("KB", ACCT, { registered: REG }))).toBe("lagging");
     expect(h.sum).toHaveBeenCalledWith({ gateway: "KB120", epoch: E120, accountNo: ACCT, afterSeq: 120n, uptoSeq: 130n });
+  });
+
+  it("리뷰 WR-08 — 게이트 ③ 합산 계좌번호: 저널 원문을 모르면 상태 표 행(= 마스터) 문자열 · 저널에서 본 뒤에는 저널 원문", async () => {
+    const MASTER = "3772850-2101";
+    const h = await board({ rows: [onRow({ accountNo: MASTER })] }); // 87 은 두 서버 모두 ACCT
+    h.pipe("KB120").writer.pos = { epoch: E120, seq: 130 };
+    expect(await h.sync.gate("KB", ACCT, { registered: REG })).toMatchObject({ gated: true });
+    expect(h.sum).toHaveBeenLastCalledWith({ gateway: "KB120", epoch: E120, accountNo: MASTER, afterSeq: 120n, uptoSeq: 130n });
+    h.sync.onCommitted("KB120", { epoch: E120, lastSeq: 130, fills: [{ accountNo: "377-28502-101", maxSeq: 125 }] });
+    h.clock.t += 20_000;
+    await flush(60);
+    h.sum.mockClear();
+    await h.sync.gate("KB", ACCT, { registered: REG }).catch(() => undefined);
+    expect(h.sum.mock.calls.map((c) => c[0].accountNo)).toContain("377-28502-101");
   });
 
   it("on · 위치 뒤 합산이 체결 0 → 통과 / 합산 실패 → journal(체결 기록 확인 못 함)", async () => {

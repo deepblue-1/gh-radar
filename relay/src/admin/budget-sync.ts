@@ -1062,7 +1062,7 @@ export class BudgetSync {
           s = await this.#deps.sum({
             gateway: source,
             epoch: pos.epoch,
-            accountNo: this.#sources.get(source)?.journalAccountNo.get(key) ?? acct.accountNo,
+            accountNo: this.#sumAccountNo(source, key, row.accountNo),
             afterSeq: p,
             uptoSeq: upto,
           });
@@ -1469,7 +1469,7 @@ export class BudgetSync {
         s = await this.#deps.sum({
           gateway: source,
           epoch: pos.epoch,
-          accountNo: this.#sources.get(source)?.journalAccountNo.get(key) ?? acct.accountNo,
+          accountNo: this.#sumAccountNo(source, key, accountNo),
           afterSeq: after,
           uptoSeq: upto,
         });
@@ -1573,8 +1573,8 @@ export class BudgetSync {
         s = await this.#deps.sum({
           gateway: source,
           epoch: prev,
-          // 평소 합산(⑩)과 같은 대체값 — 저널 원문을 모르면(relay 재시작 뒤) 대상 87 원문
-          accountNo: this.#sources.get(source)?.journalAccountNo.get(key) ?? acct.accountNo,
+          // 평소 합산(⑩)과 같은 한 함수 — 저널 원문을 모르면(relay 재시작 뒤) 상태 표 행(= 계좌 마스터) 문자열
+          accountNo: this.#sumAccountNo(source, key, accountNo),
           afterSeq: p,
           uptoSeq: INT64_MAX_SEQ,
         });
@@ -1772,6 +1772,17 @@ export class BudgetSync {
     if (cur === undefined || (cur.inferred === true && cur.epoch === epoch && cur.seq > bound)) {
       src.lastFill.set(key, { epoch, seq: bound, inferred: true });
     }
+  }
+
+  /**
+   * 합산 RPC 계좌번호 한 함수(게이트 ③ · 평소 합산 · epoch 변경 꼬리 — 리뷰 WR-08). 합산은 저널 행 `account_no` 와 문자열이 정확히
+   * 같아야 행을 찾는다(다르면 0 행 — 게이트가 따라잡음으로 열리고 전진 · 꼬리가 체결을 건너뛴다). 그래서 ① 그 출처 저널에서 본 원문
+   * ② 없으면(relay 재시작 뒤 그 계좌 체결을 아직 못 봄) 상태 표 행 문자열 — 행은 `dma_accounts` FK 라 계좌 마스터 원문과 같고,
+   * 켜기 전 사전 확인 ③(`scripts/budget-sync-precheck.sh`)이 「저널 체결 문자열 = 마스터」 를 대조한다. 대상 서버 87 원문은 쓰지
+   * 않는다 — 다른 서버의 표기라 그 대조 밖이다.
+   */
+  #sumAccountNo(source: string, key: string, rowAccountNo: string): string {
+    return this.#sources.get(source)?.journalAccountNo.get(key) ?? rowAccountNo;
   }
 
   #isEnabled(serverKey: string): boolean {
