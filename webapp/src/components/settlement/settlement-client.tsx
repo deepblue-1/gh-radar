@@ -36,6 +36,7 @@ import {
   retrySettlementLedger,
   saveSettlementLedger,
 } from "@/lib/admin-api";
+import { useAppRole } from "@/hooks/use-app-role";
 import { ApiClientError } from "@/lib/api";
 import { cn } from "@/lib/utils";
 
@@ -204,6 +205,9 @@ export function SettlementClient() {
   const [settleOpen, setSettleOpen] = useState(false);
   const [cancelTarget, setCancelTarget] = useState<CancelTarget | null>(null);
   const seq = useRef(0);
+  // IN-53 — 「계좌 메뉴에서 기준점 맞추기 ›」 링크는 admin 에게만(계좌 메뉴는 admin 전용 · 정산 메뉴만 열린 trader 는 403).
+  // 표시용 판정이다(실제 차단은 middleware · Express) · 역할을 모르는 동안은 링크 없음.
+  const canBaseline = useAppRole() === "admin";
 
   const reload = useCallback(async () => {
     const my = ++seq.current;
@@ -451,7 +455,7 @@ export function SettlementClient() {
       {state.kind === "ready" && ctx && (
         <>
           <PersonCards ctx={ctx} />
-          <OpenPoolsCard view={state.view} />
+          <OpenPoolsCard view={state.view} canBaseline={canBaseline} />
           <div
             data-slot="settlement-name-transfer"
             className="grid min-w-0 grid-cols-1 gap-3 @min-[768px]/settle:grid-cols-2"
@@ -526,6 +530,7 @@ export function SettlementClient() {
             nowIso={state.view.now}
             onClose={() => setSettleOpen(false)}
             onConfirm={onConfirmSettle}
+            canBaseline={canBaseline}
           />
           {cancelTarget && (
             <SettleConfirm

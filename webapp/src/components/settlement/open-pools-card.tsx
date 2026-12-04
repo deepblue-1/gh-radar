@@ -70,7 +70,11 @@ function latestReadAt(accounts: readonly SettlementAccountView[]): string | null
   return best;
 }
 
-export function OpenPoolsCard({ view }: { view: SettlementView }) {
+/**
+ * `canBaseline`(IN-53) — 보는 사람이 admin 인가. 「계좌 메뉴에서 기준점 맞추기 ›」 링크는 admin 에게만 붙인다(`/admin/accounts` 는
+ * admin 전용이라 정산 메뉴만 열린 trader 는 링크를 누르면 「관리자만 사용할 수 있어요.」 로 막힌다). 역할을 모르는 동안은 false.
+ */
+export function OpenPoolsCard({ view, canBaseline = false }: { view: SettlementView; canBaseline?: boolean }) {
   const ctx: SettlementCtx = { accounts: view.accounts, ledger: view.ledger, settles: view.settles };
   const readAt = latestReadAt(view.accounts);
   // 문구 정본(UI-SPEC ③) — 빼기 표시는 U+2212.
@@ -92,7 +96,7 @@ export function OpenPoolsCard({ view }: { view: SettlementView }) {
         예수금은 현금 + 보유 종목 매입금액 기준이에요(평가금액 아님)
       </p>
       {POOL_ORDER.map((pid, i) => (
-        <PoolBlock key={pid} pool={pid} view={view} ctx={ctx} first={i === 0} />
+        <PoolBlock key={pid} pool={pid} view={view} ctx={ctx} first={i === 0} canBaseline={canBaseline} />
       ))}
     </section>
   );
@@ -103,11 +107,13 @@ function PoolBlock({
   view,
   ctx,
   first,
+  canBaseline,
 }: {
   pool: SettlementPoolId;
   view: SettlementView;
   ctx: SettlementCtx;
   first: boolean;
+  canBaseline: boolean;
 }) {
   const def = SETTLEMENT_POOLS[pool];
   const ok = poolOk(pool, view.accounts);
@@ -117,8 +123,8 @@ function PoolBlock({
   const rows = poolAccountRows(pool, view.accounts, view.ledger);
   const mismatchAccs = view.accounts.filter((a) => a.pool === pool && a.mismatch);
   const mismatch = mismatchAccs.map((a) => a.accKey);
-  // ⑤ 링크 — 다름 줄에 오른 계좌 중 동기화 대상(등록 서버 2대 이상)이 하나라도 있을 때(Phase 45 · D-17).
-  const syncLink = mismatchAccs.some((a) => a.syncTarget === true);
+  // ⑤ 링크 — 다름 줄에 오른 계좌 중 동기화 대상(등록 서버 2대 이상)이 하나라도 있을 때(Phase 45 · D-17) · admin 에게만(IN-53).
+  const syncLink = canBaseline && mismatchAccs.some((a) => a.syncTarget === true);
 
   return (
     <div

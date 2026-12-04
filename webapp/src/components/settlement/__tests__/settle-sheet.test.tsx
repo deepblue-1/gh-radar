@@ -164,10 +164,15 @@ function click(el: HTMLElement | null) {
   fireEvent.click(el);
 }
 
-function open(v: SettlementView = view(), extra: { onConfirm?: (body: SettlementSettleBody) => Promise<void> } = {}) {
+function open(
+  v: SettlementView = view(),
+  extra: { onConfirm?: (body: SettlementSettleBody) => Promise<void>; canBaseline?: boolean } = {},
+) {
   const onConfirm = vi.fn<(body: SettlementSettleBody) => Promise<void>>(extra.onConfirm ?? (() => Promise.resolve()));
   const onClose = vi.fn();
-  const utils = render(<SettleSheet open view={v} nowIso={v.now} onClose={onClose} onConfirm={onConfirm} />);
+  const utils = render(
+    <SettleSheet open view={v} nowIso={v.now} onClose={onClose} onConfirm={onConfirm} canBaseline={extra.canBaseline ?? true} />,
+  );
   return { ...utils, onConfirm, onClose };
 }
 
@@ -422,6 +427,13 @@ describe('서버 간 다름 줄 링크(45-12 T1 · UI-SPEC ⑤ · D-17)', () => 
   it('syncTarget 없음 → 기존 문장만 · 링크 없음', () => {
     at(NIGHT);
     open(view({ kbG: { mismatch: true } }));
+    expect(text(mis())).toBe('KB 정근형 — 서버마다 예수금이 달라 주문 서버 값으로 계산했어요');
+    expect(link()).toBeNull();
+  });
+
+  it('(IN-53) admin 이 아니면 → 기존 문장만 · 링크 없음', () => {
+    at(NIGHT);
+    open(view({ kbG: { mismatch: true, syncTarget: true } }), { canBaseline: false });
     expect(text(mis())).toBe('KB 정근형 — 서버마다 예수금이 달라 주문 서버 값으로 계산했어요');
     expect(link()).toBeNull();
   });

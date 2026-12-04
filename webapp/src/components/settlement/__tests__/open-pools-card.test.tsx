@@ -223,7 +223,7 @@ describe('OpenPoolsCard — 서버 간 다름 줄 링크(45-12 T1 · UI-SPEC ⑤
   const LINK = 'settlement-acc-mismatch-link';
 
   it('kbG mismatch · syncTarget → 다름 줄 끝에 「 · 계좌 메뉴에서 기준점 맞추기 ›」 링크(/admin/accounts)', () => {
-    render(<OpenPoolsCard view={view({ kbG: { mismatch: true, syncTarget: true } })} />);
+    render(<OpenPoolsCard canBaseline view={view({ kbG: { mismatch: true, syncTarget: true } })} />);
     expect(text(q(`${pool('p1')} [data-slot="${MIS}"]`))).toBe(
       'KB 정근형 — 서버마다 예수금이 달라 주문 서버 값으로 계산했어요 · 계좌 메뉴에서 기준점 맞추기 ›',
     );
@@ -235,7 +235,7 @@ describe('OpenPoolsCard — 서버 간 다름 줄 링크(45-12 T1 · UI-SPEC ⑤
   });
 
   it('syncTarget false · 없음(상태 못 받음) → 기존 문장만 · 링크 없음', () => {
-    render(<OpenPoolsCard view={view({ kbG: { mismatch: true, syncTarget: false }, kyH: { mismatch: true } })} />);
+    render(<OpenPoolsCard canBaseline view={view({ kbG: { mismatch: true, syncTarget: false }, kyH: { mismatch: true } })} />);
     expect(text(q(`${pool('p1')} [data-slot="${MIS}"]`))).toBe(
       'KB 정근형 · 교보 김현중 — 서버마다 예수금이 달라 주문 서버 값으로 계산했어요',
     );
@@ -243,15 +243,21 @@ describe('OpenPoolsCard — 서버 간 다름 줄 링크(45-12 T1 · UI-SPEC ⑤
   });
 
   it('두 계좌 중 하나만 대상 → 「KB 정근형 · 교보 김현중 — …」 + 링크 1개', () => {
-    render(<OpenPoolsCard view={view({ kbG: { mismatch: true, syncTarget: true }, kyH: { mismatch: true, syncTarget: false } })} />);
+    render(<OpenPoolsCard canBaseline view={view({ kbG: { mismatch: true, syncTarget: true }, kyH: { mismatch: true, syncTarget: false } })} />);
     expect(text(q(`${pool('p1')} [data-slot="${MIS}"]`))).toBe(
       'KB 정근형 · 교보 김현중 — 서버마다 예수금이 달라 주문 서버 값으로 계산했어요 · 계좌 메뉴에서 기준점 맞추기 ›',
     );
     expect(qa(`[data-slot="${LINK}"]`)).toHaveLength(1);
   });
 
+  it('(IN-53) admin 이 아니면(정산 메뉴만 열린 trader · 역할 모름) → 기존 문장만 · 링크 없음(403 화면으로 보내지 않는다)', () => {
+    render(<OpenPoolsCard view={view({ kbG: { mismatch: true, syncTarget: true } })} />);
+    expect(text(q(`${pool('p1')} [data-slot="${MIS}"]`))).toBe('KB 정근형 — 서버마다 예수금이 달라 주문 서버 값으로 계산했어요');
+    expect(q(`[data-slot="${LINK}"]`)).toBeNull();
+  });
+
   it('syncTarget 이어도 mismatch false(켜진 계좌 전달 중) → 다름 줄 자체 없음', () => {
-    render(<OpenPoolsCard view={view({ kbG: { mismatch: false, syncTarget: true } })} />);
+    render(<OpenPoolsCard canBaseline view={view({ kbG: { mismatch: false, syncTarget: true } })} />);
     expect(q(`[data-slot="${MIS}"]`)).toBeNull();
     expect(q(`[data-slot="${LINK}"]`)).toBeNull();
   });

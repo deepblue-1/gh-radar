@@ -89,6 +89,8 @@ export interface SettleSheetProps {
   onClose: () => void;
   /** 확정 — 거부하면 시트가 하단 오류 줄을 보인다. 성공 뒤 닫기 · 세그먼트 · 다시 불러오기는 부르는 쪽 몫. */
   onConfirm: (body: SettlementSettleBody) => Promise<void>;
+  /** 보는 사람이 admin 인가(IN-53) — 다름 줄의 「계좌 메뉴에서 기준점 맞추기 ›」 링크는 admin 에게만 · 모르는 동안 false. */
+  canBaseline?: boolean;
 }
 
 function poolMembers(pool: SettlementPoolId): SettlementPerson[] {
@@ -106,7 +108,7 @@ function latestSettleId(view: SettlementView, pool: SettlementPoolId): number | 
   return best;
 }
 
-export function SettleSheet({ open, view, nowIso, onClose, onConfirm }: SettleSheetProps) {
+export function SettleSheet({ open, view, nowIso, onClose, onConfirm, canBaseline = false }: SettleSheetProps) {
   const [pool, setPool] = useState<SettlementPoolId>("p1");
   const [outs, setOuts] = useState<SettlementPerson[]>([]);
   const [reflect, setReflect] = useState(true);
@@ -139,8 +141,8 @@ export function SettleSheet({ open, view, nowIso, onClose, onConfirm }: SettleSh
   const prev = settledSum(pool, view.settles);
   const mismatchAccs = view.accounts.filter((a) => a.pool === pool && a.mismatch);
   const mismatch = mismatchAccs.map((a) => a.accKey);
-  // ⑤ 링크 — 다름 줄에 오른 계좌 중 동기화 대상(등록 서버 2대 이상)이 하나라도 있을 때(Phase 45 · D-17).
-  const syncLink = mismatchAccs.some((a) => a.syncTarget === true);
+  // ⑤ 링크 — 다름 줄에 오른 계좌 중 동기화 대상(등록 서버 2대 이상)이 하나라도 있을 때(Phase 45 · D-17) · admin 에게만(IN-53).
+  const syncLink = canBaseline && mismatchAccs.some((a) => a.syncTarget === true);
   let readAt: string | null = null;
   for (const r of rows) if (r.readAt !== null && (readAt === null || Date.parse(r.readAt) > Date.parse(readAt))) readAt = r.readAt;
   const marketHours = isSettlementMarketHours(new Date());
