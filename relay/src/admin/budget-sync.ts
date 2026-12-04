@@ -1143,6 +1143,17 @@ export class BudgetSync {
       logger.warn({ target, account }, "[budget-sync] 위치 설정 — 출처 확정 위치 쌍을 모름 · 보내지 않는다");
       return { server: target, outcome: "failed" };
     }
+    // 노트 「op 11 을 보내기 전에 87 로 거를 것」(리뷰 IN-02) — 대상 저널 안 열림("")은 서버가 code 16 으로, 대상 자기 epoch 는
+    // code 15 로 거부할 요청이라 보내지 않는다(실패 칩 · codeCounts 를 흐리지 않게). 구 서버(null)는 `#sendAdjust` 가 거른다.
+    const tNow = this.#live(target);
+    if (tNow !== undefined && tNow.generation === generation && tNow.journalEpoch === "") {
+      logger.warn({ target, source, account }, "[budget-sync] 위치 설정 — 대상 저널이 아직 안 열림 · 보내지 않는다");
+      return { server: target, outcome: "failed" };
+    }
+    if (tNow !== undefined && tNow.generation === generation && tNow.journalEpoch === pair.epoch) {
+      logger.warn({ target, source, account }, "[budget-sync] 위치 설정 — 출처 epoch 가 대상 자기 epoch · 보내지 않는다(레지스트리 오설정 의심)");
+      return { server: target, outcome: "failed" };
+    }
     const sent = await this.#sendAdjust(target, broker, accountNo, generation, {
       budgetDeltaKrw: 0n,
       budgetSyncEpoch: pair.epoch,

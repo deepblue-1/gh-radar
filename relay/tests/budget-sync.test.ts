@@ -2199,6 +2199,31 @@ describe("BudgetSync — P45 게이트 · 기준점 · 멈춤(45-16)", () => {
     expect(h.sync.modeOf("KB", ACCT)).toBe("on");
   });
 
+  it("리뷰 IN-02 — 대상 KB117 87 journalEpoch \"\"(저널 안 열림) → KB117 에 위치 설정 0건 · KB117 결과 failed(code 없음) · members [KB120]", async () => {
+    const h = await board({ rows: [] });
+    h.deliver("KB117", snap("KB117", [{ accountNo: ACCT, budgetKrw: BASE_KRW }], { journalEpoch: "" }));
+    serve(h, "KB117");
+    vi.spyOn(logger, "warn").mockImplementation((() => undefined) as never);
+    const out = await h.sync.baseline("KB", ACCT, { budgetKrw: BASE_KRW, registered: REG, by: BY });
+    expect(op11Of(h, "KB117")).toEqual([]);
+    expect(out.results).toEqual([
+      expect.objectContaining({ server: "KB120", outcome: "ok" }),
+      { server: "KB117", outcome: "failed" },
+    ]);
+    expect(h.store.upsert.mock.calls[0]?.[0]).toMatchObject({ mode: "on", members: ["KB120"] });
+    expect(h.sync.counters().codeCounts).toEqual({ "0": 1 });
+  });
+
+  it("리뷰 IN-02 — 출처 KB120 확정 위치 epoch 가 대상 KB117 자기 epoch → KB117 에 위치 설정 0건 · failed · warn", async () => {
+    const h = await board({ rows: [] });
+    h.pipe("KB120").writer.pos = { epoch: E117, seq: 120 }; // 레지스트리 오설정 흉내 — KB117 87 journalEpoch 도 E117
+    const warn = vi.spyOn(logger, "warn").mockImplementation((() => undefined) as never);
+    const out = await h.sync.baseline("KB", ACCT, { budgetKrw: BASE_KRW, registered: REG, by: BY });
+    expect(op11Of(h, "KB117")).toEqual([]);
+    expect(out.results[1]).toEqual({ server: "KB117", outcome: "failed" });
+    expect(warn.mock.calls.some((c) => String(c[1]).includes("대상 자기 epoch"))).toBe(true);
+  });
+
   it("두 서버 모두 op 6 실패 → 모드 불변 · 결과 둘 다 failed · upsert 0 · op 11 0건", async () => {
     const h = await board({ rows: [] });
     serve(h, "KB120", { op6: 1 });
