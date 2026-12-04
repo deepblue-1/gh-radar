@@ -577,7 +577,8 @@ describe('② 패널 — 실행', () => {
     openPanel();
     fireEvent.click(runButton());
     expect(baselineMock).toHaveBeenCalledTimes(1);
-    expect(baselineMock).toHaveBeenCalledWith('KB', NO, ORDER);
+    // WR-53 — 서버 값을 골랐으니 그 서버 · 단추에 적힌 값을 basis 로 싣는다.
+    expect(baselineMock).toHaveBeenCalledWith('KB', NO, ORDER, { serverKey: 'KB120', budgetKrw: ORDER });
     expect(runButton()).toBeDisabled();
     expect(runButton()).toHaveAttribute('aria-busy', 'true');
     expect(runButton()).toHaveTextContent('387,401,657원으로 맞추고 시작');
@@ -591,21 +592,23 @@ describe('② 패널 — 실행', () => {
       ],
     });
     await waitFor(() => expect(panel()).toBeNull());
-    expect(onChanged).toHaveBeenCalledTimes(1);
+    // 패널을 열 때 1회(WR-53 다시 읽기) + 성공 뒤 1회.
+    expect(onChanged).toHaveBeenCalledTimes(2);
     expect(document.activeElement).toBe(within(block()!).getByRole('button', { name: '기준점 맞추기' }));
   });
 
-  it('결과 0건(옛 빌드 서버) → 전부 ok 와 같이 패널 닫힘 · onChanged 1회 · 칩 · 실패 줄 없음', async () => {
+  it('결과 0건(옛 빌드 서버) → 전부 ok 와 같이 패널 닫힘 · 실행 뒤 onChanged 1회 · 칩 · 실패 줄 없음', async () => {
     baselineMock.mockResolvedValue({ ok: true, results: [] });
     const { onChanged } = renderOff();
     openPanel();
+    onChanged.mockClear(); // 패널 열 때 다시 읽기(WR-53)는 따로 시험한다.
     fireEvent.click(runButton());
     await waitFor(() => expect(panel()).toBeNull());
     expect(onChanged).toHaveBeenCalledTimes(1);
     expect(screen.queryByRole('alert')).toBeNull();
   });
 
-  it('일부 실패 → 패널 유지 · 칩 「KB120」 · 「KB117 · 실패」 · 일부 실패 줄(alert) · onChanged 1회 · title 에 원문 없음', async () => {
+  it('일부 실패 → 패널 유지 · 칩 「KB120」 · 「KB117 · 실패」 · 일부 실패 줄(alert) · 실행 뒤 onChanged 1회 · title 에 원문 없음', async () => {
     baselineMock.mockResolvedValue({
       ok: true,
       results: [
@@ -615,6 +618,7 @@ describe('② 패널 — 실행', () => {
     });
     const { onChanged } = renderOff();
     openPanel();
+    onChanged.mockClear();
     fireEvent.click(runButton());
     const alert = await screen.findByRole('alert');
     expect(alert).toHaveTextContent('KB117 에는 맞추지 못했어요 — 다시 누르면 고른 값으로 모든 서버를 다시 맞춰요');
@@ -644,19 +648,42 @@ describe('② 패널 — 실행', () => {
     expect(panelChips()).toEqual(['KB120', 'KB117 · 응답 없음', 'KB121 · 서버 연결 안 됨']);
   });
 
-  it('409 BUDGET_SYNC_BUSY → 패널 · 선택 유지 · 거절 줄(alert) · 선택을 바꾸면 줄이 사라짐', async () => {
+  it('409 BUDGET_SYNC_BUSY(basis 대조 거절 포함) → 패널 · 선택 유지 · 거절 줄(alert) · 개요 다시 읽기 1회 · 선택을 바꾸면 줄이 사라짐', async () => {
     baselineMock.mockRejectedValue(new ApiClientError({ code: 'BUDGET_SYNC_BUSY', message: 'relay busy epoch', status: 409 }));
     const { onChanged } = renderOff();
     openPanel();
+    onChanged.mockClear();
     fireEvent.click(runButton());
     const alert = await screen.findByRole('alert');
     expect(alert).toHaveTextContent('방금 체결이 있어 지금은 맞출 수 없어요 — 체결이 멈춘 뒤 다시 눌러 주세요');
     expect(alert).toHaveAttribute('data-slot', 'account-budget-sync-reject');
     expect(checkedNames()).toEqual(['KB120']);
-    expect(onChanged).not.toHaveBeenCalled();
+    // WR-53 — 고른 서버 값이 그 사이 바뀌었을 수 있어 개요를 다시 읽는다(다음 누름이 새 값 · 새 basis 로).
+    expect(onChanged).toHaveBeenCalledTimes(1);
     expect(block()!.textContent).not.toContain('epoch');
     fireEvent.click(option('KB117'));
     expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('(WR-53) 패널을 열면 개요를 한 번 다시 읽는다 · 다시 읽은 값이 오면 실행 단추와 basis 가 같은 새 값', async () => {
+    baselineMock.mockReturnValue(new Promise(() => {}));
+    const acc = master(['KB120', 'KB117']);
+    const { onChanged, rerender } = renderOff();
+    openPanel();
+    expect(onChanged).toHaveBeenCalledTimes(1);
+    rerender(<AccountBudgetSync account={acc} overview={overview({ costs: { KB120: HIGHER, KB117: LOWER }, sync: null })} onChanged={onChanged} />);
+    expect(runButton()).toHaveTextContent('391,200,760원으로 맞추고 시작');
+    fireEvent.click(runButton());
+    expect(baselineMock).toHaveBeenCalledWith('KB', NO, HIGHER, { serverKey: 'KB120', budgetKrw: HIGHER });
+  });
+
+  it('(WR-53) 직접 입력 → basis 없이 보낸다', () => {
+    baselineMock.mockReturnValue(new Promise(() => {}));
+    renderOff();
+    openPanel();
+    fireEvent.change(customInput(), { target: { value: '1234567' } });
+    fireEvent.click(runButton());
+    expect(baselineMock).toHaveBeenCalledWith('KB', NO, 1_234_567, undefined);
   });
 
   it('409 BUDGET_SYNC_NOT_READY → 보충 N2 문구 · 「방금 체결」 문장 없음', async () => {

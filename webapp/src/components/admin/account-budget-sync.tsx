@@ -385,7 +385,10 @@ function BaselinePanel({
     setResults(null);
     setRunning(true);
     try {
-      const res = await baselineAdminAccountBudgetSync(account.broker, account.accountNo, value);
+      // WR-53 — 서버 값을 골랐으면 그 서버 · 그 값(단추에 적힌 값)을 basis 로 싣는다. relay 가 그 서버의 지금 값과 대조해 그 사이
+      // 체결로 바뀌었으면 409 BUDGET_SYNC_BUSY 로 거절한다(시트를 연 때의 값으로 모든 서버를 되감지 않게). 직접 입력은 싣지 않는다.
+      const basis = choice?.kind === "server" ? { serverKey: choice.key, budgetKrw: value } : undefined;
+      const res = await baselineAdminAccountBudgetSync(account.broker, account.accountNo, value, basis);
       const list = Array.isArray(res?.results) ? res.results : [];
       // 결과 0건(옛 빌드 서버가 그 계좌를 가져 relay 가 아무 데도 보내지 않음)도 전부 ok 와 같이 닫는다 — 다시 읽은 블록이 말한다.
       if (list.every((r) => r.outcome === "ok")) {
@@ -397,8 +400,11 @@ function BaselinePanel({
       onChanged();
     } catch (err) {
       // 분기는 code 로만(문장 대조 금지) · 서버 message 원문은 보이지 않는다(재량 12).
-      if (err instanceof ApiClientError && err.code === ADMIN_BUDGET_SYNC_BUSY) setReject("busy");
-      else if (err instanceof ApiClientError && err.code === ADMIN_BUDGET_SYNC_NOT_READY) setReject("notReady");
+      if (err instanceof ApiClientError && err.code === ADMIN_BUDGET_SYNC_BUSY) {
+        setReject("busy");
+        // 고른 서버 값이 그 사이 바뀌었을 수 있다(basis 대조 거절도 이 code) — 개요를 다시 읽어 다음 누름이 새 값으로 가게 한다.
+        onChanged();
+      } else if (err instanceof ApiClientError && err.code === ADMIN_BUDGET_SYNC_NOT_READY) setReject("notReady");
       else setFailed(true);
     } finally {
       setRunning(false);
@@ -580,6 +586,8 @@ export function AccountBudgetSync({ account, overview, onChanged }: AccountBudge
   const openPanel = () => {
     setPauseError(false);
     setPanelOpen(true);
+    // WR-53 — 시트를 연 뒤 시간이 지났을 수 있다. 패널을 열 때 개요를 한 번 다시 읽어 서버 값(= 실행 단추 · basis 값)을 새로 한다.
+    onChanged();
   };
   const closePanel = () => {
     restoreFocus.current = true;

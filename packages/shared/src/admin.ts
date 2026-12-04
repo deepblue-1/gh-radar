@@ -510,15 +510,21 @@ export interface AdminBudgetGateBody {
   registered: string[];
 }
 
-/** 웹 → Express `POST /api/admin/accounts/:broker/:accountNo/budget-sync/baseline` — 기준점 값(원). */
+/**
+ * 웹 → Express `POST /api/admin/accounts/:broker/:accountNo/budget-sync/baseline` — 기준점 값(원).
+ * `basis`(Phase 45 · WR-53) = 서버 값을 골랐을 때 그 서버와 화면이 읽은 그 값 — relay 가 그 서버의 지금 값(새 87)과 대조해, 시트를
+ * 연 뒤 체결로 값이 바뀌었으면 409 `BUDGET_SYNC_BUSY` 로 거절한다(옛 값으로 되감지 않게). 직접 입력은 싣지 않는다.
+ */
 export interface AdminBudgetSyncBaselineBody {
   budgetKrw: number;
+  basis?: { serverKey: string; budgetKrw: number };
 }
 
-/** Express → relay `POST /internal/admin/accounts/:broker/:accountNo/budget-sync/baseline` — 기준점 값 + active 등록 서버 키. */
+/** Express → relay `POST /internal/admin/accounts/:broker/:accountNo/budget-sync/baseline` — 기준점 값 + active 등록 서버 키 + 웹이 준 `basis` 그대로. */
 export interface AdminBudgetSyncBaselineRelayBody {
   budgetKrw: number;
   registered: string[];
+  basis?: { serverKey: string; budgetKrw: number };
 }
 
 /** 기준점 맞추기 응답 — 서버별 결과. */

@@ -204,7 +204,14 @@ export const AdminAccountBudgetSchema = z
  * 1 ~ 13자리(웹 입력 상한 9자리 만원 = 13자리 원). **0 은 거부** — 0 은 예수금 해제라 맞출 값이 아니다(UI-SPEC 재량 14). 추가 키 거부.
  */
 export const AdminBudgetSyncBaselineSchema = z
-  .object({ budgetKrw: z.number().int().min(1).max(9_999_999_999_999) })
+  .object({
+    budgetKrw: z.number().int().min(1).max(9_999_999_999_999),
+    // WR-53 — 서버 값을 골랐을 때 그 서버 · 화면이 읽은 값(relay 가 지금 값과 대조 · 바뀌었으면 409 BUSY). 직접 입력은 없음.
+    basis: z
+      .object({ serverKey: ServerKeySchema, budgetKrw: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER) })
+      .strict()
+      .optional(),
+  })
   .strict();
 
 /** POST /api/admin/accounts/:broker/:accountNo/budget-sync/pause — 바디 없음(빈 객체 · 추가 키 거부). */

@@ -353,7 +353,7 @@ adminAccountsRouter.post("/accounts/:broker/:accountNo/budget-sync/baseline", as
   const op = "account-budget-sync-baseline";
   try {
     const { broker, accountNo } = parseOrThrow(accountMasterParam, req.params);
-    const { budgetKrw } = parseOrThrow(AdminBudgetSyncBaselineSchema, req.body ?? {});
+    const { budgetKrw, basis } = parseOrThrow(AdminBudgetSyncBaselineSchema, req.body ?? {});
     const relay = requireRelayAdmin(req);
     const supabase = req.app.locals.supabase as SupabaseClient;
     // registered 는 예수금 저장과 같은 합집합 — 연결 사용자가 없어도 relay 에 넘긴다(relay 가 87 기준 서버를 더한다).
@@ -361,14 +361,19 @@ adminAccountsRouter.post("/accounts/:broker/:accountNo/budget-sync/baseline", as
     const res0 = await relay.budgetSyncBaseline(
       broker,
       accountNo,
-      { budgetKrw, registered: registeredOf(links) },
+      // WR-53 — basis 는 그대로 넘긴다(relay 가 그 서버의 지금 값과 대조 · 바뀌었으면 409 BUDGET_SYNC_BUSY).
+      { budgetKrw, registered: registeredOf(links), ...(basis !== undefined ? { basis } : {}) },
       req.adminEmail!,
     );
     const body = budgetSyncProxy(req, op, broker, res0);
     const results = (body as Partial<AdminBudgetSyncBaselineResponse> | null)?.results;
     // 빈 배열은 정상(옛 빌드 서버로 켜지지 않음 — relay 가 이유를 상태에 싣는다). 배열이 아니면 계약 위반.
     if (!Array.isArray(results)) throw relayFailed(op, res0.status);
-    audit(req, op, broker, { budgetKrw, results: results.map((x) => `${x.server}:${x.outcome}`) });
+    audit(req, op, broker, {
+      budgetKrw,
+      ...(basis !== undefined ? { basis: basis.serverKey } : {}),
+      results: results.map((x) => `${x.server}:${x.outcome}`),
+    });
     const out: AdminBudgetSyncBaselineResponse = { ok: true, results };
     res.json(out);
   } catch (e) {

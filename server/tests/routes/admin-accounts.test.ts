@@ -755,6 +755,27 @@ describe("POST /api/admin/accounts/:broker/:accountNo/budget-sync/baseline — �
     expect(JSON.stringify(lines)).not.toContain("8800000003");
   });
 
+  it("(WR-53) { budgetKrw, basis } → relay 바디에 basis 그대로 · 감사 줄에 basis 서버 키(값 없이)", async () => {
+    const info = vi.spyOn(logger, "info");
+    const relay = makeFakeRelay((c) =>
+      c.path === `${RELAY_ACCOUNT}/budget-sync/baseline` ? { status: 200, data: { ok: true, results: SYNC_RESULTS } } : undefined,
+    );
+    const { app } = makeApp({}, relay.client);
+    const basis = { serverKey: "KB120", budgetKrw: 387401657 };
+    const res = await auth(request(app).post(url)).send({ budgetKrw: 387401657, basis });
+    expect(res.status).toBe(200);
+    expect(relay.calls.map((c) => c.body)).toEqual([{ budgetKrw: 387401657, registered: ["KB120", "KB117"], basis }]);
+    expect(auditLines(info, "account-budget-sync-baseline")[0]).toMatchObject({ basis: "KB120" });
+  });
+
+  it("(WR-53) basis 대조 실패 — relay 409 BUDGET_SYNC_BUSY(basis_changed) → 409 BUDGET_SYNC_BUSY 그대로", async () => {
+    const relay = makeFakeRelay(() => relayReject(409, "BUDGET_SYNC_BUSY"));
+    const { app } = makeApp({}, relay.client);
+    const res = await auth(request(app).post(url)).send({ budgetKrw: 1, basis: { serverKey: "KB120", budgetKrw: 1 } });
+    expect(res.status).toBe(409);
+    expect(res.body.error.code).toBe("BUDGET_SYNC_BUSY");
+  });
+
   it("relay 200 { ok, results: [] }(옛 빌드 서버로 켜지지 않음) → 200 { ok, results: [] } 그대로", async () => {
     const relay = makeFakeRelay(() => ({ status: 200, data: { ok: true, results: [] } }));
     const { app } = makeApp({}, relay.client);
@@ -801,6 +822,9 @@ describe("POST /api/admin/accounts/:broker/:accountNo/budget-sync/baseline — �
     ["추가 키", { budgetKrw: 1, x: 1 }],
     ["14자리", { budgetKrw: 10_000_000_000_000 }],
     ["소수", { budgetKrw: 1.5 }],
+    ["basis 서버 키 형식 아님", { budgetKrw: 1, basis: { serverKey: "kb 120", budgetKrw: 1 } }],
+    ["basis 추가 키", { budgetKrw: 1, basis: { serverKey: "KB120", budgetKrw: 1, x: 1 } }],
+    ["basis 값 문자열", { budgetKrw: 1, basis: { serverKey: "KB120", budgetKrw: "1" } }],
   ])("바디 %s → 400 · RPC 0 · relay 0", async (_l, b) => {
     const relay = makeFakeRelay();
     const { app, rec } = makeApp({}, relay.client);

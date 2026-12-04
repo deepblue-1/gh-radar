@@ -328,13 +328,15 @@ export function setAdminAccountBudget(
 /**
  * 서버 간 동기화 기준점 맞추기(Phase 45 · D-10 · D-11) — 고른 값(원 · 1 ~ 13자리)으로 그 계좌의 등록 서버 예수금을 맞추고 그때부터
  * 체결을 서로 전달한다. 게이트 거절은 409 `BUDGET_SYNC_BUSY` · `BUDGET_SYNC_NOT_READY`(`ApiClientError.code` — 문장 대조 금지).
+ * `basis`(WR-53) = 서버 값을 골랐을 때 그 서버 · 그 값 — 그 사이 체결로 값이 바뀌었으면 relay 가 409 `BUDGET_SYNC_BUSY` 로 거절한다.
  */
 export function baselineAdminAccountBudgetSync(
   broker: DmaBroker,
   accountNo: string,
   budgetKrw: number,
+  basis?: { serverKey: string; budgetKrw: number },
 ): Promise<AdminBudgetSyncBaselineResponse> {
-  const body: AdminBudgetSyncBaselineBody = { budgetKrw };
+  const body: AdminBudgetSyncBaselineBody = { budgetKrw, ...(basis !== undefined ? { basis } : {}) };
   return authFetch<AdminBudgetSyncBaselineResponse>(
     `${accountPath(broker, accountNo)}/budget-sync/baseline`,
     jsonInit("POST", body, { timeoutMs: RELAY_TIMEOUT_MS }),
