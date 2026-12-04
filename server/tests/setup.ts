@@ -1,6 +1,7 @@
 import { beforeEach } from "vitest";
 import http from "node:http";
 import https from "node:https";
+import os from "node:os";
 import supertest from "supertest";
 
 // Node 19+ 는 globalAgent 의 keepAlive 를 기본 true 로 켠다. supertest 의
@@ -18,11 +19,26 @@ https.globalAgent.keepAlive = false;
 // ECONNRESET · 돌릴 때마다 다른 라우트 시험). 시험 쪽 연결 주소만 `[::1]` 로 바꾼다 — 모든 주소(듀얼 스택) 서버는 ::1 을 받고,
 // 127.0.0.1 에만 떠 있는 다른 프로그램은 ::1 로 오는 연결을 받지 않는다. (서버를 127.0.0.1 로 열면 주소 조회가 비동기라
 // supertest 가 `address()` 를 바로 읽다 null 로 깨진다 — 그래서 바인드는 그대로 둔다.)
-const SupertestTest = (supertest as unknown as { Test: { prototype: { serverAddress: (app: http.Server, path: string) => string } } }).Test;
-const originalServerAddress = SupertestTest.prototype.serverAddress;
-SupertestTest.prototype.serverAddress = function serverAddressV6(this: unknown, app: http.Server, path: string): string {
-  return originalServerAddress.call(this, app, path).replace("://127.0.0.1:", "://[::1]:");
-};
+//
+// IN-54 — supertest 비공개 메서드(`Test.prototype.serverAddress`)를 덮어쓰므로, 버전이 바뀌어 메서드가 없어지면 조용히 원래 동작
+// (흔들림)으로 돌아가지 않게 시험 시작 때 바로 실패시킨다. `::1` 이 없는 환경(IPv6 를 끈 컨테이너 등)에서는 바꾸지 않고 원래
+// 주소(127.0.0.1)로 붙는다 — 그 환경에는 이 맥의 포트 나눠 갖기 문제도 없다.
+const SupertestTest = (supertest as unknown as { Test?: { prototype?: { serverAddress?: unknown } } }).Test;
+const originalServerAddress = SupertestTest?.prototype?.serverAddress;
+if (typeof originalServerAddress !== "function") {
+  throw new Error(
+    "server/tests/setup.ts: supertest 의 Test.prototype.serverAddress 가 없어요 — supertest 버전이 바뀌었으면 이 IPv6 루프백 패치를 새 API 에 맞춰 고쳐 주세요(macOS 포트 나눠 갖기 흔들림 방지)",
+  );
+}
+const hasIpv6Loopback = Object.values(os.networkInterfaces()).some((list) =>
+  (list ?? []).some((a) => a.internal && a.family === "IPv6" && a.address === "::1"),
+);
+if (hasIpv6Loopback) {
+  const serverAddress = originalServerAddress as (this: unknown, app: http.Server, path: string) => string;
+  SupertestTest!.prototype!.serverAddress = function serverAddressV6(this: unknown, app: http.Server, path: string): string {
+    return serverAddress.call(this, app, path).replace("://127.0.0.1:", "://[::1]:");
+  };
+}
 
 beforeEach(() => {
   process.env.SUPABASE_URL = "http://localhost:54321";
