@@ -796,7 +796,7 @@ Plans:
   - relay 쪽 약속: 위치 설정은 세 절차(기준점 맞추기 · op 3 뒤 값 + 위치 복사 · epoch 변경 seq 0)에서만 · 값은 그 출처 DB 커서 last_seq(관찰자 live + 기록기 큐 빔 + 조용함 10초) · 호출은 `applied` 가 깨울 때 + 접속 직후만(주기 타이머 없음) · 「증감 0 + 전진」 은 위치가 2,000 seq(잠정) 넘게 뒤처졌을 때 (계좌, 출처)당 많아야 1분에 1번 · 「따라잡음」 = 위치 뒤에 그 계좌 E 행 없음.
 **배포 순서**: gh-trade 서버 4대(120 · 117 · 119 · 112 같은 빌드) → gh-radar DB → relay → webapp push.
 **규모 예상**: relay(동기화 모듈 · 코덱 op 11 · 86/87 확장 · op 6 게이트 · /healthz) + DB(범위 합산 RPC 1 · 새 표 없음) + 웹(어드민 「기준점 맞추기」 · 동기화 상태 · 대조 경고) + mock 게이트웨이 2대 시나리오 — 플랜 5 ~ 8개.
-**Plans:** 17/18 plans executed
+**Plans:** 18/18 plans executed
 
 Plans:
 **Wave 1**
@@ -833,4 +833,4 @@ Plans:
 - [x] 45-14-PLAN.md — 켜기 전 확인(D-20 · KYOBO112 0 체결 원인 · 예수금 · 저널 커서 행 · 식별자 형식 · 계좌번호 · 옛 빌드 서버) — 메인 세션 · 체크포인트 (W8)
 
 **Wave 9** *(blocked on Wave 8 completion)*
-- [ ] 45-15-PLAN.md — 배포 전 게이트 → [BLOCKING] 인덱스 · DB push → relay → server → webapp push → 계좌별 켜기 · 라이브 UAT(장중 / 20:00 뒤) · 인계 노트 done · gh-trade 알림 — 메인 세션 · 체크포인트 (W9)
+- [x] 45-15-PLAN.md — 배포 전 게이트 → [BLOCKING] 인덱스 · DB push → relay → server → webapp push → 계좌별 켜기 · 라이브 UAT(장중 / 20:00 뒤) · 인계 노트 done · gh-trade 알림 — 메인 세션 · 체크포인트 (W9)
