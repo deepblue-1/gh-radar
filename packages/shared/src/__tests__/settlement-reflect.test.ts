@@ -31,6 +31,7 @@ import {
   pendAccKeys,
   reconcilePend,
   reflectEffect,
+  strandedPartials,
   type SettlementAccountView,
   type SettlementLedgerRow,
   type SettlementPend,
@@ -190,6 +191,24 @@ describe("reconcilePend · appliedEffectAt (Pitfall 2 목표값 대조 · CR-01)
     expect(
       nowBudgetsOfAccounts([acc("kbG", "known", 445_000_000), acc("kyH", "stale", 684_000_000), acc("kyG", "unset", null)]),
     ).toEqual({ kbG: 445_000_000 });
+  });
+
+  it("(WR-51) strandedPartials — partial · 출처 ∈ missed · 그 계좌 되돌림 0 인 계좌만 · 증감 합 · 받은 서버 교집합 · 줄별 몫", () => {
+    const p = (deltaKrw: number, ok: string[]): SettlementPend => ({
+      kbG: { deltaKrw, targetKrw: 1, reason: "partial", servers: { ok, missed: ["KB117"] } },
+    });
+    const rows = [
+      { id: 1, reflect: true, pend: p(-40, ["KB120", "KB121"]) },
+      { id: 2, reflect: true, pend: p(-60, ["KB120"]) },
+      { id: 3, reflect: false, pend: p(-1, ["KB120"]) },
+    ];
+    expect(strandedPartials(rows, { kbG: "KB117" }, {})).toEqual({
+      kbG: { deltaKrw: -100, ok: ["KB120"], rows: [{ id: 1, deltaKrw: -40 }, { id: 2, deltaKrw: -60 }] },
+    });
+    // 출처가 받은 서버(ok)면 「들어감」 이라 되돌림에 이미 들어 있다 · 그 계좌 되돌림이 0 이 아니면 모든 서버에 쓰여 함께 맞춰진다.
+    expect(strandedPartials(rows, { kbG: "KB120" }, {})).toEqual({});
+    expect(strandedPartials(rows, { kbG: "KB117" }, { kbG: 5 })).toEqual({});
+    expect(strandedPartials(rows, {}, {})).toEqual({});
   });
 
   it("(CR-51) nowSourcesOfAccounts — source 가 있는 계좌만 · hasPartialPend — partial 항목이 있는 줄이 하나라도 있으면 true", () => {

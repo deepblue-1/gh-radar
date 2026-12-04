@@ -47,6 +47,7 @@ import {
   assertReconcilable,
   assertRevertable,
   nowOf,
+  partialRevertPlan,
   pendMessage,
   planPend,
   planReflect,
@@ -229,6 +230,8 @@ function carriedPartial(oldPend: SettlementPend, deltas: SettlementEffect): Sett
  * `assertRevertable` 이 「읽지 못해 되돌릴 수 없어요」(D-30)로 막게 한다.
  */
 function revertOf(read: SettlementRead, rows: readonly SettlementLedgerRow[]): SettlementEffect {
+  // 출처가 missed 라 「안 들어감」 인 partial 이라도 받은 서버에는 들어가 있다 — 그 계좌 되돌림이 0 이면 라우트가
+  // `partialRevertPlan` 으로 받은 서버에만 되돌린다(WR-51 · 0 이 아니면 이 되돌림이 모든 서버에 같은 값을 써 함께 맞춰진다).
   const now = nowOf(read);
   // Phase 45 — partial 은 이번 읽기 출처 서버로 판정(출처가 ok 면 들어감 · missed 면 안 들어감 · D-07).
   const sources = nowSourcesOfReads(read.reads);
@@ -447,8 +450,10 @@ adminSettlementRouter.delete("/settlement/ledger/:id", async (req, res, next) =>
       if (old.settleId !== null) throw SettleLinked();
       kind = old.kind;
       const revert = revertOf(read, [old]);
-      if (accountsOf(revert).length > 0) {
-        plan = assertRevertable(read, revert, "지워요");
+      // WR-51 — 출처가 못 받은 서버라 「안 들어감」 인 partial 계좌는 받은 서버에만 되돌린다(그대로 지우면 받은 서버에 돈이 남는다).
+      const extra = partialRevertPlan(read, [old], revert);
+      if (accountsOf(revert).length > 0 || extra.items.length > 0) {
+        plan = assertRevertable(read, revert, "지워요", extra.items);
         // D-08 — 되돌림이 게이트에 막힐 것을 지우기 전에 확인(체결 중이면 지우지 않고 409 · 스위치를 끄는 길 안내).
         await assertGateOpen(req, read, plan, "지워요");
       }
@@ -636,13 +641,13 @@ adminSettlementRouter.post("/settlement/settles/:id/cancel", async (req, res, ne
       pool = settle.pool;
       // 읽은 값으로 먼저 본다 — 더 최근 정산이 있으면 못 읽음 안내보다 「차례로 취소」 가 맞는 문장이다(RPC 가 다시 본다).
       if (read.raw.settles.some((s) => s.pool === settle.pool && s.id > id)) throw NotLatest();
-      const revert = revertOf(
-        read,
-        read.raw.ledger.filter((r) => r.settleId === id),
-      );
-      if (accountsOf(revert).length > 0) {
+      const outRows = read.raw.ledger.filter((r) => r.settleId === id);
+      const revert = revertOf(read, outRows);
+      // WR-51 — 받은 서버에만 되돌릴 partial 계좌도 같은 사전 확인을 거친다.
+      const extra = partialRevertPlan(read, outRows, revert);
+      if (accountsOf(revert).length > 0 || extra.items.length > 0) {
         // D-08 — 못 읽음 · 0 이하(REVERT_UNREADABLE)를 먼저 보고, 그다음 게이트 사전 확인(체결 중이면 취소하지 않고 409).
-        await assertGateOpen(req, read, assertRevertable(read, revert, "취소해요"), "취소해요");
+        await assertGateOpen(req, read, assertRevertable(read, revert, "취소해요", extra.items), "취소해요");
       }
     }
 
@@ -653,13 +658,16 @@ adminSettlementRouter.post("/settlement/settles/:id/cancel", async (req, res, ne
     let pend: SettlementPend = {};
     if (read !== null) {
       const at = read;
-      const items = rows
-        .map((r) => ({ id: r.id, effect: revertOf(at, [r]) }))
-        .filter((it) => accountsOf(it.effect).length > 0);
+      const effects = rows.map((r) => ({ id: r.id, effect: revertOf(at, [r]) }));
+      // WR-51 — 받은 서버에만 되돌릴 partial 계좌 · 그 증감을 가진 줄(줄 되돌림이 0 이어도 그 줄에 남은 것을 적는다).
+      const extra = partialRevertPlan(at, rows, addEffects(effects.map((it) => it.effect)));
+      const owners = new Set([...extra.attribution.values()].flat().map((x) => x.id));
+      const items = effects.filter((it) => accountsOf(it.effect).length > 0 || owners.has(it.id));
       if (items.length > 0) {
         // IN-01 — 지우기와 같다: 보내기 전에 줄마다 되돌릴 증감(목표값 포함)을 남기고, 보낸 뒤 남은 것(없으면 {})으로 덮는다.
         const left = await reflectRows(req, at, items, {
           beforeSend: (planned) => recordPend(req, items.map((it) => ({ id: it.id, pend: planned.get(it.id) ?? {} }))),
+          extra,
         });
         await recordPend(
           req,

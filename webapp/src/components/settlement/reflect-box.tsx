@@ -60,17 +60,23 @@ export interface ReflectLine {
   sync?: boolean;
 }
 
-/** 증감을 미리 보기 줄로 — 0 이 아닌 계좌만 · SETTLEMENT_ACCOUNTS 순서. */
+/**
+ * 증감을 미리 보기 줄로 — 0 이 아닌 계좌만 · SETTLEMENT_ACCOUNTS 순서.
+ * `fromShift`(Phase 45 · WR-51) — 받은 서버에만 되돌리는 부분 반영 계좌는 화면 값(못 받은 서버 출처)이 아니라 받은 서버 값에서
+ * 출발한다. 받은 서버 값 ≈ 화면 값 + 그 증감이라, 그 계좌의 「지금」 을 그만큼 옮겨 보인다(값을 모르면 옮기지 않는다).
+ */
 export function reflectPreviewLines(
   effect: SettlementEffect,
   accounts: readonly SettlementAccountView[],
+  fromShift: SettlementEffect = {},
 ): ReflectLine[] {
   const lines: ReflectLine[] = [];
   for (const def of SETTLEMENT_ACCOUNTS) {
     const delta = effect[def.key] ?? 0;
     if (delta === 0) continue;
     const view = accounts.find((a) => a.accKey === def.key);
-    const fromKrw = view?.budgetKrw ?? null;
+    const base = view?.budgetKrw ?? null;
+    const fromKrw = base === null ? null : base + (fromShift[def.key] ?? 0);
     const toKrw = (fromKrw ?? 0) + delta;
     lines.push({
       accKey: def.key,

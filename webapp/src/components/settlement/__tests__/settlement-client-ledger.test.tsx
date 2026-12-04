@@ -439,6 +439,35 @@ describe('줄 「지우기」 · 확인 창(⑨ · D-23)', () => {
     expect(deleteMock.mock.calls[0]).toEqual([9, true]);
   });
 
+  it('(WR-51) partial 줄 · 출처 KB117 ∈ missed · 줄 되돌림 0 → 상자 켜짐 · 받은 서버 값(화면 값 + 1억)에서 1억 빼는 줄 · DELETE(9, true)', async () => {
+    deleteMock.mockResolvedValue(OK);
+    const partialRow = ledgerRow(9, {
+      txDate: '2026-11-19',
+      kind: 'contribute',
+      who: 'H',
+      toAcc: 'kbG',
+      amountKrw: 100_000_000,
+      reflect: true,
+      seeded: false,
+      pend: { kbG: { deltaKrw: 100_000_000, targetKrw: 945_000_000, reason: 'partial', servers: { ok: ['KB120'], missed: ['KB117'] } } },
+    });
+    const v = view();
+    fetchSettlementMock.mockResolvedValue({
+      ...v,
+      // 화면 값 845,000,000 은 못 받은 KB117 값 — 받은 KB120 은 945,000,000 근처.
+      accounts: v.accounts.map((a) => (a.accKey === 'kbG' ? { ...a, source: 'KB117' } : a)),
+      ledger: [...LEDGER, partialRow],
+    });
+    await ready();
+    await expand(9);
+    click(rowAction(9, '지우기'));
+    expect(confirmSwitch()?.getAttribute('aria-checked')).toBe('true');
+    expect(confirmLines()).toBe('KB 정근형 예수금 9억 4,500만 → 8억 4,500만');
+    click(confirmButton('지우기'));
+    await waitFor(() => expect(deleteMock).toHaveBeenCalledTimes(1));
+    expect(deleteMock.mock.calls[0]).toEqual([9, true]);
+  });
+
   it('스위치를 끄고 지우면 DELETE(7, false)', async () => {
     deleteMock.mockResolvedValue(OK);
     await ready();

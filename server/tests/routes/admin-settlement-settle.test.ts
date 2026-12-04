@@ -962,6 +962,61 @@ describe("(45-09) 정산 취소 — partial 바로 출금 줄은 이번 읽기 �
       },
     ]);
   });
+
+  it("(WR-51) 출처 KB117 ∈ missed → 세 줄 되돌림 0 이지만 받은 서버 KB120 에만 +1억 되돌림(only · basis KB120) · 줄마다 자기 몫 기록", async () => {
+    // KB117 이 주문 서버(= 이번 읽기 출처) — 바로 출금 1억은 KB120 만 받았다(KB120 400,000,005 · KB117 500,000,005).
+    const raw = RAW2({ ledger: [...SEED, ...outs], settles: [settleRow(41, { pool: "p2" })] });
+    raw.accounts = raw.accounts.map((a) =>
+      a.accKey === "kbH"
+        ? {
+            ...a,
+            links: [
+              {
+                dmaUserId: "h01",
+                servers: [
+                  { serverKey: "KB120", state: "active" as const, isOrder: false },
+                  { serverKey: "KB117", state: "active" as const, isOrder: true },
+                ],
+              },
+            ],
+          }
+        : a,
+    );
+    const relay = relayOf({ costs: costs2(400_000_005, 500_000_005) });
+    const { app, rec } = makeApp({ raw, cancel: cancelReturns(outs) }, relay.client);
+    const res = await auth(request(app).post(CANCEL(41))).send({ reflect: true });
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ ok: true, pend: {}, unreverted: [] });
+    expect(budgetCalls(relay.calls)).toEqual([
+      {
+        broker: "KB",
+        accountNo: NO.kbH,
+        body: {
+          budgetKrw: 500_000_005,
+          registered: ["KB120", "KB117"],
+          only: ["KB120"],
+          basis: { serverKey: "KB120", budgetKrw: 400_000_005 },
+        },
+      },
+    ]);
+    const planned = (deltaKrw: number) => ({ kbH: { deltaKrw, targetKrw: 500_000_005, reason: "failed" } });
+    expect(paramsOf<SetPendParams>(rec, "settlement_set_pend")).toEqual([
+      {
+        p_pends: [
+          { id: 211, pend: planned(40_000_000) },
+          { id: 212, pend: planned(30_000_000) },
+          { id: 213, pend: planned(30_000_000) },
+        ],
+      },
+      {
+        p_pends: [
+          { id: 211, pend: {} },
+          { id: 212, pend: {} },
+          { id: 213, pend: {} },
+        ],
+      },
+    ]);
+  });
 });
 
 // ─────────────────────────────────────────────────────────────────────────────

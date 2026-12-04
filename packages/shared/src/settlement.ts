@@ -1077,6 +1077,51 @@ export function appliedEffectAt(
   return appliedEffect({ ...row, pend });
 }
 
+/** 받은 서버에만 남은 부분 반영 한 계좌(`strandedPartials` 결과). */
+export interface SettlementStrandedPartial {
+  /** 받은 서버에 들어가 있는 증감 합(줄들의 `partial` 항목 `deltaKrw` 합 · 되돌릴 때는 이 값을 뺀다). */
+  deltaKrw: number;
+  /** 받은 서버 — 줄마다 기록한 `servers.ok` 의 교집합(기록 순). 줄끼리 엇갈려 비면 빈 배열. */
+  ok: string[];
+  /** 그 증감을 가진 줄(줄별 `deltaKrw`) — 정산 취소가 줄마다 남은 것을 나눠 적는다. */
+  rows: { id: number; deltaKrw: number }[];
+}
+
+/**
+ * 받은 서버에만 남은 부분 반영(Phase 45 · WR-51) — 지우기 · 정산 취소에서 `partial` 항목의 이번 읽기 출처 서버가 못 받은 서버
+ * (`servers.missed`)라 「안 들어감」 으로 판정됐고, 그 계좌의 줄 전체 되돌림(`covered`)이 0 이라 어느 서버에도 쓰지 않는 계좌.
+ * 받은 서버(ok)에는 그 증감이 들어가 있으므로 그대로 두면 지운 거래의 돈이 받은 서버 예수금에 남는다 — server 는 받은 서버에만
+ * 되돌리고(`only: ok`), 웹은 그 되돌림을 미리 보기에 보인다.
+ * `covered` 가 0 이 아닌 계좌는 되돌림이 그 계좌의 모든 서버에 같은 값을 쓰므로 받은 서버도 함께 맞춰진다 — 여기에 넣지 않는다.
+ * 출처를 모르는 계좌는 `reconcilePend` 가 「모름」 으로 두어 되돌림(covered)에 들어가므로 여기에 오지 않는다.
+ */
+export function strandedPartials(
+  rows: readonly Pick<SettlementLedgerRow, "id" | "reflect" | "pend">[],
+  sources: SettlementNowSources,
+  covered: SettlementEffect,
+): Partial<Record<SettlementAccKey, SettlementStrandedPartial>> {
+  const out: Partial<Record<SettlementAccKey, SettlementStrandedPartial>> = {};
+  for (const r of rows) {
+    if (!r.reflect) continue;
+    for (const acc of pendAccKeys(r.pend)) {
+      const e = r.pend[acc]!;
+      if (e.reason !== "partial" || e.deltaKrw === 0 || (covered[acc] ?? 0) !== 0) continue;
+      const src = sources[acc];
+      if (src === undefined || !e.servers?.missed.includes(src)) continue;
+      const okOfRow = e.servers.ok;
+      const cur = out[acc];
+      out[acc] = cur
+        ? {
+            deltaKrw: cur.deltaKrw + e.deltaKrw,
+            ok: cur.ok.filter((k) => okOfRow.includes(k)),
+            rows: [...cur.rows, { id: r.id, deltaKrw: e.deltaKrw }],
+          }
+        : { deltaKrw: e.deltaKrw, ok: [...okOfRow], rows: [{ id: r.id, deltaKrw: e.deltaKrw }] };
+    }
+  }
+  return out;
+}
+
 // ─────────────────────────────────────────────────────────────────────────────
 // 표기(D-08 · UI-SPEC 「숫자 · 날짜 표기 계약」) — 입력은 원
 // ─────────────────────────────────────────────────────────────────────────────

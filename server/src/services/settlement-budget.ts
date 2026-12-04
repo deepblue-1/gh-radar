@@ -16,6 +16,7 @@ import {
   nowSourcesOfReads,
   pendAccKeys,
   reconcilePend,
+  strandedPartials,
   type AdminAccountBudgetByAccountBody,
   type AdminAccountBudgetByAccountResponse,
   type AdminAccountCostsRaw,
@@ -23,6 +24,7 @@ import {
   type SettlementAccKey,
   type SettlementAccountView,
   type SettlementEffect,
+  type SettlementLedgerRow,
   type SettlementNowBudgets,
   type SettlementPend,
   type SettlementPendEntry,
@@ -114,6 +116,11 @@ export interface ReflectPlanItem {
   basisServer: string | null;
   broker: DmaBroker;
   accountNo: string;
+  /**
+   * 이 서버들에만 보낸다(relay 바디 `only` · WR-51 받은 서버에만 되돌림). 없으면 그 계좌의 모든 대상 서버. 이 항목의 `nowKrw` ·
+   * `basisServer` 는 이번 읽기 출처가 아니라 받은 서버 한 대의 지금 값이다.
+   */
+  only?: string[];
 }
 
 function accLabel(acc: SettlementAccKey): string {
@@ -140,6 +147,15 @@ function activeServersOf(account: SettlementRawAccount, raw: Pick<SettlementRaw,
     account.links.flatMap((l) => l.servers.filter((s) => s.state === "active").map((s) => s.serverKey)),
     raw.registry.map((r) => r.key),
   );
+}
+
+/**
+ * 그 계좌에 지금 실제로 쓸 수 있는 서버 — active 등록 서버 중 레지스트리에 있고 켜진 것(WR-51 · WR-52). relay 는 꺼진 서버 ·
+ * 레지스트리에 없는 서버를 `skipped` 로 둔다 — 부분 반영의 「받은 서버 · 못 받은 서버」 가 아직 이 계좌의 서버인지 이것으로 본다.
+ */
+function liveServersOf(account: SettlementRawAccount, raw: Pick<SettlementRaw, "registry">): string[] {
+  const enabled = new Set(raw.registry.filter((r) => r.enabled).map((r) => r.key));
+  return activeServersOf(account, raw).filter((k) => enabled.has(k));
 }
 
 /**
@@ -285,6 +301,7 @@ async function sendPlan(req: Request, plan: readonly ReflectPlanItem[]): Promise
       const body: AdminAccountBudgetByAccountBody = {
         budgetKrw,
         registered: it.servers,
+        ...(it.only !== undefined ? { only: it.only } : {}),
         ...(it.basisServer !== null && it.nowKrw !== null ? { basis: { serverKey: it.basisServer, budgetKrw: it.nowKrw } } : {}),
       };
       const sent = await sendAccount(req, it, body);
@@ -292,6 +309,7 @@ async function sendPlan(req: Request, plan: readonly ReflectPlanItem[]): Promise
         accKey: it.accKey,
         budgetKrw,
         servers: it.servers.length,
+        ...(it.only !== undefined ? { only: it.only } : {}),
         ...sendAudit(sent),
       });
       return [it.accKey, entryOfSend(it, budgetKrw, sent), sent.kind === "gate" ? sent.code : null];
@@ -323,14 +341,20 @@ export async function reflectDeltas(req: Request, read: SettlementRead, deltas: 
 
 /**
  * 계좌별로 합친 pend → 줄별 pend — 그 계좌에 증감이 있는 줄마다 `{ deltaKrw: 그 줄 자기 증감, targetKrw: 합친 목표값, reason,
- * servers? }`(부분 반영이면 같은 servers — 한 번의 보내기 결과다).
+ * servers? }`(부분 반영이면 같은 servers — 한 번의 보내기 결과다). 받은 서버에만 되돌린 계좌(WR-51 · `attribution`)는 줄 증감이
+ * 0 이라 그 계좌의 부분 반영 증감을 가진 줄마다 그 줄 몫(되돌림이라 부호를 바꾼 값)으로 나눈다.
  */
-function splitPend(rows: readonly { id: number; effect: SettlementEffect }[], merged: SettlementPend): Map<number, SettlementPend> {
+function splitPend(
+  rows: readonly { id: number; effect: SettlementEffect }[],
+  merged: SettlementPend,
+  attribution: PartialRevertPlan["attribution"] = new Map(),
+): Map<number, SettlementPend> {
   const out = new Map<number, SettlementPend>();
   for (const r of rows) {
     const p: SettlementPend = {};
     for (const acc of pendAccKeys(merged)) {
-      const d = r.effect[acc] ?? 0;
+      const owned = attribution.get(acc);
+      const d = owned ? -(owned.find((x) => x.id === r.id)?.deltaKrw ?? 0) : (r.effect[acc] ?? 0);
       const e = merged[acc]!;
       if (d !== 0) p[acc] = { deltaKrw: d, targetKrw: e.targetKrw, reason: e.reason, ...(e.servers ? { servers: e.servers } : {}) };
     }
@@ -349,11 +373,69 @@ export async function reflectRows(
   req: Request,
   read: SettlementRead,
   rows: readonly { id: number; effect: SettlementEffect }[],
-  opts: { beforeSend?: (planned: Map<number, SettlementPend>) => Promise<void> } = {},
+  opts: { beforeSend?: (planned: Map<number, SettlementPend>) => Promise<void>; extra?: PartialRevertPlan } = {},
 ): Promise<Map<number, SettlementPend>> {
-  const plan = planReflect(read, addEffects(rows.map((r) => r.effect)));
-  if (opts.beforeSend) await opts.beforeSend(splitPend(rows, planPend(plan)));
-  return splitPend(rows, await sendReflect(req, plan));
+  const plan = [...planReflect(read, addEffects(rows.map((r) => r.effect))), ...(opts.extra?.items ?? [])];
+  const attribution = opts.extra?.attribution;
+  if (opts.beforeSend) await opts.beforeSend(splitPend(rows, planPend(plan), attribution));
+  return splitPend(rows, await sendReflect(req, plan), attribution);
+}
+
+/** 받은 서버에만 되돌릴 계획(WR-51 · `partialRevertPlan`) — 계획 항목 + 계좌별로 그 증감을 가진 줄. */
+export interface PartialRevertPlan {
+  items: ReflectPlanItem[];
+  attribution: Map<SettlementAccKey, { id: number; deltaKrw: number }[]>;
+}
+
+/**
+ * 지우기 · 정산 취소에서 받은 서버에만 되돌릴 계획(Phase 45 · WR-51). shared `strandedPartials` 가 고른 계좌(부분 반영 · 출처가
+ * 못 받은 서버 · 그 계좌 되돌림 0)마다:
+ * - 받은 서버(줄 기록 ok) 중 지금 이 계좌에 쓸 수 있는 서버(`liveServersOf`)만 `only` 로 — 하나도 없으면 되돌릴 곳이 없다(받은
+ *   서버가 이 계좌에서 빠졌다 · 지금 계좌 서버 누구에게도 그 증감이 없다) → 항목을 만들지 않는다.
+ * - 값 = 받은 서버 중 값을 아는 첫 서버(레지스트리 순)의 지금 값 − 그 증감(`basis` = 그 서버 · 그 값). 그 서버의 체결 손익은 그대로
+ *   두고 이 거래 몫만 뺀다(못 받은 서버 값으로 덮지 않는다 · 다시 반영 `retryPartial` 과 같은 「받은 서버 한 대」 기준).
+ * - 받은 서버 값을 모르면 `unreachable` · 1원 미만이면 `below_one` 으로 막는다 — `assertRevertable` 이 지우기 · 취소 전에 409 로 알린다.
+ * - 줄끼리 받은 서버 기록이 엇갈려 교집합이 비면 어느 서버에 되돌릴지 정할 수 없어 `unreachable` 로 막는다(드묾).
+ */
+export function partialRevertPlan(
+  read: SettlementRead,
+  rows: readonly Pick<SettlementLedgerRow, "id" | "reflect" | "pend">[],
+  covered: SettlementEffect,
+): PartialRevertPlan {
+  const stranded = strandedPartials(rows, nowSourcesOfReads(read.reads), covered);
+  const costs = indexAccountCosts(read.costs);
+  const items: ReflectPlanItem[] = [];
+  const attribution: PartialRevertPlan["attribution"] = new Map();
+  for (const def of SETTLEMENT_ACCOUNTS) {
+    const s = stranded[def.key];
+    const account = read.raw.accounts.find((a) => a.accKey === def.key);
+    if (!s || !account) continue;
+    const live = liveServersOf(account, read.raw);
+    // 줄끼리 받은 서버 기록이 엇갈려 교집합이 비었다 — 아래에서 `unreachable` 로 막는다.
+    const conflict = s.ok.length === 0;
+    const okLive = s.ok.filter((k) => live.includes(k));
+    if (!conflict && okLive.length === 0) continue;
+    const base = {
+      accKey: def.key,
+      deltaKrw: -s.deltaKrw,
+      users: account.links.filter((l) => l.servers.some((x) => x.state === "active")).map((l) => l.dmaUserId),
+      servers: activeServersOf(account, read.raw),
+      broker: account.broker,
+      accountNo: account.accountNo,
+      only: okLive,
+    };
+    attribution.set(def.key, s.rows);
+    const from = okLive.find((k) => serverValueOf(costs, k, account) !== null);
+    const v = from === undefined ? null : serverValueOf(costs, from, account);
+    if (from === undefined || v === null) {
+      items.push({ ...base, nowKrw: null, targetKrw: null, block: "unreachable", basisServer: null });
+    } else if (v - s.deltaKrw < 1) {
+      items.push({ ...base, nowKrw: v, targetKrw: null, block: "below_one", basisServer: from });
+    } else {
+      items.push({ ...base, nowKrw: v, targetKrw: v - s.deltaKrw, block: null, basisServer: from });
+    }
+  }
+  return { items, attribution };
 }
 
 /** 이번 요청에서 읽은 지금 값 — 목표값 대조(shared `reconcilePend` · `appliedEffectAt`)의 입력. */
@@ -516,8 +598,10 @@ export function assertRevertable(
   read: SettlementRead,
   deltas: SettlementEffect,
   verb: "지워요" | "취소해요",
+  extra: readonly ReflectPlanItem[] = [],
 ): ReflectPlanItem[] {
-  const plan = planReflect(read, deltas);
+  // WR-51 — 받은 서버에만 되돌릴 항목(`partialRevertPlan`)도 같은 막기를 거친다(값 모름 · 1원 미만이면 지우기 · 취소 전에 409).
+  const plan = [...planReflect(read, deltas), ...extra];
   const blocked = plan.filter((it) => it.block !== null);
   if (blocked.length === 0) return plan;
   const unreadable = blocked.filter((it) => it.block !== "below_one").map((it) => it.accKey);

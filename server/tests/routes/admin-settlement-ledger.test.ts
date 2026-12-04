@@ -1429,14 +1429,88 @@ describe("(45-09) 고치기 · 지우기 — partial 은 이번 읽기 출처 �
     ]);
   });
 
-  it("지우기 · 출처 KB117 ∈ missed → 되돌릴 것 없음 · relay 쓰기 0 · 지우기 RPC 1", async () => {
+  it("(WR-51) 지우기 · 출처 KB117 ∈ missed → 받은 서버 KB120 에만 되돌림(KB120 지금 900,000,000 − 1억 · only · basis KB120) · 사전 확인 → 지우기 → 쓰기", async () => {
     const relay = relayOf({ costs: costs2(900_000_000, 845_000_000) });
     const { app, rec } = makeApp({ raw: RAW2({ ledger: [...LEDGER, PARTIAL_ROW], srcKB117: true }) }, relay.client);
     const res = await auth(request(app).delete("/api/admin/settlement/ledger/22")).send({ reflect: true });
     expect(res.status).toBe(200);
     expect(res.body).toEqual({ ok: true, pend: {}, unreverted: [] });
+    expect(gateCalls(relay.calls)).toEqual([{ broker: "KB", accountNo: NO.kbG, body: { registered: ["KB120", "KB117"] } }]);
+    expect(budgetCalls(relay.calls)).toEqual([
+      {
+        broker: "KB",
+        accountNo: NO.kbG,
+        body: {
+          budgetKrw: 800_000_000,
+          registered: ["KB120", "KB117"],
+          only: ["KB120"],
+          basis: { serverKey: "KB120", budgetKrw: 900_000_000 },
+        },
+      },
+    ]);
+    // 못 받은 KB117 에는 보내지 않는다.
+    expect(budgetCalls(relay.calls).some((c) => (c.body.only ?? c.body.registered).includes("KB117"))).toBe(false);
+    expect(fns(rec)).toEqual(["admin_settlement_raw", "settlement_ledger_delete", "settlement_set_pend", "settlement_set_pend"]);
+    // IN-01 — 보내기 전에 되돌릴 증감(받은 서버 기준 목표값)을 지운 줄에 먼저 남긴다.
+    expect(paramsOf<SetPendParams>(rec, "settlement_set_pend")[0]).toEqual({
+      p_pends: [{ id: 22, pend: { kbG: { deltaKrw: -100_000_000, targetKrw: 800_000_000, reason: "failed" } } }],
+    });
+  });
+
+  it("(WR-51) 지우기 · 출처 KB117 ∈ missed · 받은 서버 KB120 값을 모름 → 409 REVERT_UNREADABLE · 지우기 RPC 0 · 쓰기 0", async () => {
+    const costs = {
+      servers: {
+        KB120: [costRow("h01", NO.kbH, BUDGETS.kbH)],
+        KB117: [costRow("g01", NO.kbG, 845_000_000)],
+        KYOBO119: [costRow("h01", NO.kyH, BUDGETS.kyH), costRow("g01", NO.kyG, BUDGETS.kyG)],
+      },
+    };
+    const relay = relayOf({ costs });
+    const { app, rec } = makeApp({ raw: RAW2({ ledger: [...LEDGER, PARTIAL_ROW], srcKB117: true }) }, relay.client);
+    const res = await auth(request(app).delete("/api/admin/settlement/ledger/22")).send({ reflect: true });
+    expect(res.status).toBe(409);
+    expect(res.body.error).toEqual({ code: "REVERT_UNREADABLE", message: UNREADABLE_KBG });
+    expect(fns(rec)).not.toContain("settlement_ledger_delete");
+    expect(budgetCalls(relay.calls)).toHaveLength(0);
+  });
+
+  it("(WR-51) 지우기 · 출처 KB117 ∈ missed · 받은 서버 KB120 이 이 계좌에서 빠짐(removing) → 지금 계좌 서버엔 그 증감이 없다 · 되돌릴 것 없음 · 쓰기 0", async () => {
+    const raw = RAW2({ ledger: [...LEDGER, PARTIAL_ROW], srcKB117: true });
+    raw.accounts = raw.accounts.map((a) =>
+      a.accKey === "kbG"
+        ? {
+            ...a,
+            links: [
+              {
+                dmaUserId: "g01",
+                servers: [
+                  { serverKey: "KB120", state: "removing" as const, isOrder: false },
+                  { serverKey: "KB117", state: "active" as const, isOrder: true },
+                ],
+              },
+            ],
+          }
+        : a,
+    );
+    const relay = relayOf({ costs: costs2(900_000_000, 845_000_000) });
+    const { app, rec } = makeApp({ raw }, relay.client);
+    const res = await auth(request(app).delete("/api/admin/settlement/ledger/22")).send({ reflect: true });
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ ok: true, pend: {}, unreverted: [] });
     expect(budgetCalls(relay.calls)).toHaveLength(0);
     expect(fns(rec).filter((f) => f === "settlement_ledger_delete")).toHaveLength(1);
+  });
+
+  it("(WR-51) 지우기 · 받은 서버에만 되돌리기가 사전 확인 뒤 409 BUSY(좁은 경합) → 지우기는 됨 · unreverted [kbG] · 지운 줄 pend 에 흔적", async () => {
+    const relay = relayOf({ costs: costs2(900_000_000, 845_000_000), budget: BUSY });
+    const { app, rec } = makeApp({ raw: RAW2({ ledger: [...LEDGER, PARTIAL_ROW], srcKB117: true }) }, relay.client);
+    const res = await auth(request(app).delete("/api/admin/settlement/ledger/22")).send({ reflect: true });
+    expect(res.status).toBe(200);
+    expect(res.body.unreverted).toEqual(["kbG"]);
+    expect(res.body.message).toBe(UNREVERTED_KBG);
+    const left = { kbG: { deltaKrw: -100_000_000, targetKrw: null, reason: "sync_busy" } };
+    expect(res.body.pend).toEqual(left);
+    expect(paramsOf<SetPendParams>(rec, "settlement_set_pend").at(-1)).toEqual({ p_pends: [{ id: 22, pend: left }] });
   });
 });
 

@@ -11,7 +11,9 @@ import {
   nowBudgetsOfAccounts,
   nowSourcesOfAccounts,
   pendAccKeys,
+  strandedPartials,
   type SettlementAccountView,
+  type SettlementEffect,
   type SettlementCtx,
   type SettlementLedgerBody,
   type SettlementLedgerRow,
@@ -141,6 +143,26 @@ function revertApplied(rows: readonly SettlementLedgerRow[], accounts: readonly 
  */
 function revertBoxShown(rows: readonly SettlementLedgerRow[], accounts: readonly SettlementAccountView[]): boolean {
   return Object.keys(revertApplied(rows, accounts)).length > 0 || hasPartialPend(rows);
+}
+
+/**
+ * ⑩ 미리 보기 증감 — 되돌림(`revertApplied` 의 반대) + 받은 서버에만 되돌리는 부분 반영 계좌(WR-51 · server `partialRevertPlan` 과
+ * 같은 shared `strandedPartials`). 그 계좌는 받은 서버 값(화면 값 + 그 증감)에서 그 증감만큼 돌아가는 줄로 보인다(`shift`).
+ */
+function revertPreview(
+  rows: readonly SettlementLedgerRow[],
+  accounts: readonly SettlementAccountView[],
+): { effect: SettlementEffect; shift: SettlementEffect } {
+  const applied = revertApplied(rows, accounts);
+  const stranded = strandedPartials(rows, nowSourcesOfAccounts(accounts), applied);
+  const shift: SettlementEffect = {};
+  for (const [acc, s] of Object.entries(stranded) as [keyof SettlementEffect, { deltaKrw: number }][]) shift[acc] = s.deltaKrw;
+  return { effect: addEffects([effectDiff(applied, {}), effectDiff(shift, {})]), shift };
+}
+
+function revertLines(rows: readonly SettlementLedgerRow[], accounts: readonly SettlementAccountView[]) {
+  const { effect, shift } = revertPreview(rows, accounts);
+  return reflectPreviewLines(effect, accounts, shift);
 }
 
 /**
@@ -325,9 +347,6 @@ export function SettlementClient() {
     [reload],
   );
 
-  /** ⑨ 정산 취소 — 그 정산의 바로 출금 줄이 지금 예수금에 넣어 둔 증감(없으면 상자 없음 · D-23 · 목표값 대조 CR-01). */
-  const cancelApplied = (t: CancelTarget) => revertApplied(t.outRows, view?.accounts ?? []);
-
   /** ⑨ 정산 취소 확정(D-17 · D-23 · D-30) — 거래 지우기와 같은 갈래. 반영 상자가 없으면 늘 reflect false. */
   const onConfirmCancel = async () => {
     const t = cancelTarget;
@@ -489,10 +508,7 @@ export function SettlementClient() {
                       on: deleteTarget.reflect,
                       onToggle: (next) =>
                         setDeleteTarget((cur) => cur && { ...cur, reflect: next, error: cur.locked ? cur.error : null }),
-                      lines: reflectPreviewLines(
-                        effectDiff(revertApplied([deleteTarget.row], state.view.accounts), {}),
-                        state.view.accounts,
-                      ),
+                      lines: revertLines([deleteTarget.row], state.view.accounts),
                       marketHours: isSettlementMarketHours(new Date()),
                     }
                   : null
@@ -523,7 +539,7 @@ export function SettlementClient() {
                       on: cancelTarget.reflect,
                       onToggle: (next) =>
                         setCancelTarget((cur) => cur && { ...cur, reflect: next, error: cur.locked ? cur.error : null }),
-                      lines: reflectPreviewLines(effectDiff(cancelApplied(cancelTarget), {}), state.view.accounts),
+                      lines: revertLines(cancelTarget.outRows, state.view.accounts),
                       marketHours: isSettlementMarketHours(new Date()),
                     }
                   : null
