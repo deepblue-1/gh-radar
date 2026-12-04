@@ -1,8 +1,8 @@
 ---
 phase: 45-account-budget-sync
-verified: 2026-12-04T02:15:00Z
-status: gaps_found
-score: 11/13 must-haves verified
+verified: 2026-12-04T03:05:00Z
+status: passed
+score: 13/13 must-haves verified
 covered_files:
   - .planning/phases/45-account-budget-sync/45-01-PLAN.md
   - .planning/phases/45-account-budget-sync/45-01-SUMMARY.md
@@ -51,41 +51,33 @@ covered_files:
   - relay/src/journal/writer.ts
   - server/src/routes/admin-accounts.ts
   - server/src/routes/admin-settlement.ts
+  - server/src/routes/admin.ts
+  - server/src/schemas/admin.ts
   - server/src/services/settlement-budget.ts
   - supabase/migrations/20261203100000_budget_sync.sql
   - supabase/migrations/20261204010000_budget_sync_index.sql
   - webapp/src/components/admin/account-budget-sync.tsx
   - webapp/src/components/admin/account-master-sheet.tsx
+  - webapp/src/components/settlement/ledger-sheet.tsx
+  - webapp/src/components/settlement/open-pools-card.tsx
+  - webapp/src/components/settlement/reflect-box.tsx
+  - webapp/src/components/settlement/settle-sheet.tsx
   - webapp/src/components/settlement/settlement-client.tsx
-covered_digest: "v4:sha256:2c29c94c8bf76ad3566bcd2fb091a5382bbc7488868b9f31cec99197fb681031"
+  - webapp/src/lib/admin-api.ts
+covered_digest: "v4:sha256:017d5b094b9570fb2711facc4ec376a84a2e3ee93ceceaca035f8b0b5a378cb9"
 behavior_unverified: 0
 overrides_applied: 0
-gaps:
-  - truth: "일부 서버에만 반영된(partial) 정산 거래를 지우거나 정산을 취소하면, 그 거래가 ok 서버에 넣은 증감이 되돌려진다 (D-07 ② · D-08 의 partial 갈래)"
-    status: failed
-    reason: "CR-51 — 웹 revertApplied 가 partial 판정에 필요한 출처 서버(sources)를 넘기지 않아 shared reconcilePend 가 partial 분기를 건너뛰고 옛 목표값 대조로 떨어진다. 지금 값 ≠ 목표값(장중 체결로 값이 움직인 상태 — 평범한 상태)이면 「안 들어감」 으로 판정해 반영 상자를 숨기고 reflect=false 를 보낸다. server 는 reflect=false 면 읽기 없이 줄만 지운다. 직접 코드로 확인함(settlement-client.tsx 128-131 · 262 · shared settlement.ts 1016 의 `sources !== undefined` 조건)."
-    artifacts:
-      - path: "webapp/src/components/settlement/settlement-client.tsx"
-        issue: "revertApplied 가 appliedEffectAt(r, now, { unknownApplied: true }) 를 sources 없이 부른다 (128-131) — server revertOf(sources 넘김)와 판정이 갈린다. 지우기(262) · 정산 취소(316 · 322) 모두 같은 갈래"
-      - path: "webapp/src/components/settlement/ledger-sheet.tsx"
-        issue: "고치기 미리 보기(248 · 252)도 같은 이유로 server 가 실제로 보낼 차이와 다르게 보인다"
-      - path: "packages/shared/src/settlement.ts"
-        issue: "SettlementAccountView 에 출처 서버 칸이 없어 웹이 sources 를 만들 수 없다"
-    missing:
-      - "SettlementAccountView 에 known 일 때의 출처 서버 칸 + nowSourcesOfAccounts 를 두고 웹 revertApplied · ledger-sheet 가 sources 를 넘긴다"
-      - "줄에 partial 항목이 있으면 웹이 reflect 를 false 로 강제하지 않고 server 판정에 맡긴다"
-      - "시험: partial · 출처 ∈ ok · 지금 값 ≠ 목표값 → 지우기 확인 창에 반영 상자 · reflect:true 전송 (지금 웹 시험 · e2e 에 partial 줄 지우기 · 취소 경우 없음)"
-  - truth: "고치기에서 계좌를 바꿔도 옛 partial 기록이 쓰지 않는 계좌에 남지 않고, 「다시 반영」 이 지운 증감을 퍼뜨리지 않는다 (사용자 결정 2026-12-04 의 partial 승계 · D-07 ②)"
-    status: failed
-    reason: "CR-52 — server carriedPartial 은 「이번 증감 deltas[acc] 가 0 인 계좌의 옛 partial」 을 새 pend 로 무조건 옮긴다. 출처 ∈ missed 이고 고친 줄이 그 계좌를 더는 쓰지 않으면 증감이 0 이 되어 조건이 참이 되고, 쓰지 않는 계좌에 「예수금 미반영」 칩이 붙는다. 이어 「다시 반영」 이 ok 서버 값을 missed 서버에 맞춰, 거래에서 빠진 금액이 두 서버 모두에 들어간 채 확정된다. 직접 코드로 확인함(admin-settlement.ts 217-224 의 조건이 `reason === partial && deltas[acc] === 0` 뿐 — 출처 · 새 효과 확인 없음)."
-    artifacts:
-      - path: "server/src/routes/admin-settlement.ts"
-        issue: "carriedPartial(oldPend, deltas) 가 출처 ∈ ok 인지 · 새 효과가 그 계좌를 여전히 쓰는지 보지 않는다 (218-224 · 347-356)"
-    missing:
-      - "옮기는 조건을 「출처 ∈ ok 이고 새 효과가 그 계좌를 여전히 쓴다」 로 좁힌다 (리뷰 CR-52 Fix 의 carriedPartial(oldPend, deltas, next, sources))"
-      - "출처 ∈ missed 이면서 계좌가 빠진 고치기는 WR-51 과 같은 처리(409 로 먼저 다시 반영 안내 또는 ok 서버에만 되돌림)로 묶는다"
-      - "시험: partial · 출처 KB117(missed) · 계좌 kbG → kyH 로 고침 → 새 pend 에 kbG 없음"
+re_verification:
+  previous_status: gaps_found
+  previous_score: 11/13
+  gaps_closed:
+    - "일부 서버에만 반영된(partial) 정산 거래를 지우거나 정산을 취소하면, 그 거래가 ok 서버에 넣은 증감이 되돌려진다 (CR-51 · WR-51)"
+    - "고치기에서 계좌를 바꿔도 옛 partial 기록이 쓰지 않는 계좌에 남지 않고, 「다시 반영」 이 지운 증감을 퍼뜨리지 않는다 (CR-52)"
+  gaps_remaining: []
+  regressions: []
 ---
+
+> **최신 라운드 승계(2026-12-04):** 이 frontmatter 는 라운드 2 `45-VERIFICATION-R2.md`(passed · 13/13) 것이다. 아래 본문은 라운드 1(gaps_found · 11/13 — CR-51 · CR-52) 기록 그대로다.
 
 # Phase 45: 서버 간 예수금 동기화 Verification Report
 
