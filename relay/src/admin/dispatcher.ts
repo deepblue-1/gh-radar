@@ -44,7 +44,8 @@
  *     active 등록 서버(`registered`) ∪ 그 계좌가 지금 87 에 있는 켜진 같은 증권사 서버(WR-04 · 서버당 op 6 1건 · `only` 면 그 서버만).
  *     `gate` 를 **한 번** 부르고 거절이면 아무 서버에도 보내기 전에 `BudgetSyncBusyError` 를 그대로 던진다(사용자별 결과로 접지
  *     않는다 — 409 code 는 경로가 `budgetSyncGateCodeOf` 로 정한다). 허락이면 `prepareWrite` 뒤 게이트가 준 붙은 대상에만 op 6 ·
- *     끊긴 서버는 결과 `offline`(D-09). 줄은 계좌 단위(`account:<증권사>:<정규화 계좌>`) · 기록 없음.
+ *     끊긴 서버는 결과 `offline`(D-09). `prepareWrite` 가 「밀기가 닿지 않음」 으로 거절하면 그 에러도 그대로(op 6 0건 · 리뷰
+ *     WR-02). 줄은 계좌 단위(`account:<증권사>:<정규화 계좌>`) · 기록 없음.
  *   - 쓰기 없는 사전 확인 `checkBudgetGate`(거래 지우기 · 정산 취소) — 같은 게이트 · 거절 throw.
  *   - 옛 사용자 단위 `setAccountCost` op 6 — 같은 게이트(거절 throw · 허락이면 `prepareWrite`) · op 7 은 게이트 없음.
  *   - op 3 · op 1 뒤 되싣기(`#reloadCosts`) — 처음 생긴 계좌의 예수금은 늘 `copyOnAdd` 를 먼저 부른다(`not_on` 만 지금처럼 op 6 ·

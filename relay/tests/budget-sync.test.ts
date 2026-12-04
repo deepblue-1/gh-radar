@@ -1609,7 +1609,7 @@ describe("BudgetSync — P45 전진 · 예수금 0(45-06)", () => {
     expect(h.sum).not.toHaveBeenCalled();
   });
 
-  it("prepareWrite — 예수금 0 대상만 출처별 증감 0 전진(seq = 출처 확정 위치) · 예수금 > 0 · 두 위치 없는 0 대상 · 확정 위치 null 출처 0건 · 멈춤 0", async () => {
+  it("prepareWrite — 예수금 0 대상만 출처별 증감 0 전진(seq = 출처 확정 위치) · 예수금 > 0 · 두 위치 없는 0 대상 · 확정 위치 null 출처 0건 · 멈춤 0 / 리뷰 WR-02 — 위치 쌍 모르는 출처(KB121)가 남아 journal 로 거절", async () => {
     const h = make({ rows: [onRow({ members: ["KB120", "KB117", "KB121"] })] });
     const E121 = SERVER_EPOCH.KB121 as string;
     h.pipe("KB120").writer.pos = { epoch: E120, seq: 500 };
@@ -1623,7 +1623,8 @@ describe("BudgetSync — P45 전진 · 예수금 0(45-06)", () => {
     await flush(60);
     for (const k of ["KB120", "KB117", "KB121"]) h.pipe(k).admin.command.mockClear();
     h.sum.mockClear();
-    await h.sync.prepareWrite("KB", ACCT);
+    // KB117 은 위치가 있는데 KB121 확정 위치 쌍을 모른다 — 얼어 있는 구간이 있는지 알 수 없어 쓰기를 거절한다(리뷰 WR-02).
+    expect(await busyReason(h.sync.prepareWrite("KB", ACCT))).toBe("journal");
     expect(h.pipe("KB117").admin.command.mock.calls.map((c) => adj(c[0]))).toEqual([
       { account: ACCT, epoch: E120, seq: 500n, prev: 100n, set: false, delta: 0n },
     ]);
@@ -1631,6 +1632,42 @@ describe("BudgetSync — P45 전진 · 예수금 0(45-06)", () => {
     expect(h.pipe("KB120").admin.command).not.toHaveBeenCalled();
     expect(h.sum).not.toHaveBeenCalled();
     expect(h.store.upsert).not.toHaveBeenCalled();
+  });
+
+  it("리뷰 WR-02 — prepareWrite: 예수금 0 대상 KB117 로 간 전진이 86 timeout → lagging 거절 / 다음엔 닿으면 통과", async () => {
+    const h = setup({ kb117Budget: 0 });
+    const admin = h.pipe("KB117").admin;
+    h.pipe("KB120").writer.pos = { epoch: E120, seq: 500 };
+    admin.command.mockResolvedValue({ kind: "timeout" });
+    expect(await busyReason(h.sync.prepareWrite("KB", ACCT))).toBe("lagging");
+    expect(adj(admin.command.mock.calls[0]?.[0])).toMatchObject({ epoch: E120, seq: 500n, prev: 100n, delta: 0n });
+    answerOk(admin, 0n);
+    await expect(h.sync.prepareWrite("KB", ACCT)).resolves.toBeUndefined();
+  });
+
+  it("리뷰 WR-02 — prepareWrite: 예수금 0 대상 KB117 87 journalEpoch \"\"(저널 안 열림) → 전진 0건 · journal 거절", async () => {
+    const h = make({ rows: [onRow()] });
+    h.deliver("KB117", snap("KB117", [{ accountNo: ACCT, budgetKrw: 0, budgetSync: [{ epoch: E120, seq: 100n }] }], { journalEpoch: "" }));
+    h.pipe("KB120").writer.pos = { epoch: E120, seq: 500 };
+    answerOk(h.pipe("KB117").admin, 0n);
+    expect(await busyReason(h.sync.prepareWrite("KB", ACCT))).toBe("journal");
+    expect(h.pipe("KB117").admin.command).not.toHaveBeenCalled();
+  });
+
+  it("리뷰 WR-02 — prepareWrite: 예수금 0 대상 KB117 이 epoch 변경 대기(E1 위치만)인데 새 epoch 위치 설정이 timeout → lagging 거절", async () => {
+    const h = setup({ kb117Budget: 0, positions: [{ epoch: E1, seq: 300n }] });
+    const w = h.pipe("KB120").writer;
+    w.pos = { epoch: E2, seq: 3 };
+    w.prev = E1;
+    h.pipe("KB117").admin.command.mockResolvedValue({ kind: "timeout" });
+    expect(await busyReason(h.sync.prepareWrite("KB", ACCT))).toBe("lagging");
+  });
+
+  it("리뷰 WR-02 — prepareWrite: 예수금 0 대상 KB117 이 두 위치 모두 없음 → 거절 아님(나중 전달은 「위치 없음」 멈춤이라 더해질 것 없음)", async () => {
+    const h = setup({ kb117Budget: 0, positions: [] });
+    h.pipe("KB120").writer.pos = { epoch: E120, seq: 500 };
+    await expect(h.sync.prepareWrite("KB", ACCT)).resolves.toBeUndefined();
+    expect(h.pipe("KB117").admin.command).not.toHaveBeenCalled();
   });
 
   it("계기 규칙 — 평소 깨움의 위치 설정이 쉰 뒤: 체결 없는 committed 0건 · prepareWrite 가 위치 설정 → 증감 0 전진 · 뒤 예수금 > 0 이면 E2 만 합산", async () => {
@@ -2575,6 +2612,16 @@ describe("BudgetSync — P45 복사 · 진단(45-16)", () => {
     expect(h.store.upsert).not.toHaveBeenCalled();
     expect(h.store.get("KB", ACCT)?.members).toEqual(["KB120", "KB117"]);
     expect(h.sync.modeOf("KB", ACCT)).toBe("on");
+  });
+
+  it("리뷰 WR-02 — 쓰기 직전 밀기가 닿지 않으면(예수금 0 KB117 · 전진 timeout) 새 서버 op 6 없이 skipped · members 불변", async () => {
+    const h = await board({ kb117: { accountNo: ACCT, budgetKrw: 0, budgetSync: [{ epoch: E120, seq: 100n }] } });
+    added(h);
+    h.pipe("KB117").admin.command.mockResolvedValue({ kind: "timeout" });
+    vi.spyOn(logger, "warn").mockImplementation((() => undefined) as never);
+    expect(await h.sync.copyOnAdd("KB121", ACCT, BASE_KRW)).toBe("skipped");
+    expect(op6Of(h, "KB121")).toEqual([]);
+    expect(h.store.upsert).not.toHaveBeenCalled();
   });
 
   it("새 서버 op 6 실패 → failed · 위치 설정 0건", async () => {

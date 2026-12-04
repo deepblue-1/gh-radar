@@ -470,11 +470,15 @@ export class BudgetSync {
   }
 
   /**
-   * 예수금 쓰기 직전 밀기(45-06 · 게이트를 통과한 쓰기 직전에 45-07 이 부른다). 따로 판정하지 않는다 — 붙은 참여 대상 중 87 에 그
-   * 계좌가 있고 예수금 0 인 대상 × 다른 참여 출처마다 「전진」 표시 작업을 걸고 끝날 때까지 기다린다. 작업은 평소 `#runJob` 이라
-   * 출처 확정 위치 null 이면 그 출처는 쉬고(0건), ⑧ 이 (필요하면 epoch 변경 위치 설정 seq 0 을 먼저 보내고) 위치 p 를 정하면 ⑨ 가
-   * 증감 0 전진(seq = 출처 지금 epoch 확정 위치)을 보낸다 — 나중에 그 서버에 값을 넣어도 얼어 있던 구간이 그 값 위에 또 더해지지
-   * 않는다. 두 epoch 위치가 다 없는 대상은 쉼(멈춤 아님). reject 하지 않는다.
+   * 예수금 쓰기 직전 밀기(45-06 · 게이트를 통과한 쓰기 직전에 45-07 이 부른다). 붙은 참여 대상 중 87 에 그 계좌가 있고 예수금 0 인
+   * 대상 × 다른 참여 출처마다 「전진」 표시 작업을 걸고 끝날 때까지 기다린다. 작업은 평소 `#runJob` 이라 ⑧ 이 (필요하면 epoch 변경
+   * 위치 설정 seq 0 을 먼저 보내고) 위치 p 를 정하면 ⑨ 가 증감 0 전진(seq = 출처 지금 epoch 확정 위치)을 보낸다 — 나중에 그 서버에
+   * 값을 넣어도 얼어 있던 구간이 그 값 위에 또 더해지지 않는다.
+   *
+   * 리뷰 WR-02 — 기다린 뒤 그 전진이 **닿았는지** 다시 본다(`#frozenLeft`). 걸기 전에 읽은 출처 확정 위치 쌍까지 대상 위치가 오지
+   * 않았으면(대상 저널 안 열림 · 86 timeout · 출처 쌍 모름 · epoch 변경 대기 등) `BudgetSyncBusyError` 로 거절한다 — 호출자는 op 6 을
+   * 보내지 않는다(아니면 얼어 있던 구간의 증감이 새 값 위에 더해진다). 두 위치가 다 없는 대상은 나중 전달이 「위치 없음」 멈춤이라
+   * 더해질 것이 없어 거절하지 않는다.
    */
   async prepareWrite(broker: DmaBroker, accountNo: string): Promise<void> {
     if (this.#closed || !this.#deps.store.ready) return;
@@ -482,14 +486,51 @@ export class BudgetSync {
     if (row === undefined || !this.#isOnRow(row)) return;
     const key = budgetSyncKey(row.broker, row.accountNo);
     const waits: Promise<void>[] = [];
+    const pairs: Array<{ target: string; source: string; pos: { epoch: string; seq: number } | null; prev: string | null }> = [];
     for (const target of row.members) {
       const t = this.#live(target);
       const acct = t?.accounts.get(key);
       if (t === undefined || acct === undefined || t.dropped.has(key)) continue;
       if (this.#budgetOf(target, t, key, acct) !== 0) continue;
-      for (const source of row.members) if (source !== target) waits.push(this.#schedule(target, row, source, true));
+      for (const source of row.members) {
+        if (source === target || !this.#isEnabled(source) || !this.#isEnabled(target)) continue;
+        const writer = this.#deps.pipelines.get(source)?.writer;
+        pairs.push({ target, source, pos: writer?.committedPosition() ?? null, prev: writer?.previousEpoch() ?? null });
+        waits.push(this.#schedule(target, row, source, true));
+      }
     }
     await Promise.all(waits);
+    for (const p of pairs) {
+      const reason = this.#frozenLeft(key, p);
+      if (reason === null) continue;
+      logger.warn(
+        { target: p.target, source: p.source, account: maskAccountNo(row.accountNo), reason },
+        "[budget-sync] 쓰기 직전 밀기가 대상에 닿지 않음 — 예수금 쓰기 거절",
+      );
+      throw new BudgetSyncBusyError(reason);
+    }
+  }
+
+  /**
+   * 예수금 0 대상 T 에 출처 S 의 얼어 있는 구간이 남았는가(리뷰 WR-02) — 남았으면 거절 사유, 아니면 null. `pos` · `prev` 는 전진을
+   * 걸기 전에 읽은 S 확정 위치 쌍 · 이전 epoch 이름표. T 가 지금 끊겼거나 87 에 그 계좌가 없으면(op 6 이 닿지 않는다) · 그 사이
+   * 예수금이 0 이 아니게 됐으면 null.
+   */
+  #frozenLeft(
+    key: string,
+    p: { target: string; pos: { epoch: string; seq: number } | null; prev: string | null },
+  ): BudgetSyncBusyReason | null {
+    const t = this.#live(p.target);
+    const acct = t?.accounts.get(key);
+    if (t === undefined || acct === undefined || t.dropped.has(key) || this.#budgetOf(p.target, t, key, acct) !== 0) return null;
+    if (p.pos === null || p.pos.epoch === "") return acct.positions.size > 0 ? "journal" : null; // S 저널 위치를 모른다
+    const at = acct.positions.get(p.pos.epoch);
+    if (at === undefined) {
+      // 쌍 epoch 위치가 없다 — epoch 변경 대기(이전 epoch 위치가 있음)면 아직 못 민 것, 아니면 나중 전달이 「위치 없음」 멈춤.
+      return this.#epochSwitchOf(p.target, key, acct, p.pos, p.prev).kind === "switch" ? "lagging" : null;
+    }
+    if (at >= BigInt(p.pos.seq)) return null;
+    return t.journalEpoch === "" ? "journal" : "lagging";
   }
 
   // ----------------------------------------------------------
@@ -702,7 +743,13 @@ export class BudgetSync {
       logger.warn({ server: serverKey, account }, "[budget-sync] 계좌 추가 복사 건너뜀 — 새 서버 확정 위치 쌍 모름");
       return "skipped";
     }
-    await this.prepareWrite(broker, accountNo);
+    try {
+      await this.prepareWrite(broker, accountNo);
+    } catch (err) {
+      if (!(err instanceof BudgetSyncBusyError)) throw err;
+      logger.warn({ server: serverKey, account, reason: err.reason }, "[budget-sync] 계좌 추가 복사 건너뜀 — 쓰기 직전 밀기가 닿지 않음");
+      return "skipped";
+    }
     const r6 = await this.#sendBudget(serverKey, broker, accountNo, BigInt(sourceBudgetKrw));
     if (r6.outcome !== "ok") {
       logger.warn({ server: serverKey, account, outcome: r6.outcome, code: r6.code }, "[budget-sync] 계좌 추가 복사 실패 — op 6");

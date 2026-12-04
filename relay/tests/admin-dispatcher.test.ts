@@ -1925,6 +1925,19 @@ describe("P45 계좌 단위 예수금 쓰기 · 게이트 · op 3 뒤 copyOnAdd 
       expect(env.conns.KB117!.sent).toEqual([]);
     });
 
+    it("리뷰 WR-02 — 게이트 허락 뒤 prepareWrite 가 BudgetSyncBusyError(lagging)로 거절 → 그 에러 그대로 · 어느 서버에도 op 6 0건", async () => {
+      const d = syncDouble({ gate: async () => ({ gated: true, targets: ["KB120", "KB117"], offline: [] }) });
+      d.prepareWrite.mockImplementation(async () => {
+        throw new BudgetSyncBusyError("lagging");
+      });
+      const env = setupAccount({ budgetSync: d.sync });
+      await expect(
+        env.dispatcher.setAccountBudgetByAccount({ broker: "KB", accountNo: ACC }, { budgetKrw: 5_000, registered: ["KB120"] }, { adminEmail: ADMIN }),
+      ).rejects.toMatchObject({ name: "BudgetSyncBusyError", reason: "lagging" });
+      expect(env.conns.KB120!.sent).toEqual([]);
+      expect(env.conns.KB117!.sent).toEqual([]);
+    });
+
     it("게이트 허락 + only [KB117] → targets ∩ only 만(KB117 op 6 · KB120 0건) · 게이트는 전체 registered 로 본다", async () => {
       const d = syncDouble({ gate: async () => ({ gated: true, targets: ["KB120", "KB117"], offline: [] }) });
       const env = setupAccount({ budgetSync: d.sync });
