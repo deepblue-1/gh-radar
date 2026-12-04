@@ -2892,6 +2892,31 @@ describe("P45 계좌 단위 예수금 · 기준점 · 멈춤 경로 (45-17)", ()
     expect(auditLines().at(-1)).toMatchObject({ rejected: "BUDGET_SYNC_STORE_FAILED" });
   });
 
+  it("리뷰 WR-53 — baseline basis { serverKey, budgetKrw } 는 그대로 전달 · basis 모양 위반(추가 키 · 빈 서버 키 · 음수) 400 · basis_changed 409 BUSY", async () => {
+    let baseline: SyncDouble["baseline"] = () => Promise.resolve({ results: [] });
+    const sync = syncDouble({ baseline: (...a) => baseline(...a) });
+    h = await seeded({ budgetSync: sync });
+    const basis = { serverKey: "KB120", budgetKrw: 387_401_657 };
+    const ok = await call(h, "POST", `${BASE}/budget-sync/baseline`, { budgetKrw: 387_401_657, registered: ["KB120"], basis });
+    expect(ok.status).toBe(200);
+    expect(sync.baseline).toHaveBeenCalledWith("KB", ACC, { budgetKrw: 387_401_657, registered: ["KB120"], by: ADMIN, basis });
+    sync.baseline.mockClear();
+    for (const bad of [
+      { serverKey: "KB120", budgetKrw: 1, extra: 1 },
+      { serverKey: "", budgetKrw: 1 },
+      { serverKey: "KB120", budgetKrw: -1 },
+      { serverKey: "KB120" },
+    ]) {
+      const res = await call(h, "POST", `${BASE}/budget-sync/baseline`, { budgetKrw: 1, registered: ["KB120"], basis: bad });
+      expect(res.status, JSON.stringify(bad)).toBe(400);
+    }
+    expect(sync.baseline).not.toHaveBeenCalled();
+    baseline = rejectWith("basis_changed");
+    const busy = await call(h, "POST", `${BASE}/budget-sync/baseline`, { budgetKrw: 1, registered: ["KB120"], basis });
+    expect(busy.status).toBe(409);
+    expect(await codeOf(busy)).toBe("BUDGET_SYNC_BUSY");
+  });
+
   it("Y6 POST …/budget-sync/pause {} → 200 { ok: true } · NOT_ON 409 · STORE_FAILED 503 · booting NOT_READY 409 · 추가 키 400", async () => {
     let pause: SyncDouble["pause"] = () => Promise.resolve();
     const sync = syncDouble({ pause: (...a) => pause(...a) });

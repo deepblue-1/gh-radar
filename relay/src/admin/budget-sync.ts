@@ -600,7 +600,7 @@ export class BudgetSync {
   async baseline(
     broker: DmaBroker,
     accountNo: string,
-    opts: { budgetKrw: number; registered: readonly string[]; by: string },
+    opts: { budgetKrw: number; registered: readonly string[]; by: string; basis?: BudgetSyncBasis },
   ): Promise<{ results: AdminServerResult[] }> {
     if (!Number.isSafeInteger(opts.budgetKrw) || opts.budgetKrw < 1) throw new RangeError("[budget-sync] 기준점 값은 1 이상 정수다");
     if (!this.#deps.store.ready) throw new BudgetSyncBusyError("booting");
@@ -644,7 +644,7 @@ export class BudgetSync {
   async #baselineLocked(
     broker: DmaBroker,
     accountNo: string,
-    opts: { budgetKrw: number; registered: readonly string[]; by: string },
+    opts: { budgetKrw: number; registered: readonly string[]; by: string; basis?: BudgetSyncBasis },
     c: {
       key: string;
       account: string;
@@ -654,6 +654,11 @@ export class BudgetSync {
     },
   ): Promise<{ results: AdminServerResult[] }> {
     const { key, account, startRow, wasOn, set } = c;
+    // 리뷰 WR-53 — 화면이 「서버 값 고르기」 로 고른 값이면 `basis`(그 서버 · 그때 값)가 온다. 계좌 단위 쓰기 게이트 ④ 와 같은 대조로
+    // 그 서버의 새 87 예수금이 그 값과 같아야 보낸다 — 시트를 연 뒤의 체결 손익을 옛 값으로 되감지 않게(다르면 `basis_changed` →
+    // 409 BUDGET_SYNC_BUSY · op 6 0건). 모드와 상관없이 본다(게이트 ④ 는 켜진 계좌에만이지만 기준점은 시작 전 계좌도 덮는다).
+    // 직접 입력(`basis` 없음)은 대조하지 않는다. 전달 작업을 막은 뒤(`#baselining`)라 대조와 op 6 사이에 op 11 이 끼지 않는다.
+    if (opts.basis !== undefined) await this.#checkBasis(broker, accountNo, opts.basis);
     // (4) op 6 → 위치 설정. 대상 세대는 op 6 전에 잡는다(op 6 의 87 이 같은 세대 대상 상태를 바꿔도 세대는 같다).
     const generations = new Map<string, number>();
     for (const k of set.attached) generations.set(k, this.#live(k)?.generation ?? -1);

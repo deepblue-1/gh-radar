@@ -97,7 +97,8 @@
  *   - `PUT /accounts/:broker/:accountNo/budget` body `{ budgetKrw, registered, only?, basis? }`(shared `AdminAccountBudgetByAccountBody`)
  *     → `dispatcher.setAccountBudgetByAccount` → 200 `{ results }`(서버 키 라벨 · 요청 도착 마감).
  *   - `POST /accounts/:broker/:accountNo/budget-gate` body `{ registered }` → `dispatcher.checkBudgetGate`(쓰기 없음) → 200 `{ ok: true }`.
- *   - `POST /accounts/:broker/:accountNo/budget-sync/baseline` body `{ budgetKrw ≥ 1, registered }` → `budgetSync.baseline` → 200
+ *   - `POST /accounts/:broker/:accountNo/budget-sync/baseline` body `{ budgetKrw ≥ 1, registered, basis? }` → 계좌 줄(`withAccountLane`)
+ *     안에서 `budgetSync.baseline`(`basis` 가 있으면 그 서버 새 87 로 대조 — 다르면 409 BUSY · 리뷰 WR-53) → 200
  *     `{ ok: true, results }` — 옛 빌드 서버가 그 계좌를 가져 켜지지 않고 멈춤으로 기록됐으면 `results: []` 그대로(45-04 구 서버 규칙 ② (가)).
  *   - `POST /accounts/:broker/:accountNo/budget-sync/pause` body `{}` → `budgetSync.pause` → 200 `{ ok: true }`.
  *   오류는 형으로만 가른다(메시지 대조 금지): `BudgetSyncBusyError` → 409 위 두 code · `BudgetSyncNotOnError` → 409 `BUDGET_SYNC_NOT_ON` ·
@@ -376,6 +377,9 @@ const RegisteredSchema = z.array(z.string().min(1)).max(16);
 /** 예수금 원 — 0..Number.MAX_SAFE_INTEGER 정수(옛 `BudgetBody` 와 같은 선). */
 const BudgetKrw = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER);
 
+/** 기준값(`basis`) — 화면이 계산 · 선택에 쓴 그 서버와 그때 값(계좌 단위 예수금 · 기준점 맞추기 공통). */
+const BasisSchema = z.object({ serverKey: z.string().min(1), budgetKrw: BudgetKrw }).strict();
+
 /**
  * 계좌 단위 예수금(Phase 45 · shared `AdminAccountBudgetByAccountBody`) — `only` = 이 서버들에만(부분 반영 다시 반영) · `basis` = 화면이
  * 계산에 쓴 값과 그 서버(켜진 계좌면 새 87 로 대조). 문자열 · 음수 · 추가 키는 400.
@@ -385,15 +389,18 @@ const AccountBudgetBody = z
     budgetKrw: BudgetKrw,
     registered: RegisteredSchema,
     only: RegisteredSchema.optional(),
-    basis: z.object({ serverKey: z.string().min(1), budgetKrw: BudgetKrw }).strict().optional(),
+    basis: BasisSchema.optional(),
   })
   .strict();
 
 /** 게이트 사전 확인(Phase 45 · shared `AdminBudgetGateBody`). */
 const BudgetGateBody = z.object({ registered: RegisteredSchema }).strict();
 
-/** 기준점 맞추기(Phase 45 · shared `AdminBudgetSyncBaselineRelayBody`) — 1 이상(0 은 「해제」 라 기준점이 아니다). */
-const BaselineBody = z.object({ budgetKrw: BudgetKrw.min(1), registered: RegisteredSchema }).strict();
+/**
+ * 기준점 맞추기(Phase 45 · shared `AdminBudgetSyncBaselineRelayBody`) — 1 이상(0 은 「해제」 라 기준점이 아니다). `basis` = 「서버 값
+ * 고르기」 로 고른 서버와 그 값(리뷰 WR-53 — relay 가 그 서버 새 87 로 대조) · 직접 입력이면 없음.
+ */
+const BaselineBody = z.object({ budgetKrw: BudgetKrw.min(1), registered: RegisteredSchema, basis: BasisSchema.optional() }).strict();
 
 /** 사람 멈춤(Phase 45) — 빈 객체만. */
 const PauseBody = z.object({}).strict();
@@ -926,14 +933,17 @@ export function createAdminRouter(deps: AdminApiDeps): Router {
   router.post("/accounts/:broker/:accountNo/budget-sync/baseline", async (req, res) => {
     const sync = budgetSyncOf();
     const { broker, accountNo } = ByAccountParam.parse(req.params);
-    const { budgetKrw, registered } = BaselineBody.parse(req.body);
+    const { budgetKrw, registered, basis } = BaselineBody.parse(req.body);
     const by = res.locals.adminEmail as string;
     const { results } = await accountAudited(
       res,
       "POST /accounts/:broker/:accountNo/budget-sync/baseline",
       { broker, account: maskAccountNo(accountNo), budgetKrw },
       // 계좌 단위 줄 — 같은 계좌의 예수금 쓰기 · 다른 기준점 맞추기와 op 6 순서가 섞이지 않게(리뷰 WR-03)
-      () => deps.dispatcher.withAccountLane({ broker, accountNo }, () => sync.baseline(broker, accountNo, { budgetKrw, registered, by })),
+      () =>
+        deps.dispatcher.withAccountLane({ broker, accountNo }, () =>
+          sync.baseline(broker, accountNo, { budgetKrw, registered, by, ...(basis !== undefined ? { basis } : {}) }),
+        ),
       (out) => out,
     );
     res.status(200).json({ ok: true, results });

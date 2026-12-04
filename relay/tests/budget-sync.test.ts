@@ -2372,6 +2372,23 @@ describe("BudgetSync — P45 게이트 · 기준점 · 멈춤(45-16)", () => {
     expect(h.sum).toHaveBeenLastCalledWith({ gateway: "KB120", epoch: E120, accountNo: ACCT, afterSeq: 125n, uptoSeq: 130n });
   });
 
+  it("리뷰 WR-53 — baseline basis(KB120 · 시트를 연 때 값)가 그 서버 새 87 과 다르면 basis_changed · op 6 0건 · 같으면 켬", async () => {
+    const h = await board({ rows: [] });
+    const stale = { serverKey: "KB120", budgetKrw: BASE_KRW - 10_000 };
+    expect(await busyReason(h.sync.baseline("KB", ACCT, { budgetKrw: stale.budgetKrw, registered: REG, by: BY, basis: stale }))).toBe(
+      "basis_changed",
+    );
+    expect(budgetSyncGateCodeOf("basis_changed")).toBe("BUDGET_SYNC_BUSY");
+    expect(op6Of(h, "KB120")).toEqual([]);
+    expect(op6Of(h, "KB117")).toEqual([]);
+    expect(h.store.upsert).not.toHaveBeenCalled();
+    const fresh = { serverKey: "KB120", budgetKrw: BASE_KRW };
+    const out = await h.sync.baseline("KB", ACCT, { budgetKrw: BASE_KRW, registered: REG, by: BY, basis: fresh });
+    expect(out.results.map((r) => r.outcome)).toEqual(["ok", "ok"]);
+    expect(sentOps(h, "KB120", ADMIN_OP.ListUsers)).toHaveLength(2); // 두 번 모두 op 5 로 새 87 을 받아 대조했다
+    expect(h.sync.modeOf("KB", ACCT)).toBe("on");
+  });
+
   it("baseline — budgetKrw 0 은 받지 않는다(RangeError · op 0건)", async () => {
     const h = await board({ rows: [] });
     await expect(h.sync.baseline("KB", ACCT, { budgetKrw: 0, registered: REG, by: BY })).rejects.toBeInstanceOf(RangeError);
