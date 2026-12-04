@@ -478,8 +478,15 @@ export async function retryPend(req: Request, read: SettlementRead, pend: Settle
   const rest: SettlementPend = {};
   for (const acc of pendAccKeys(pend)) {
     const e = pend[acc]!;
-    if (e.reason === "partial") partial[acc] = e;
-    else rest[acc] = e;
+    if (e.reason !== "partial") {
+      rest[acc] = e;
+      continue;
+    }
+    // WR-52 — 받은 · 못 받은 서버를 지금 이 계좌에 쓸 수 있는 서버로 다시 본다(빠진 · 꺼진 서버 때문에 영영 남지 않게).
+    const n = normalizePartial(read, acc, e);
+    if (n.kind !== "partial") audit(req, SETTLEMENT_FANOUT_OP, n.broker, { accKey: acc, partial: n.kind });
+    if (n.kind === "partial") partial[acc] = n.entry;
+    else if (n.kind === "orphaned") rest[acc] = { deltaKrw: e.deltaKrw, targetKrw: null, reason: "failed" };
   }
   const [p, r] = await Promise.all([retryPartial(req, read, partial), retryRest(req, read, rest)]);
   return {
@@ -487,6 +494,31 @@ export async function retryPend(req: Request, read: SettlementRead, pend: Settle
     syncBusy: p.syncBusy || r.syncBusy,
     syncNotReady: p.syncNotReady || r.syncNotReady,
   };
+}
+
+/**
+ * 부분 반영 항목을 지금 계좌 서버(`liveServersOf` — active 등록 · 레지스트리에 있고 켜짐)로 다시 본다(Phase 45 · WR-52):
+ * - `resolved` — 못 받은 서버가 하나도 이 계좌에 남지 않음(연결 해제 · 레지스트리에서 빠짐 · 꺼짐). 받을 서버가 없으니 미반영도
+ *   없다 → 항목을 지운다.
+ * - `orphaned` — 못 받은 서버는 남았는데 받은 서버가 모두 빠졌다. 지금 계좌 서버 누구에게도 그 증감이 없으므로 「보내지 않음」 과
+ *   같다 → 목표값 없는 `failed`(지금 값 + 증감) 항목으로 바꿔 같은 「다시 반영」 에서 남은 서버에 보낸다(받은 서버가 없어 「받은 서버
+ *   값을 맞춘다」 는 할 수 없다 · 지우면 남은 서버엔 그 거래 몫이 영영 빠진다). 빠진 서버에 남은 증감은 이 계좌 밖의 일이라 손대지 않는다.
+ * - `partial` — 그대로 다시 반영 · `missed` 는 남은 서버만.
+ * 계좌 대응이 없으면 판단할 수 없어 그대로 둔다.
+ */
+type NormalizedPartial =
+  | { kind: "partial"; entry: SettlementPendEntry }
+  | { kind: "resolved" | "orphaned"; broker: DmaBroker };
+
+function normalizePartial(read: SettlementRead, acc: SettlementAccKey, e: SettlementPendEntry): NormalizedPartial {
+  const account = read.raw.accounts.find((a) => a.accKey === acc);
+  if (!account || !e.servers) return { kind: "partial", entry: e };
+  const live = liveServersOf(account, read.raw);
+  const missed = e.servers.missed.filter((k) => live.includes(k));
+  if (missed.length === 0) return { kind: "resolved", broker: account.broker };
+  if (!e.servers.ok.some((k) => live.includes(k))) return { kind: "orphaned", broker: account.broker };
+  if (missed.length === e.servers.missed.length) return { kind: "partial", entry: e };
+  return { kind: "partial", entry: { ...e, servers: { ok: e.servers.ok, missed } } };
 }
 
 /** `retryPend` ② — partial 밖의 항목. */
@@ -538,8 +570,12 @@ export async function retryPartial(req: Request, read: SettlementRead, pend: Set
       const ok = e.servers?.ok ?? [];
       const missed = e.servers?.missed ?? [];
       if (!account || ok.length === 0 || missed.length === 0) return keep;
+      // WR-52 — 받은 서버 중 지금 이 계좌에 있는 서버만 값의 출처 후보(이번 읽기 출처가 그중 하나면 먼저) · 값을 아는 첫 서버.
+      const live = liveServersOf(account, read.raw);
+      const okLive = ok.filter((k) => live.includes(k));
       const src = sources[acc];
-      const from = src !== undefined && ok.includes(src) ? src : ok[0]!;
+      const order = src !== undefined && okLive.includes(src) ? [src, ...okLive.filter((k) => k !== src)] : okLive;
+      const from = order.find((k) => serverValueOf(costs, k, account) !== null) ?? order[0] ?? ok[0]!;
       const v = serverValueOf(costs, from, account);
       if (v === null || v < 1) {
         audit(req, SETTLEMENT_FANOUT_OP, account.broker, { accKey: acc, partial: "value_unknown", from });
@@ -560,11 +596,13 @@ export async function retryPartial(req: Request, read: SettlementRead, pend: Set
       });
       if (sent.kind === "gate") return [acc, e, sent.code];
       if (sent.kind !== "results") return keep;
-      const landed = new Set(sent.results.filter((x) => x.outcome === "ok").map((x) => x.server));
-      const still = missed.filter((s) => !landed.has(s));
+      const outcome = new Map(sent.results.map((x) => [x.server, x.outcome]));
+      const landed = new Set(missed.filter((s) => outcome.get(s) === "ok"));
+      // WR-52 — relay 가 `skipped`(꺼짐 · 레지스트리에 없음)로 둔 서버는 이제 이 계좌의 대상이 아니다 — 못 받은 서버에서 뺀다.
+      const still = missed.filter((s) => !landed.has(s) && outcome.get(s) !== "skipped");
       if (still.length === 0) return [acc, null, null];
       if (still.length === missed.length) return keep;
-      const nowOk = sortByOrder([...ok, ...missed.filter((s) => landed.has(s))], registry);
+      const nowOk = sortByOrder([...ok, ...landed], registry);
       return [acc, { ...e, servers: { ok: nowOk, missed: still } }, null];
     }),
   );

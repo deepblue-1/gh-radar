@@ -1137,6 +1137,22 @@ const costs2 = (kb120: number, kb117: number) => {
   return { servers: { ...c.servers, KB117: [costRow("g01", NO.kbG, kb117)] } };
 };
 
+/** kbG 의 링크 서버(키 · 상태)를 바꾼 RAW — 레지스트리에 없는 키는 KB · 켜짐으로 더한다 · 링크의 isOrder 는 모두 false. */
+const withKbGServers = (raw: SettlementRaw, servers: [string, "active" | "removing"][]): SettlementRaw => ({
+  ...raw,
+  accounts: raw.accounts.map((a) =>
+    a.accKey === "kbG"
+      ? { ...a, links: [{ dmaUserId: "g01", servers: servers.map(([serverKey, state]) => ({ serverKey, state, isOrder: false })) }] }
+      : a,
+  ),
+  registry: [
+    ...raw.registry,
+    ...servers
+      .filter(([k]) => !raw.registry.some((r) => r.key === k))
+      .map(([key]) => ({ key, broker: "KB" as const, enabled: true, isOrderServer: false })),
+  ],
+});
+
 const results = (...r: [string, string][]) => ({
   status: 200,
   data: { results: r.map(([server, outcome]) => ({ server, outcome })) },
@@ -1752,7 +1768,13 @@ describe("(45-09) 다시 반영 — partial 받은 서버 고르기 · 일부만
       costs: costs2(951_234_000, 845_000_000),
       budget: () => results(["KB117", "ok"], ["KB118", "timeout"]),
     });
-    const { app, rec } = makeApp({ raw: RAW2({ ledger: [...LEDGER, contrib(24, { kbG: partial })] }) }, relay.client);
+    // KB118 도 이 계좌의 등록 서버(켜짐) — 아직 대상인 서버라 못 받은 서버로 남는다(WR-52).
+    const raw = withKbGServers(RAW2({ ledger: [...LEDGER, contrib(24, { kbG: partial })] }), [
+      ["KB120", "active"],
+      ["KB117", "active"],
+      ["KB118", "active"],
+    ]);
+    const { app, rec } = makeApp({ raw }, relay.client);
     const res = await retry(app, 24);
     expect(res.status).toBe(200);
     expect(budgetCalls(relay.calls).map((c) => c.body.only)).toEqual([["KB117", "KB118"]]);
@@ -1763,5 +1785,78 @@ describe("(45-09) 다시 반영 — partial 받은 서버 고르기 · 일부만
     expect(res.body.syncBusy).toBeUndefined();
     expect(res.body.syncNotReady).toBeUndefined();
     expect(paramsOf<SetPendParams>(rec, "settlement_set_pend")).toEqual([{ p_pends: [{ id: 24, pend: want }] }]);
+  });
+
+  const PARTIAL = {
+    deltaKrw: 100_000_000,
+    targetKrw: 945_000_000,
+    reason: "partial" as const,
+    servers: { ok: ["KB120"], missed: ["KB117"] },
+  };
+
+  it("(WR-52) 못 받은 KB117 이 이 계좌에서 빠짐(removing) → 받을 서버가 없으니 보내지 않고 정리 · pend {}", async () => {
+    const relay = relayOf({ costs: costs2(951_234_000, 845_000_000) });
+    const raw = withKbGServers(RAW2({ ledger: [...LEDGER, contrib(22, { kbG: PARTIAL })] }), [
+      ["KB120", "active"],
+      ["KB117", "removing"],
+    ]);
+    const { app, rec } = makeApp({ raw }, relay.client);
+    const res = await retry(app, 22);
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ ok: true, id: 22, pend: {} });
+    expect(budgetCalls(relay.calls)).toHaveLength(0);
+    expect(paramsOf<SetPendParams>(rec, "settlement_set_pend")).toEqual([{ p_pends: [{ id: 22, pend: {} }] }]);
+  });
+
+  it("(WR-52) 못 받은 KB117 이 레지스트리에서 꺼짐 → 정리 · 보내지 않음", async () => {
+    const relay = relayOf({ costs: costs2(951_234_000, 845_000_000) });
+    const raw = RAW2({ ledger: [...LEDGER, contrib(22, { kbG: PARTIAL })] });
+    raw.registry = raw.registry.map((r) => (r.key === "KB117" ? { ...r, enabled: false } : r));
+    const { app } = makeApp({ raw }, relay.client);
+    const res = await retry(app, 22);
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ ok: true, id: 22, pend: {} });
+    expect(budgetCalls(relay.calls)).toHaveLength(0);
+  });
+
+  it("(WR-52) relay 가 못 받은 서버를 skipped(꺼짐 · 레지스트리에 없음)로 둠 → 대상이 아니므로 정리", async () => {
+    const relay = relayOf({ costs: costs2(951_234_000, 845_000_000), budget: () => results(["KB117", "skipped"]) });
+    const { app } = makeApp({ raw: RAW2({ ledger: [...LEDGER, contrib(22, { kbG: PARTIAL })] }) }, relay.client);
+    const res = await retry(app, 22);
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ ok: true, id: 22, pend: {} });
+    expect(budgetCalls(relay.calls)).toHaveLength(1);
+  });
+
+  it("(WR-52) 받은 KB120 이 이 계좌에서 빠짐 · 못 받은 KB117 은 남음 → 「보내지 않음」 과 같다 · 남은 서버에 지금(KB117 845,000,000) + 1억", async () => {
+    const relay = relayOf({ costs: costs2(951_234_000, 845_000_000) });
+    const raw = withKbGServers(RAW2({ ledger: [...LEDGER, contrib(22, { kbG: PARTIAL })] }), [
+      ["KB120", "removing"],
+      ["KB117", "active"],
+    ]);
+    const { app } = makeApp({ raw }, relay.client);
+    const res = await retry(app, 22);
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ ok: true, id: 22, pend: {} });
+    expect(budgetCalls(relay.calls)).toEqual([
+      {
+        broker: "KB",
+        accountNo: NO.kbG,
+        body: { budgetKrw: 945_000_000, registered: ["KB117"], basis: { serverKey: "KB117", budgetKrw: 845_000_000 } },
+      },
+    ]);
+  });
+
+  it("(WR-52) 받은 KB120 이 빠진 뒤 다시 반영이 게이트에 거절 → 「보내지 않음」 기록(목표값 없음 · failed)으로 남김 · syncBusy", async () => {
+    const relay = relayOf({ costs: costs2(951_234_000, 845_000_000), budget: BUSY });
+    const raw = withKbGServers(RAW2({ ledger: [...LEDGER, contrib(22, { kbG: PARTIAL })] }), [
+      ["KB120", "removing"],
+      ["KB117", "active"],
+    ]);
+    const { app } = makeApp({ raw }, relay.client);
+    const res = await retry(app, 22);
+    expect(res.status).toBe(200);
+    expect(res.body.pend).toEqual({ kbG: { deltaKrw: 100_000_000, targetKrw: null, reason: "failed" } });
+    expect(res.body.syncBusy).toBe(true);
   });
 });
