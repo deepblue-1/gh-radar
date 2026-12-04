@@ -328,7 +328,8 @@ function isBudgetSyncAccount(v: unknown): v is AdminBudgetSyncAccount {
  * relay `servers` 를 서버 · 행 단위로 거른다(`sanitizeOrderEndpoints` 와 같은 규칙) — 버린 그 서버 · 계좌는 「확인 전」.
  * Phase 45 — `budgetSync` 가 객체면 계좌 항목별로 걸러 그대로 싣고(키 = `budgetSyncKey` · 모양 위반 항목만 버림), 객체가 아니면
  * 키를 싣지 않는다(키 없음 = 「확인 전」). `offline` 은 문자열 배열일 때만. 버린 동기화 항목 수는 같은 warn 줄에 `droppedSync`
- * 로 더한다 — 계좌 키(계좌번호)는 로그에 싣지 않는다.
+ * 로 더한다 — 계좌 키(계좌번호)는 로그에 싣지 않는다. 버린 항목의 계좌 키는 `budgetSyncUnknown` 으로 응답에 실어(IN-52) 화면이
+ * 그 계좌를 「시작 전」 이 아니라 「확인 전」 으로 판정하게 한다.
  */
 function sanitizeAccountCosts(servers: object, budgetSync?: unknown, offline?: unknown): AdminAccountCostsRaw {
   const out: AdminAccountCostsRaw["servers"] = {};
@@ -344,14 +345,16 @@ function sanitizeAccountCosts(servers: object, budgetSync?: unknown, offline?: u
     out[key] = kept;
   }
   let sync: Record<string, AdminBudgetSyncAccount> | undefined;
-  let droppedSync = 0;
+  // IN-52 — 버린 항목의 계좌 키는 응답에 싣는다(화면이 「시작 전」 이 아니라 「확인 전」 으로) · 로그에는 수만.
+  const unknownSync: string[] = [];
   if (budgetSync && typeof budgetSync === "object" && !Array.isArray(budgetSync)) {
     sync = {};
     for (const [key, state] of Object.entries(budgetSync)) {
       if (isBudgetSyncAccount(state)) sync[key] = state;
-      else droppedSync += 1;
+      else unknownSync.push(key);
     }
   }
+  const droppedSync = unknownSync.length;
   if (droppedServers > 0 || droppedRows > 0 || droppedSync > 0) {
     logger.warn(
       {
@@ -369,6 +372,7 @@ function sanitizeAccountCosts(servers: object, budgetSync?: unknown, offline?: u
   return {
     servers: out,
     ...(sync ? { budgetSync: sync } : {}),
+    ...(unknownSync.length > 0 ? { budgetSyncUnknown: unknownSync } : {}),
     ...(isStringArray(offline) ? { offline } : {}),
   };
 }

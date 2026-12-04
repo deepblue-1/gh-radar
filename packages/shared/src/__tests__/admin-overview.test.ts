@@ -527,6 +527,14 @@ describe("P45 동기화 상태 · 끊긴 서버 통과 (사실 10 · 재량 — 
     expect(deriveAdminUsersOverview(raw())).not.toHaveProperty("budgetSync");
   });
 
+  it("(IN-52) costs.budgetSyncUnknown → 개요 budgetSyncUnknown · 비었거나 없으면 키 없음", () => {
+    expect(
+      deriveAdminUsersOverview(raw(), null, { servers: {}, budgetSync: {}, budgetSyncUnknown: ["KB:1"] }).budgetSyncUnknown,
+    ).toEqual(["KB:1"]);
+    expect(deriveAdminUsersOverview(raw(), null, { servers: {}, budgetSyncUnknown: [] })).not.toHaveProperty("budgetSyncUnknown");
+    expect(deriveAdminUsersOverview(raw(), null, { servers: {} })).not.toHaveProperty("budgetSyncUnknown");
+  });
+
   it("costs.offline → 개요 offlineServers · 없으면 키 없음", () => {
     expect(deriveAdminUsersOverview(raw(), null, { servers: {}, offline: ["KB117"] }).offlineServers).toEqual(["KB117"]);
     expect(deriveAdminUsersOverview(raw(), null, { servers: {} })).not.toHaveProperty("offlineServers");

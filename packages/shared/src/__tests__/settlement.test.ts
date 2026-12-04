@@ -454,6 +454,13 @@ describe("buildSettlementAccounts (D-04)", () => {
       expect(kbG({ servers: DIFF, budgetSync: {} })).toMatchObject({ sync: "off", mismatch: true });
     });
 
+    it("(IN-52) server 가 그 계좌 항목을 버림(budgetSyncUnknown) → sync off 가 아니라 unknown · mismatch 지금 규칙", () => {
+      expect(kbG({ servers: DIFF, budgetSync: {}, budgetSyncUnknown: [budgetSyncKey("KB", "1001")] })).toMatchObject({
+        sync: "unknown",
+        mismatch: true,
+      });
+    });
+
     it("costs 에 budgetSync 없음 · costs null → sync unknown · mismatch 지금 규칙 그대로(UI E8 error)", () => {
       expect(kbG({ servers: DIFF })).toMatchObject({ sync: "unknown", mismatch: true });
       expect(kbG(null)).toMatchObject({ sync: "unknown", mismatch: false });

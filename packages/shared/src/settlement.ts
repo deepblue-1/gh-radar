@@ -409,9 +409,12 @@ export function buildSettlementAccounts(
   const syncMap = costs?.budgetSync;
   const accounts = SETTLEMENT_ACCOUNTS.map((def): SettlementAccountView => {
     const acc = raw.accounts.find((a) => a.accKey === def.key);
-    const syncState = acc && syncMap ? syncMap[budgetSyncKey(acc.broker, acc.accountNo)] : undefined;
+    const syncKey = acc ? budgetSyncKey(acc.broker, acc.accountNo) : null;
+    const syncState = syncKey !== null && syncMap ? syncMap[syncKey] : undefined;
+    // IN-52 — server 가 모양 위반으로 버린 항목(`budgetSyncUnknown`)은 「켜지지 않음」 이 아니라 「모름」.
+    const unreadable = syncKey !== null && (costs?.budgetSyncUnknown ?? []).includes(syncKey);
     const sync: NonNullable<SettlementAccountView["sync"]> =
-      syncMap == null ? "unknown" : syncState?.mode === "on" ? "on" : "off";
+      syncMap == null || unreadable ? "unknown" : syncState?.mode === "on" ? "on" : "off";
     const activeServers = new Set(
       (acc?.links ?? []).flatMap((l) => l.servers.filter((s) => s.state === "active").map((s) => s.serverKey)),
     );

@@ -140,7 +140,8 @@ export const ACCOUNT_BUDGET_SYNC_TEXT = {
 
 /**
  * 계좌 하나의 동기화 보기 — 마스터 자리를 서버 키로 접고 shared `budgetSyncViewOf` 를 부른다.
- * `state`: 개요에 상태 맵이 없으면 `undefined`(「확인 전」) · 맵은 있는데 그 계좌 행이 없으면 `null`(「시작 전」).
+ * `state`: 개요에 상태 맵이 없거나 그 계좌 항목을 server 가 버렸으면(`budgetSyncUnknown`) `undefined`(「확인 전」) · 맵은 있는데
+ *   그 계좌 행이 없으면 `null`(「시작 전」).
  * `connected`: 개요 `offlineServers` 에 없으면 붙어 있음(키 없음 = 모름 → 붙어 있다고 본다).
  */
 export function accountBudgetSyncView(account: AdminAccountMaster, overview: AdminUsersOverview | null): BudgetSyncView {
@@ -176,7 +177,10 @@ export function accountBudgetSyncView(account: AdminAccountMaster, overview: Adm
     })?.key ?? null;
 
   const map = overview?.budgetSync;
-  const state = map === undefined ? undefined : (map[budgetSyncKey(account.broker, account.accountNo)] ?? null);
+  const key = budgetSyncKey(account.broker, account.accountNo);
+  // IN-52 — server 가 모양 위반으로 버린 항목은 「시작 전」 이 아니라 「확인 전」.
+  const state =
+    map === undefined || (overview?.budgetSyncUnknown ?? []).includes(key) ? undefined : (map[key] ?? null);
   return budgetSyncViewOf({ state, servers, orderServer });
 }
 

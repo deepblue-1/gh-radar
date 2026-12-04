@@ -218,6 +218,11 @@ export interface AdminAccountCostsRaw {
    */
   budgetSync?: Record<string, AdminBudgetSyncAccount>;
   /**
+   * 동기화 상태 항목이 모양 위반이라 server 가 버린 계좌 키(`budgetSyncKey` · IN-52) — 화면이 그 계좌를 「시작 전」 이 아니라
+   * 「확인 전」 으로 판정하게 한다(예: relay 에 새 멈춤 이유가 생겼는데 server 가 모를 때). relay 는 싣지 않는다 — server 가 거를 때 채운다.
+   */
+  budgetSyncUnknown?: string[];
+  /**
    * 켜진 서버 중 admin 연결이 지금 끊겨 87 을 모르는 서버 키(Phase 45 · UI-SPEC 재량 4 — 화면 「서버 연결 안 됨」).
    * 키 없음 = 모름(옛 relay).
    */
@@ -350,6 +355,8 @@ export interface AdminUsersOverview {
    * 키 없음 = 상태를 못 읽음(「확인 전」 · `budgetSyncViewOf` 의 `unknown`).
    */
   budgetSync?: Record<string, AdminBudgetSyncAccount>;
+  /** 상태 항목을 읽지 못한 계좌 키(`AdminAccountCostsRaw.budgetSyncUnknown` 그대로 · IN-52) — 그 계좌는 「확인 전」. */
+  budgetSyncUnknown?: string[];
   /** admin 연결이 지금 끊긴 켜진 서버 키(relay `account-costs` 의 `offline` 그대로) · 키 없음 = 모름. */
   offlineServers?: string[];
 }
@@ -1153,6 +1160,9 @@ export function deriveAdminUsersOverview(
     servers: raw.servers,
     // Phase 45 — relay 상태를 그대로 넘긴다. 키가 없으면 개요에도 키가 없다(「확인 전」 · 빈 값으로 채우지 않는다).
     ...(costs?.budgetSync != null && typeof costs.budgetSync === "object" ? { budgetSync: costs.budgetSync } : {}),
+    ...(Array.isArray(costs?.budgetSyncUnknown) && costs.budgetSyncUnknown.length > 0
+      ? { budgetSyncUnknown: costs.budgetSyncUnknown }
+      : {}),
     ...(Array.isArray(costs?.offline) ? { offlineServers: costs.offline } : {}),
   };
 }

@@ -447,6 +447,7 @@ describe("P36 GET /users costs 병합 (D-05)", () => {
     expect(res.status).toBe(200);
     expect("budgetSync" in res.body).toBe(true);
     expect(res.body.budgetSync).toEqual({ [SYNC_KEY]: syncOn });
+    expect("budgetSyncUnknown" in res.body).toBe(false);
     expect(kimCosts(res.body)).toMatchObject({ KB120: { budgetKrw: 99_000_000, budgetSource: "live" } });
     expect(costWarnsOf(warn)).toHaveLength(0);
   });
@@ -481,6 +482,16 @@ describe("P36 GET /users costs 병합 (D-05)", () => {
     expect(res.status).toBe(200);
     // stopReasons 원소 { kind: "no_position", servers: ["KB117"] } 는 그대로 통과.
     expect(res.body.budgetSync).toEqual({ [SYNC_KEY]: syncOn, "KB:11111111111": stopped, "KB:22222222222": paused });
+    // IN-52 — 버린 항목의 계좌 키는 응답에 실어 화면이 그 계좌를 「확인 전」 으로 본다(로그에는 수만).
+    expect(res.body.budgetSyncUnknown).toEqual([
+      "KB:90000000001",
+      "KB:90000000002",
+      "KB:90000000003",
+      "KB:90000000004",
+      "KB:90000000005",
+      "KB:90000000006",
+      "KB:90000000007",
+    ]);
     const warns = costWarnsOf(warn);
     expect(warns).toHaveLength(1);
     expect(warns[0]![0]).toEqual({

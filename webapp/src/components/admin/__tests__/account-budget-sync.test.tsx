@@ -155,6 +155,14 @@ describe('① 블록 — 대상 · 확인 전', () => {
     expect(blockButtons()).toEqual([]);
   });
 
+  it('(IN-52) 맵은 있는데 그 계좌 항목을 server 가 버림(budgetSyncUnknown) → 「시작 전」 이 아니라 「확인 전」 · 단추 0개', () => {
+    const ov = overview({ costs: { KB120: ORDER, KB117: ORDER }, sync: null });
+    ov.budgetSyncUnknown = [budgetSyncKey('KB', NO)];
+    renderBlock(master(['KB120', 'KB117']), ov);
+    expect(chip()).toHaveTextContent('확인 전');
+    expect(blockButtons()).toEqual([]);
+  });
+
   it('맵은 있는데 그 계좌 행이 없음 → 「꺼짐」(시작 전)', () => {
     renderBlock(master(['KB120', 'KB117']), overview({ costs: { KB120: ORDER, KB117: ORDER }, sync: null }));
     expect(chip()).toHaveTextContent('꺼짐');
