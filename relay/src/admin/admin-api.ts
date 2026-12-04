@@ -161,7 +161,13 @@ export type AdminApiDeps = {
   >;
   dispatcher: Pick<
     AdminDispatcher,
-    "reconcileUser" | "changePassword" | "deleteUser" | "setAccountCost" | "setAccountBudgetByAccount" | "checkBudgetGate"
+    | "reconcileUser"
+    | "changePassword"
+    | "deleteUser"
+    | "setAccountCost"
+    | "setAccountBudgetByAccount"
+    | "checkBudgetGate"
+    | "withAccountLane"
   >;
   /** 서버 레지스트리 — 전 행(상태 · 키 검사) · 즉시 재적재(D-09 · D-17). `ServerRegistry` 가 만족한다. */
   registry: { all(): DmaServerRow[]; reload(): Promise<{ ok: boolean; changed: boolean }> };
@@ -926,7 +932,8 @@ export function createAdminRouter(deps: AdminApiDeps): Router {
       res,
       "POST /accounts/:broker/:accountNo/budget-sync/baseline",
       { broker, account: maskAccountNo(accountNo), budgetKrw },
-      () => sync.baseline(broker, accountNo, { budgetKrw, registered, by }),
+      // 계좌 단위 줄 — 같은 계좌의 예수금 쓰기 · 다른 기준점 맞추기와 op 6 순서가 섞이지 않게(리뷰 WR-03)
+      () => deps.dispatcher.withAccountLane({ broker, accountNo }, () => sync.baseline(broker, accountNo, { budgetKrw, registered, by })),
       (out) => out,
     );
     res.status(200).json({ ok: true, results });

@@ -63,6 +63,7 @@
  *   - 같은 DMA 유저의 반영은 relay 안에서 줄 세운다(`#serial`) — 두 Admin 요청의 op 가 한 서버에서 섞이지 않게.
  */
 import {
+  budgetSyncKey,
   interpretAdminResult,
   normalizeAccountNo,
   resolveEffectiveOrderServer,
@@ -383,7 +384,7 @@ export class AdminDispatcher {
     const only = body.only === undefined ? null : new Set(body.only);
     const pick = (keys: readonly string[]): string[] => (only === null ? [...keys] : keys.filter((k) => only.has(k)));
     const cost: AccountCostCommand = { op: 6, budgetKrw: body.budgetKrw };
-    const serialKey = `account:${target.broker}:${no}`;
+    const serialKey = accountLaneKey(target.broker, target.accountNo);
     const full = this.#serial(serialKey, async () => {
       let keys = this.#accountServers(target.broker, no, body.registered);
       let offline = new Set<string>();
@@ -409,6 +410,15 @@ export class AdminDispatcher {
       record: false,
       fallbackKeys: async () => pick(this.#accountServers(target.broker, no, body.registered)),
     });
+  }
+
+  /**
+   * 계좌 단위 줄(`account:<증권사>:<정규화 계좌>` — `setAccountBudgetByAccount` 와 같은 줄)에서 `fn` 을 돈다(리뷰 WR-03 (나)). 기준점
+   * 맞추기(admin-api 가 `budgetSync.baseline` 을 이 안에서 부른다)가 같은 계좌의 예수금 쓰기 · 다른 기준점 맞추기와 서버마다 op 6 순서가
+   * 엇갈리지 않게 한다. 마감 접기 · 기록은 없다(호출자 몫).
+   */
+  withAccountLane<T>(target: { broker: DmaBroker; accountNo: string }, fn: () => Promise<T>): Promise<T> {
+    return this.#serial(accountLaneKey(target.broker, target.accountNo), fn);
   }
 
   /**
@@ -1026,6 +1036,14 @@ export class AdminDispatcher {
     });
     return run;
   }
+}
+
+/**
+ * 계좌 단위 줄 키(Phase 45 · 리뷰 WR-03) — 계좌 단위 예수금 쓰기 · 기준점 맞추기 · 옛 사용자 단위 op 6 이 같은 줄에 선다. 계좌 키는
+ * 동기화 상태와 같은 `budgetSyncKey`(하이픈 제거 + 정규화) — 표기가 달라도 같은 계좌면 같은 줄.
+ */
+function accountLaneKey(broker: DmaBroker, accountNo: string): string {
+  return `account:${budgetSyncKey(broker, accountNo)}`;
 }
 
 function newProgress(): Progress {

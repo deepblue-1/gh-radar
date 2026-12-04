@@ -282,6 +282,11 @@ export class BudgetSync {
    * 세대가 바뀌어도 지우지 않는다(위치 **값**이 아니라 「가진 적 있음」 사실 — 값은 여전히 새 87 에서만 읽는다).
    */
   readonly #heldEpochs = new Map<string, Set<string>>();
+  /**
+   * 기준점 맞추기 중인 계좌 키(리뷰 WR-03 (가)) — 이 동안 `#jobRow` 가 null 이라 그 계좌 전달 작업은 보내지 않는다(이미 켜진 계좌의 op 11
+   * 이 기준점 op 6 과 위치 설정 사이에 끼면 고른 값 위에 증감이 더해진다).
+   */
+  readonly #baselining = new Set<string>();
   /** 작업 키 → 일시 실패 뒤 다시 깨움(시도 횟수 · 걸린 타이머 — 리뷰 WR-01). 성공하면 지운다. */
   readonly #retries = new Map<string, { attempts: number; timer: ReturnType<typeof setTimeout> | null }>();
   /** 상태 표 60초 미적재 error 로그를 이미 냈는가(적재되면 다시 무장 · 45-16 `health()`). */
@@ -621,6 +626,34 @@ export class BudgetSync {
     this.#checkJournals(set.attached);
     this.#checkQuiet(broker, accountNo);
 
+    // 리뷰 WR-03 (가) — 그 계좌 전달 작업을 막고(`#jobRow` null) 이미 비행 중인 작업이 끝나기를 기다린 뒤에 op 6 을 보낸다. 같은 계좌의
+    // 계좌 단위 쓰기 · 다른 기준점 맞추기와는 호출자(admin-api)가 dispatcher 계좌 줄(`withAccountLane`)로 줄 세운다((나)).
+    this.#baselining.add(key);
+    try {
+      await this.#drainJobs(key);
+      return await this.#baselineLocked(broker, accountNo, opts, { key, account, startRow, wasOn, set });
+    } finally {
+      this.#baselining.delete(key);
+      // 켜졌으면(또는 켜진 채 남았으면) 막혀 있던 동안의 체결을 위해 참여 쌍마다 한 번 깨운다(리뷰 WR-03 — 새 멈춤 고리를 만들지 않게).
+      const now = this.#deps.store.ready ? this.#deps.store.get(broker, accountNo) : undefined;
+      if (now !== undefined && this.#isOnRow(now)) for (const m of now.members) this.#wakeAsSource(now, m);
+    }
+  }
+
+  /** 기준점 맞추기 (4) ~ (5) — `#baselining` 안에서만 부른다(리뷰 WR-03). */
+  async #baselineLocked(
+    broker: DmaBroker,
+    accountNo: string,
+    opts: { budgetKrw: number; registered: readonly string[]; by: string },
+    c: {
+      key: string;
+      account: string;
+      startRow: BudgetSyncRow | null;
+      wasOn: boolean;
+      set: { all: string[]; attached: string[]; offline: string[] };
+    },
+  ): Promise<{ results: AdminServerResult[] }> {
+    const { key, account, startRow, wasOn, set } = c;
     // (4) op 6 → 위치 설정. 대상 세대는 op 6 전에 잡는다(op 6 의 87 이 같은 세대 대상 상태를 바꿔도 세대는 같다).
     const generations = new Map<string, number>();
     for (const k of set.attached) generations.set(k, this.#live(k)?.generation ?? -1);
@@ -1510,6 +1543,19 @@ export class BudgetSync {
     r.timer = timer;
   }
 
+  /**
+   * 그 계좌 키의 비행 중 작업이 모두 끝나기를 기다린다(리뷰 WR-03 · 기준점 맞추기 op 6 전). 「다시」 표시는 세우지 않고 기다림만 얹는다
+   * — 지금 실행이 끝나면(뒤에 다른 깨움이 「다시」 를 세웠으면 그 실행까지) 풀린다. `#baselining` 이 서 있어 뒤 실행은 보내지 않는다.
+   */
+  async #drainJobs(key: string): Promise<void> {
+    const waits: Promise<void>[] = [];
+    for (const [jobKey, job] of this.#jobs) {
+      if (jobKey.split("|")[1] !== key) continue;
+      waits.push(new Promise<void>((resolve) => job.waiters.push(resolve)));
+    }
+    await Promise.all(waits);
+  }
+
   /** 성공(일시 실패 아님)으로 끝난 작업 — 걸린 다시 깨움을 지우고 횟수를 되돌린다. */
   #clearRetry(jobKey: string): void {
     const r = this.#retries.get(jobKey);
@@ -1630,9 +1676,11 @@ export class BudgetSync {
     }
   }
 
-  /** ① — 그 작업이 지금 돌아도 되는 행(모드 on · 덮개 멈춤 아님 · T, S ∈ members · 둘 다 켜진 서버) 또는 null. */
+  /**
+   * ① — 그 작업이 지금 돌아도 되는 행(모드 on · 덮개 멈춤 아님 · 기준점 맞추기 중 아님 · T, S ∈ members · 둘 다 켜진 서버) 또는 null.
+   */
   #jobRow(ctx: JobCtx): BudgetSyncRow | null {
-    if (!this.#deps.store.ready || this.#autoStopped.has(ctx.key)) return null;
+    if (!this.#deps.store.ready || this.#autoStopped.has(ctx.key) || this.#baselining.has(ctx.key)) return null;
     const row = this.#deps.store.get(ctx.broker, ctx.accountNo);
     if (row === undefined || row.mode !== "on") return null;
     if (!row.members.includes(ctx.target) || !row.members.includes(ctx.source)) return null;

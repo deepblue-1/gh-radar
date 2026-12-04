@@ -1938,6 +1938,34 @@ describe("P45 계좌 단위 예수금 쓰기 · 게이트 · op 3 뒤 copyOnAdd 
       expect(env.conns.KB117!.sent).toEqual([]);
     });
 
+    it("리뷰 WR-03 (나) — withAccountLane 은 같은 계좌(하이픈 표기 포함)의 setAccountBudgetByAccount 가 끝난 뒤에 돈다 · 다른 계좌는 기다리지 않는다", async () => {
+      let release: (g: BudgetSyncGateResult) => void = () => undefined;
+      const hold = new Promise<BudgetSyncGateResult>((r) => {
+        release = r;
+      });
+      const d = syncDouble({ gate: () => hold });
+      const env = setupAccount({ budgetSync: d.sync });
+      const first = env.dispatcher.setAccountBudgetByAccount(
+        { broker: "KB", accountNo: ACC },
+        { budgetKrw: 1, registered: ["KB120"] },
+        { adminEmail: ADMIN },
+      );
+      const ran: string[] = [];
+      const same = env.dispatcher.withAccountLane({ broker: "KB", accountNo: `${ACC.slice(0, 4)}-${ACC.slice(4)}` }, async () => {
+        ran.push("same");
+      });
+      const other = env.dispatcher.withAccountLane({ broker: "KB", accountNo: "9999000011" }, async () => {
+        ran.push("other");
+      });
+      await other;
+      for (let i = 0; i < 20; i += 1) await Promise.resolve();
+      expect(ran).toEqual(["other"]);
+      release({ gated: false });
+      await first;
+      await same;
+      expect(ran).toEqual(["other", "same"]);
+    });
+
     it("게이트 허락 + only [KB117] → targets ∩ only 만(KB117 op 6 · KB120 0건) · 게이트는 전체 registered 로 본다", async () => {
       const d = syncDouble({ gate: async () => ({ gated: true, targets: ["KB120", "KB117"], offline: [] }) });
       const env = setupAccount({ budgetSync: d.sync });

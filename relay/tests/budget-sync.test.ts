@@ -2337,6 +2337,41 @@ describe("BudgetSync — P45 게이트 · 기준점 · 멈춤(45-16)", () => {
     expect(h.sync.modeOf("KB", ACCT)).toBe("on");
   });
 
+  it("리뷰 WR-03 (가) — 켜진 계좌의 비행 중 op 11 이 끝난 뒤에 기준점 op 6 · 기준점 중 깨움은 op 11 을 보내지 않고 켠 뒤 다시 깨운다", async () => {
+    const h = await board();
+    const a117 = h.pipe("KB117").admin;
+    const order: string[] = [];
+    const late = deferred<AdminCommandOutcome>();
+    let firstAdjust = true;
+    a117.command.mockImplementation(async (input: AdminCommandInput): Promise<AdminCommandOutcome> => {
+      const tag = input.op === ADMIN_OP.AdjustAccountBudget ? (input.budgetSyncSet === true ? "set" : "adj") : `op${input.op}`;
+      order.push(tag);
+      if (tag === "adj" && firstAdjust) {
+        firstAdjust = false;
+        return late.promise;
+      }
+      if (input.op === ADMIN_OP.SetAccountBudget) return result(0);
+      // 위치 설정 86 은 요청보다 5 뒤 위치를 돌려준다(켠 뒤 깨움이 합산하는지 보이게)
+      const seq = (input.budgetSyncSeq ?? 0n) - (tag === "set" ? 5n : 0n);
+      return result(0, { epoch: input.budgetSyncEpoch ?? "", seq, budgetKrw: BigInt(BASE_KRW) });
+    });
+    h.pipe("KB120").writer.pos = { epoch: E120, seq: 130 };
+    h.sum.mockResolvedValue(FILL);
+    h.sync.onSourcePosition("KB120", { epoch: E120, seq: 130 }); // 체결 없는 깨움(조용함은 그대로)
+    await flush();
+    expect(order).toEqual(["adj"]);
+    const p = h.sync.baseline("KB", ACCT, { budgetKrw: BASE_KRW, registered: REG, by: BY });
+    await flush(60);
+    expect(order).toEqual(["adj"]); // op 6 은 비행 중 op 11 의 86 을 기다린다
+    h.sync.onSourcePosition("KB120", { epoch: E120, seq: 130 }); // 기준점 중 깨움 — 보내지 않아야 한다
+    late.resolve(result(0, { epoch: E120, seq: 130n, budgetKrw: BigInt(BASE_KRW) }));
+    await p;
+    await flush(60);
+    expect(order).toEqual(["adj", "op6", "set", "adj"]); // 기준점 중 깨움은 보내지 않았고 · 켠 뒤 깨움이 (125, 130] 을 보냈다
+    expect(h.sync.modeOf("KB", ACCT)).toBe("on");
+    expect(h.sum).toHaveBeenLastCalledWith({ gateway: "KB120", epoch: E120, accountNo: ACCT, afterSeq: 125n, uptoSeq: 130n });
+  });
+
   it("baseline — budgetKrw 0 은 받지 않는다(RangeError · op 0건)", async () => {
     const h = await board({ rows: [] });
     await expect(h.sync.baseline("KB", ACCT, { budgetKrw: 0, registered: REG, by: BY })).rejects.toBeInstanceOf(RangeError);
