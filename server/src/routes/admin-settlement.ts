@@ -20,6 +20,7 @@ import {
   type SettlementAccKey,
   type SettlementEffect,
   type SettlementLedgerRow,
+  type SettlementNowSources,
   type SettlementPend,
   type SettlementPoolId,
   type SettlementSettleRow,
@@ -44,6 +45,7 @@ import {
 } from "../schemas/settlement.js";
 import {
   assertGateOpen,
+  assertNoStrandedPartial,
   assertReconcilable,
   assertRevertable,
   nowOf,
@@ -215,11 +217,28 @@ async function recordPend(req: Request, pends: { id: number; pend: SettlementPen
 
 const accountsOf = (e: SettlementEffect) => Object.keys(e) as SettlementAccKey[];
 
-/** 고치기에서 증감이 0 인(금액 · 계좌가 그대로인) 계좌의 옛 `partial` 항목 — 새 pend 에 그대로 옮긴다(Phase 45 사용자 결정 2026-12-04). */
-function carriedPartial(oldPend: SettlementPend, deltas: SettlementEffect): SettlementPend {
+/**
+ * 고치기에서 옛 `partial` 항목을 새 pend 에 그대로 옮길 계좌(Phase 45 사용자 결정 2026-12-04 「메모만 고침 → 기록 유지」 · CR-52).
+ * 세 조건을 모두 만족할 때만:
+ * - 이번 고치기가 그 계좌에 보내는 증감이 0(금액 · 계좌가 그대로),
+ * - 이번 읽기 출처 서버가 받은 서버(ok)에 있음 — server 가 「들어감」 으로 판정했다(출처가 못 받은 서버면 증감 0 은 「계좌를 바꿈」 등
+ *   다른 뜻이다 · 그 경우는 `assertNoStrandedPartial` 이 저장 전에 막는다),
+ * - 고친 줄이 여전히 그 계좌를 쓴다(새 효과에 그 계좌가 있음).
+ * 금액 일치로 거르지 않는다 — partial 의 `deltaKrw` 는 그때 보낸 차이일 수 있다(1억 → 1.2억 고치기는 2천만).
+ */
+function carriedPartial(
+  oldPend: SettlementPend,
+  deltas: SettlementEffect,
+  next: SettlementEffect,
+  sources: SettlementNowSources,
+): SettlementPend {
   const out: SettlementPend = {};
   for (const [acc, e] of Object.entries(oldPend) as [SettlementAccKey, SettlementPend[SettlementAccKey]][]) {
-    if (e?.reason === "partial" && (deltas[acc] ?? 0) === 0) out[acc] = e;
+    if (e?.reason !== "partial" || (deltas[acc] ?? 0) !== 0) continue;
+    const src = sources[acc];
+    if (src === undefined || !e.servers?.ok.includes(src)) continue;
+    if ((next[acc] ?? 0) === 0) continue;
+    out[acc] = e;
   }
   return out;
 }
@@ -347,8 +366,12 @@ async function saveLedger(
     if (old.settleId !== null) throw SettleLinked();
     // CR-01 — 옛 pend 를 목표값으로 대조한 뒤 계산한다(이미 들어간 증감을 다시 보내지 않는다). 모르는 계좌가 있으면 409.
     assertReconcilable(read, old.pend);
-    deltas = effectDiff(appliedEffectAt(old, nowOf(read), { sources: nowSourcesOfReads(read.reads) }), reflectEffect(body));
-    carried = carriedPartial(old.pend, deltas);
+    const sources = nowSourcesOfReads(read.reads);
+    const next = reflectEffect(body);
+    deltas = effectDiff(appliedEffectAt(old, nowOf(read), { sources }), next);
+    // CR-52 — 받은 서버에만 남은 옛 부분 반영을 이번 고치기가 건드리지 않으면 저장 전에 409(먼저 「다시 반영」).
+    assertNoStrandedPartial(read, old, deltas);
+    carried = carriedPartial(old.pend, deltas, next, sources);
   }
   const plan = planReflect(read, deltas);
 

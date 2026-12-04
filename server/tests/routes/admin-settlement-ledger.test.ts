@@ -1414,6 +1414,64 @@ describe("(45-09) 고치기 · 지우기 — partial 은 이번 읽기 출처 �
     ]);
   });
 
+  it("(CR-52) 고치기 · 출처 KB120 ∈ ok · 계좌를 kbG → kyH 로 바꿈 → kbG 는 KB120 값 − 1억을 두 서버에 · 새 pend 에 옛 kbG partial 을 옮기지 않음", async () => {
+    const relay = relayOf({ costs: costs2(900_000_000, 845_000_000) });
+    const { app, rec } = makeApp({ raw: RAW2({ ledger: [...LEDGER, PARTIAL_ROW] }) }, relay.client);
+    const res = await auth(request(app).put("/api/admin/settlement/ledger/22")).send(body({ txDate: "2026-11-19", toAcc: "kyH" }));
+    expect(res.status).toBe(200);
+    expect(budgetCalls(relay.calls)).toEqual([
+      {
+        broker: "KB",
+        accountNo: NO.kbG,
+        body: { budgetKrw: 800_000_000, registered: ["KB120", "KB117"], basis: { serverKey: "KB120", budgetKrw: 900_000_000 } },
+      },
+      put("kyH", 784_000_000, 684_000_000),
+    ]);
+    const saved = paramsOf<SaveParams>(rec, "settlement_ledger_save")[0]!.p_row.pend as SettlementPend;
+    expect(saved.kbG?.reason).not.toBe("partial");
+    expect(res.body.pend).toEqual({});
+  });
+
+  it("(CR-52) 고치기 · 출처 KB117 ∈ missed · 계좌를 kbG → kyH 로 바꿈 → 받은 KB120 에만 남은 1억 · 409 REFLECT_PARTIAL · 저장 RPC 0 · 쓰기 0", async () => {
+    const relay = relayOf({ costs: costs2(900_000_000, 845_000_000) });
+    const { app, rec } = makeApp({ raw: RAW2({ ledger: [...LEDGER, PARTIAL_ROW], srcKB117: true }) }, relay.client);
+    const res = await auth(request(app).put("/api/admin/settlement/ledger/22")).send(body({ txDate: "2026-11-19", toAcc: "kyH" }));
+    expect(res.status).toBe(409);
+    expect(res.body.error).toEqual({
+      code: "REFLECT_PARTIAL",
+      message: "KB 정근형 예수금이 일부 서버에만 반영돼 있어요 — 먼저 「다시 반영」 을 누른 뒤 고쳐 주세요",
+    });
+    expect(fns(rec)).toEqual(["admin_settlement_raw"]);
+    expect(budgetCalls(relay.calls)).toHaveLength(0);
+  });
+
+  it("(CR-52) 고치기 · 출처 KB117 ∈ missed · 받은 KB120 이 계좌에서 빠짐 · 계좌를 kyH 로 바꿈 → 막지 않음 · kbG 쓰기 0 · 새 pend 에 kbG 없음", async () => {
+    const raw = RAW2({ ledger: [...LEDGER, PARTIAL_ROW], srcKB117: true });
+    raw.accounts = raw.accounts.map((a) =>
+      a.accKey === "kbG"
+        ? {
+            ...a,
+            links: [
+              {
+                dmaUserId: "g01",
+                servers: [
+                  { serverKey: "KB120", state: "removing" as const, isOrder: false },
+                  { serverKey: "KB117", state: "active" as const, isOrder: true },
+                ],
+              },
+            ],
+          }
+        : a,
+    );
+    const relay = relayOf({ costs: costs2(900_000_000, 845_000_000) });
+    const { app, rec } = makeApp({ raw }, relay.client);
+    const res = await auth(request(app).put("/api/admin/settlement/ledger/22")).send(body({ txDate: "2026-11-19", toAcc: "kyH" }));
+    expect(res.status).toBe(200);
+    expect(budgetCalls(relay.calls)).toEqual([put("kyH", 784_000_000, 684_000_000)]);
+    const saved = paramsOf<SaveParams>(rec, "settlement_ledger_save")[0]!.p_row.pend as SettlementPend;
+    expect(saved.kbG).toBeUndefined();
+  });
+
   it("지우기 · 출처 KB120 ∈ ok → 되돌림에 그 증감 포함(900,000,000 − 1억)", async () => {
     const relay = relayOf({ costs: costs2(900_000_000, 845_000_000) });
     const { app, rec } = makeApp({ raw: RAW2({ ledger: [...LEDGER, PARTIAL_ROW] }) }, relay.client);

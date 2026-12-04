@@ -590,6 +590,27 @@ export function assertReconcilable(read: SettlementRead, pend: SettlementPend): 
 }
 
 /**
+ * 거래 고치기(반영 켬) 전에(Phase 45 · CR-52) — 옛 줄의 부분 반영 증감이 받은 서버에만 남는데 이번 고치기가 그 계좌에 아무것도
+ * 보내지 않으면(출처가 못 받은 서버라 「안 들어감」 · 그 계좌 증감 0 — 계좌를 바꾸거나 금액이 우연히 맞을 때) 409 `REFLECT_PARTIAL`
+ * (아무것도 바꾸지 않음). 그대로 저장하면 받은 서버에 옛 증감이 남고, 옛 partial 기록을 옮기면 「다시 반영」 이 지운 증감을 못 받은
+ * 서버에까지 퍼뜨린다. 저장 뒤 받은 서버에만 되돌리다 실패하면 흔적을 안전하게 남길 자리가 없어 미리 막는다 — 먼저 「다시 반영」 으로
+ * 서버를 맞춘 뒤 고치면 보통 고치기 경로(모든 서버에 같은 값)로 간다. 받은 서버가 이 계좌에서 빠졌으면 막지 않는다(남은 서버엔 없다).
+ */
+export function assertNoStrandedPartial(
+  read: SettlementRead,
+  old: Pick<SettlementLedgerRow, "id" | "reflect" | "pend">,
+  deltas: SettlementEffect,
+): void {
+  const { items } = partialRevertPlan(read, [old], deltas);
+  if (items.length === 0) return;
+  throw new ApiError(
+    409,
+    "REFLECT_PARTIAL",
+    `${accLabels(items.map((it) => it.accKey))} 예수금이 일부 서버에만 반영돼 있어요 — 먼저 「다시 반영」 을 누른 뒤 고쳐 주세요`,
+  );
+}
+
+/**
  * D-30 「미리 막고 안내」 — 지우기 · 정산 취소의 되돌림이 막힐 것을 미리 알 수 있으면(못 읽음 · 계좌 대응 · 등록 서버 없음 ·
  * 1원 미만) 아무것도 바꾸기 전에 409 `REVERT_UNREADABLE`. 못 읽음 · 서버 없음이 하나라도 있으면 그 계좌들로 「읽지 못해」 문장,
  * 전부 1원 미만이면 「0 이하가 되어」 문장. 막히지 않으면 계획을 돌려준다(이어서 `sendReflect`).
