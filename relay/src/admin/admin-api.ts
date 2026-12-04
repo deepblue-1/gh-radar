@@ -135,7 +135,9 @@ import type { DmaServerRow } from "../registry/registry.js";
 import type { QuoteSwitchResult } from "../quote/quote-switch.js";
 import type { AdminConn } from "./admin-conn.js";
 import {
+  BudgetSyncBaselineStoreError,
   BudgetSyncBusyError,
+  BudgetSyncNoMasterError,
   BudgetSyncNotOnError,
   BudgetSyncStoreError,
   budgetSyncGateCodeOf,
@@ -480,6 +482,17 @@ function budgetSyncRelayError(err: unknown): RelayApiError | null {
     return new RelayApiError(409, budgetSyncGateCodeOf(err.reason), `예수금 동기화 게이트 거절 — ${err.reason}`);
   }
   if (err instanceof BudgetSyncNotOnError) return new RelayApiError(409, "BUDGET_SYNC_NOT_ON", "동기화가 시작되지 않은 계좌입니다");
+  if (err instanceof BudgetSyncNoMasterError) {
+    return new RelayApiError(409, "BUDGET_SYNC_NO_MASTER", "계좌 목록에 없는 계좌라 기준점을 맞출 수 없습니다 — 바뀐 것 없음");
+  }
+  // 하위 형을 먼저 본다(리뷰 WR-04) — 기준점 맞추기가 서버 예수금을 바꾼 뒤의 표 쓰기 실패는 「바뀐 것 없음」 이 아니다.
+  if (err instanceof BudgetSyncBaselineStoreError) {
+    return new RelayApiError(
+      503,
+      "BUDGET_SYNC_BASELINE_STORE_FAILED",
+      "서버 예수금은 바뀌었고 동기화는 켜지지 않았습니다 — 동기화 상태 표를 쓰지 못했습니다",
+    );
+  }
   if (err instanceof BudgetSyncStoreError) {
     return new RelayApiError(503, "BUDGET_SYNC_STORE_FAILED", "동기화 상태 표를 쓰지 못했습니다 — 바뀐 것 없음");
   }
@@ -680,7 +693,13 @@ export function createAdminRouter(deps: AdminApiDeps): Router {
     }
     const sync = budgetSyncRelayError(err);
     if (sync === null) return;
-    audit(adminEmail, route, dma, { rejected: sync.code }, err instanceof BudgetSyncBusyError ? { ...extra, reason: err.reason } : extra);
+    const more =
+      err instanceof BudgetSyncBusyError
+        ? { ...extra, reason: err.reason }
+        : err instanceof BudgetSyncBaselineStoreError
+          ? { ...extra, results: err.results.map((r) => `${r.server}:${r.outcome}`) } // 서버마다 무엇이 바뀌었는지 감사에 남긴다
+          : extra;
+    audit(adminEmail, route, dma, { rejected: sync.code }, more);
   }
 
   /**

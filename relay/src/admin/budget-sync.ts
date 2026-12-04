@@ -96,7 +96,7 @@ export type BudgetSyncDeps = {
   /** 서버 키 → 그 서버 파이프라인(admin · 기록기 · 관찰자). 운영 결선은 45-07 T2. */
   pipelines: { get(key: string): BudgetSyncPipelineLike | undefined };
   registry: { all(): { key: string; broker: DmaBroker; enabled: boolean }[] };
-  store: Pick<BudgetSyncStore, "ready" | "whenReady" | "all" | "get" | "upsert" | "notReadyForMs">;
+  store: Pick<BudgetSyncStore, "ready" | "whenReady" | "all" | "get" | "upsert" | "notReadyForMs" | "masterAccountNo">;
   sum: BudgetSyncSum;
   now?: () => number;
 };
@@ -169,6 +169,28 @@ export class BudgetSyncStoreError extends Error {
   constructor(message: string, options?: { cause?: unknown }) {
     super(message, options);
     this.name = "BudgetSyncStoreError";
+  }
+}
+
+/**
+ * 기준점 맞추기가 서버 예수금을 바꾼(op 6 이 나간) **뒤** 켬 표 쓰기에 실패했다(리뷰 WR-04) — 「바뀐 것 없음」 이 아니다. `results` 는 그때
+ * 서버마다 결과 칩. 경로 503 `BUDGET_SYNC_BASELINE_STORE_FAILED`(「서버 예수금은 바뀌었고 동기화는 켜지지 않았다」 · 45-17).
+ * `BudgetSyncStoreError` 의 하위 형이라 그 형으로 가르는 기존 자리도 503 으로 남는다 — 경로는 이 형을 먼저 본다.
+ */
+export class BudgetSyncBaselineStoreError extends BudgetSyncStoreError {
+  readonly results: AdminServerResult[];
+  constructor(message: string, results: AdminServerResult[], options?: { cause?: unknown }) {
+    super(message, options);
+    this.name = "BudgetSyncBaselineStoreError";
+    this.results = results;
+  }
+}
+
+/** 기준점 맞추기 대상 계좌가 계좌 마스터(`dma_accounts`)에 없다 — 아무 서버에도 보내지 않았다. 경로 409 `BUDGET_SYNC_NO_MASTER`(리뷰 WR-04). */
+export class BudgetSyncNoMasterError extends Error {
+  constructor() {
+    super("[budget-sync] 계좌 마스터에 없는 계좌 — 기준점 맞추기 거절");
+    this.name = "BudgetSyncNoMasterError";
   }
 }
 
@@ -592,7 +614,9 @@ export class BudgetSync {
    * 한다 · 확정 위치 쌍 null 은 `journal` — 옛 epoch 의 seq 를 새 epoch 위치로 찍지 않는다) (4) 서버마다 op 6 → op 6 ok 서버끼리
    * 서로의 확정 위치 쌍(한 번 읽음)으로 위치 설정(`#sendAdjust` 로만 · 증감 0) (5) ok(op 6 · 받은 위치 설정 모두 ok) 서버 = members.
    *
-   * 켬 표 쓰기에 실패하면 켜지지 않은 것이다(메모리 · 덮개 그대로 · `BudgetSyncStoreError`). 이미 나간 op 6 · 위치 설정은 해가 없다 —
+   * op 6 전에 계좌 마스터 행을 본다 — 없으면 `BudgetSyncNoMasterError`(보낸 것 없음) · 조회 실패는 `BudgetSyncStoreError`(보낸 것 없음)
+   * (리뷰 WR-04). 켬 표 쓰기에 실패하면 켜지지 않은 것이다(메모리 · 덮개 그대로 · `BudgetSyncBaselineStoreError` — 서버 예수금은 이미
+   * 바뀌었다는 뜻 · 결과 칩을 싣는다). 이미 나간 op 6 · 위치 설정은 해가 없다 —
    * 시작 모드가 off · paused · stopped 면 값만 같아지고 위치만 찍힌 채 모드가 그대로라 전달 0 이고, 다시 누르면 위치를 덮어쓴다.
    * 단 이미 on 이던 계좌는 옛 members 로 전달을 이으면 이번에 op 6 이 실패한 옛 참여 서버에서 밀린 증감이 고른 값 위에 한 번 더
    * 들어갈 수 있어 `relay_error` 로 멈춘다(덮개 · 표에도 써 본다).
@@ -654,6 +678,18 @@ export class BudgetSync {
     },
   ): Promise<{ results: AdminServerResult[] }> {
     const { key, account, startRow, wasOn, set } = c;
+    // 리뷰 WR-04 — 켬은 표(`dma_accounts` FK)에 써야 끝나는 절차다. op 6 을 보내기 전에 마스터 행이 있는지 보고(서버에만 있는 계좌면
+    // 아무것도 보내지 않고 409), 표에 쓸 계좌번호는 마스터 원문으로 정한다. 조회 실패도 보내기 전이라 「바뀐 것 없음」 503 이 참이다.
+    let master: string | null;
+    try {
+      master = await this.#deps.store.masterAccountNo(broker, accountNo);
+    } catch (err) {
+      throw new BudgetSyncStoreError("[budget-sync] 기준점 맞추기 — 계좌 마스터 조회 실패(보낸 것 없음)", { cause: err });
+    }
+    if (master === null) {
+      logger.warn({ broker, account }, "[budget-sync] 기준점 맞추기 — 계좌 마스터에 없는 계좌 · 보내지 않는다");
+      throw new BudgetSyncNoMasterError();
+    }
     // 리뷰 WR-53 — 화면이 「서버 값 고르기」 로 고른 값이면 `basis`(그 서버 · 그때 값)가 온다. 계좌 단위 쓰기 게이트 ④ 와 같은 대조로
     // 그 서버의 새 87 예수금이 그 값과 같아야 보낸다 — 시트를 연 뒤의 체결 손익을 옛 값으로 되감지 않게(다르면 `basis_changed` →
     // 409 BUDGET_SYNC_BUSY · op 6 0건). 모드와 상관없이 본다(게이트 ④ 는 켜진 계좌에만이지만 기준점은 시작 전 계좌도 덮는다).
@@ -698,7 +734,7 @@ export class BudgetSync {
     }
     const next: BudgetSyncRow = {
       broker,
-      accountNo: startRow?.accountNo ?? accountNo,
+      accountNo: master,
       mode: "on",
       members,
       stopReasons: [],
@@ -716,9 +752,9 @@ export class BudgetSync {
       }
       logger.error(
         { broker, account, wasOn, members, err: String(err) },
-        "[budget-sync] 기준점 맞추기 — 켬 표 쓰기 실패 · 켜지 않는다",
+        "[budget-sync] 기준점 맞추기 — 서버 예수금은 바뀜 · 켬 표 쓰기 실패 · 켜지 않는다",
       );
-      throw new BudgetSyncStoreError("[budget-sync] 기준점 맞추기 켬 표 쓰기 실패", { cause: err });
+      throw new BudgetSyncBaselineStoreError("[budget-sync] 기준점 맞추기 — 서버 예수금은 바뀌고 켬 표 쓰기 실패", results, { cause: err });
     }
     // 쓰기 성공 뒤에만 — 메모리(저장소 행)는 켜졌고, 그 계좌의 덮개 멈춤을 지운다(지우지 않으면 modeOf 가 stopped 로 남는다).
     this.#autoStopped.delete(key);

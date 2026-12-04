@@ -150,6 +150,34 @@ export class BudgetSyncStore {
     this.#rows.set(budgetSyncKey(row.broker, row.accountNo), copyRow(row));
   }
 
+  /**
+   * 계좌 마스터(`dma_accounts`) 원문 계좌번호 — 그 증권사 마스터 행 중 `budgetSyncKey` 가 같은 행의 `account_no`, 없으면 null(리뷰 WR-04
+   * — 기준점 맞추기가 op 6 을 보내기 **전에** 표에 쓸 수 있는 계좌인지 본다 · 표 FK 가 이 원문을 요구한다). 조회 실패는 reject
+   * (호출자가 아무것도 보내지 않고 거절한다). 메모리에 두지 않는다 — 기준점 맞추기 때만 부르는 드문 조회다.
+   */
+  async masterAccountNo(broker: DmaBroker, accountNo: string): Promise<string | null> {
+    const key = budgetSyncKey(broker, accountNo);
+    let data: unknown = null;
+    let failure: unknown = null;
+    try {
+      const out = await this.#supabase.from("dma_accounts").select("account_no").eq("broker", broker);
+      if (out.error) failure = out.error;
+      else data = out.data;
+    } catch (err) {
+      failure = err;
+    }
+    if (failure !== null) {
+      const pgError = safePgError(failure);
+      logger.error({ broker, account: maskAccountNo(accountNo), pgError }, "[budget-sync] 계좌 마스터 조회 실패");
+      throw new Error(`[budget-sync] dma_accounts 조회 실패${pgError.code ? ` (${pgError.code})` : ""}`);
+    }
+    for (const r of Array.isArray(data) ? data : []) {
+      const raw = (r as { account_no?: unknown } | null)?.account_no;
+      if (typeof raw === "string" && raw !== "" && budgetSyncKey(broker, raw) === key) return raw;
+    }
+    return null;
+  }
+
   /** 재시도 타이머를 지우고 이후 적재를 멈춘다. */
   close(): void {
     this.#closed = true;

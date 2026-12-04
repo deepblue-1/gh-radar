@@ -226,6 +226,9 @@ function memStore(rows: BudgetSyncRow[]) {
     get: (broker: DmaBroker, accountNo: string): BudgetSyncRow | undefined => map.get(budgetSyncKey(broker, accountNo)),
     upsert,
     notReadyForMs: (): number | null => null,
+    // 계좌 마스터(리뷰 WR-04) — 시험 계좌는 마스터에 있다(행이 있으면 그 원문 · 없으면 받은 값)
+    masterAccountNo: async (broker: DmaBroker, accountNo: string): Promise<string | null> =>
+      map.get(budgetSyncKey(broker, accountNo))?.accountNo ?? accountNo,
   };
 }
 

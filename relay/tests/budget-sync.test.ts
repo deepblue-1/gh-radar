@@ -21,7 +21,9 @@ import {
   BUDGET_SYNC_RETRY_MAX_ATTEMPTS,
   BUDGET_SYNC_RETRY_MAX_MS,
   BudgetSync,
+  BudgetSyncBaselineStoreError,
   BudgetSyncBusyError,
+  BudgetSyncNoMasterError,
   BudgetSyncNotOnError,
   BudgetSyncStoreError,
   budgetSyncGateCodeOf,
@@ -125,7 +127,8 @@ function onRow(over: Partial<BudgetSyncRow> = {}): BudgetSyncRow {
 /** 저장소 대역 — 실제 계약(성공 뒤에만 메모리 교체 · 실패면 reject)을 흉내 낸다. */
 function fakeStore(rows: BudgetSyncRow[] = [], ready = true) {
   const map = new Map<string, BudgetSyncRow>(rows.map((r) => [budgetSyncKey(r.broker, r.accountNo), r]));
-  const state = { ready, failUpsert: false, holdUpsert: null as null | Promise<void> };
+  /** `master` — undefined = 행 원문(없으면 받은 값) · null = 마스터에 없음 · "fail" = 조회 실패(리뷰 WR-04). */
+  const state = { ready, failUpsert: false, holdUpsert: null as null | Promise<void>, master: undefined as string | null | "fail" | undefined };
   let resolveReady: () => void = () => undefined;
   const readyPromise = new Promise<void>((resolve) => {
     resolveReady = resolve;
@@ -152,6 +155,11 @@ function fakeStore(rows: BudgetSyncRow[] = [], ready = true) {
     all: (): BudgetSyncRow[] => [...map.values()],
     get: (broker: DmaBroker, accountNo: string): BudgetSyncRow | undefined => map.get(budgetSyncKey(broker, accountNo)),
     notReadyForMs: (): number | null => (state.ready ? null : 0),
+    masterAccountNo: vi.fn(async (broker: DmaBroker, accountNo: string): Promise<string | null> => {
+      if (state.master === "fail") throw new Error("dma_accounts 조회 실패");
+      if (state.master !== undefined) return state.master;
+      return map.get(budgetSyncKey(broker, accountNo))?.accountNo ?? accountNo;
+    }),
   };
 }
 
@@ -1921,6 +1929,22 @@ describe("BudgetSyncStore", () => {
     expect(warnSpy).toHaveBeenCalledTimes(1);
   });
 
+  it("리뷰 WR-04 — masterAccountNo: 그 증권사 마스터 행 중 budgetSyncKey 가 같은 원문 · 없으면 null · 조회 오류는 reject(계좌번호 로그 없음)", async () => {
+    const rows = [{ account_no: "377-28502-101" }, { account_no: "55550000111" }];
+    let error: unknown = null;
+    const eq = vi.fn((_col: string, _val: string) => Promise.resolve({ data: error === null ? rows : null, error }));
+    const from = vi.fn((_table: string) => ({ select: (_cols: string) => ({ eq }) }));
+    const store = new BudgetSyncStore({ supabase: { from } as unknown as SupabaseClient });
+    expect(await store.masterAccountNo("KB", ACCT)).toBe("377-28502-101");
+    expect(from).toHaveBeenCalledWith("dma_accounts");
+    expect(eq).toHaveBeenCalledWith("broker", "KB");
+    expect(await store.masterAccountNo("KB", "99990000111")).toBeNull();
+    error = { code: "57014", message: "canceling statement due to statement timeout" };
+    const errorSpy = vi.spyOn(logger, "error").mockImplementation((() => undefined) as never);
+    await expect(store.masterAccountNo("KB", ACCT)).rejects.toThrow("dma_accounts 조회 실패");
+    expect(JSON.stringify(errorSpy.mock.calls)).not.toContain(ACCT);
+  });
+
   it("upsert — 성공 뒤에만 메모리 교체(onConflict broker,account_no · snake_case) · 실패면 reject 하고 메모리 불변", async () => {
     const db = fakeSupabase();
     db.selects.push({ data: [DB_ROW], error: null });
@@ -2389,6 +2413,32 @@ describe("BudgetSync — P45 게이트 · 기준점 · 멈춤(45-16)", () => {
     expect(h.sync.modeOf("KB", ACCT)).toBe("on");
   });
 
+  it("리뷰 WR-04 — 계좌 마스터에 없는 계좌(서버에만 있는 계좌) → BudgetSyncNoMasterError · op 6 · op 11 0건 · upsert 0", async () => {
+    const h = await board({ rows: [] });
+    h.store.state.master = null;
+    vi.spyOn(logger, "warn").mockImplementation((() => undefined) as never);
+    await expect(h.sync.baseline("KB", ACCT, { budgetKrw: BASE_KRW, registered: REG, by: BY })).rejects.toBeInstanceOf(BudgetSyncNoMasterError);
+    for (const k of REG) expect(h.pipe(k).admin.command).not.toHaveBeenCalled();
+    expect(h.store.upsert).not.toHaveBeenCalled();
+  });
+
+  it("리뷰 WR-04 — 마스터 조회 실패 → BudgetSyncStoreError(하위 형 아님 · 보낸 것 없음) · op 0건", async () => {
+    const h = await board({ rows: [] });
+    h.store.state.master = "fail";
+    const err = await h.sync.baseline("KB", ACCT, { budgetKrw: BASE_KRW, registered: REG, by: BY }).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(BudgetSyncStoreError);
+    expect(err).not.toBeInstanceOf(BudgetSyncBaselineStoreError);
+    for (const k of REG) expect(h.pipe(k).admin.command).not.toHaveBeenCalled();
+  });
+
+  it("리뷰 WR-04 — 켬 행의 계좌번호는 마스터 원문(경로 값이 아니라 FK 가 요구하는 문자열)", async () => {
+    const h = await board({ rows: [] });
+    h.store.state.master = "3772850-2101";
+    await h.sync.baseline("KB", ACCT, { budgetKrw: BASE_KRW, registered: REG, by: BY });
+    expect(h.store.upsert.mock.calls[0]?.[0]).toMatchObject({ accountNo: "3772850-2101", mode: "on" });
+    expect(h.store.masterAccountNo).toHaveBeenCalledWith("KB", ACCT);
+  });
+
   it("baseline — budgetKrw 0 은 받지 않는다(RangeError · op 0건)", async () => {
     const h = await board({ rows: [] });
     await expect(h.sync.baseline("KB", ACCT, { budgetKrw: 0, registered: REG, by: BY })).rejects.toBeInstanceOf(RangeError);
@@ -2467,6 +2517,9 @@ describe("BudgetSync — P45 게이트 · 기준점 · 멈춤(45-16)", () => {
     h.store.state.failUpsert = true;
     const err = await h.sync.baseline("KB", ACCT, { budgetKrw: BASE_KRW, registered: REG, by: BY }).catch((e: unknown) => e);
     expect(err).toBeInstanceOf(BudgetSyncStoreError);
+    // 리뷰 WR-04 — op 6 이 나간 뒤라 「바뀐 것 없음」 형이 아니라 하위 형 · 서버마다 결과를 싣는다
+    expect(err).toBeInstanceOf(BudgetSyncBaselineStoreError);
+    expect((err as BudgetSyncBaselineStoreError).results.map((r) => `${r.server}:${r.outcome}`)).toEqual(["KB120:ok", "KB117:ok"]);
     expect((err as Error).cause).toBeInstanceOf(Error);
     expect(h.sync.modeOf("KB", ACCT)).toBe("off");
     expect(h.sync.states()?.[ACCT_KEY]?.mode).toBe("off");

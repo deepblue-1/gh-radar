@@ -88,7 +88,9 @@ import { AppAccess } from "../src/access/app-access.js";
 import { AdminConn } from "../src/admin/admin-conn.js";
 import { createAdminRouter, newerLiveBudget, type AdminApiDeps } from "../src/admin/admin-api.js";
 import {
+  BudgetSyncBaselineStoreError,
   BudgetSyncBusyError,
+  BudgetSyncNoMasterError,
   BudgetSyncNotOnError,
   BudgetSyncStoreError,
   type BudgetSync,
@@ -2915,6 +2917,32 @@ describe("P45 계좌 단위 예수금 · 기준점 · 멈춤 경로 (45-17)", ()
     const busy = await call(h, "POST", `${BASE}/budget-sync/baseline`, { budgetKrw: 1, registered: ["KB120"], basis });
     expect(busy.status).toBe(409);
     expect(await codeOf(busy)).toBe("BUDGET_SYNC_BUSY");
+  });
+
+  it("리뷰 WR-04 — baseline 이 서버 예수금을 바꾼 뒤 표 쓰기 실패 → 503 BUDGET_SYNC_BASELINE_STORE_FAILED(「바뀐 것 없음」 아님 · 감사에 결과) · 마스터 없음 → 409 BUDGET_SYNC_NO_MASTER", async () => {
+    let baseline: SyncDouble["baseline"] = () => Promise.resolve({ results: [] });
+    const sync = syncDouble({ baseline: (...a) => baseline(...a) });
+    h = await seeded({ budgetSync: sync });
+    baseline = () =>
+      Promise.reject(
+        new BudgetSyncBaselineStoreError("upsert 실패 — 비밀 원문", [
+          { server: "KB120", outcome: "ok" },
+          { server: "KB117", outcome: "offline" },
+        ]),
+      );
+    const res = await call(h, "POST", `${BASE}/budget-sync/baseline`, { budgetKrw: 1, registered: ["KB120"] });
+    expect(res.status).toBe(503);
+    const body = (await res.json()) as { error: { code: string; message: string } };
+    expect(body.error.code).toBe("BUDGET_SYNC_BASELINE_STORE_FAILED");
+    expect(body.error.message).toContain("서버 예수금은 바뀌었고");
+    expect(body.error.message).not.toContain("바뀐 것 없음");
+    expect(body.error.message).not.toContain("비밀 원문");
+    expect(auditLines().at(-1)).toMatchObject({ rejected: "BUDGET_SYNC_BASELINE_STORE_FAILED", results: ["KB120:ok", "KB117:offline"] });
+
+    baseline = () => Promise.reject(new BudgetSyncNoMasterError());
+    const none = await call(h, "POST", `${BASE}/budget-sync/baseline`, { budgetKrw: 1, registered: ["KB120"] });
+    expect(none.status).toBe(409);
+    expect(await codeOf(none)).toBe("BUDGET_SYNC_NO_MASTER");
   });
 
   it("Y6 POST …/budget-sync/pause {} → 200 { ok: true } · NOT_ON 409 · STORE_FAILED 503 · booting NOT_READY 409 · 추가 키 400", async () => {
