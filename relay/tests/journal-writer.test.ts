@@ -48,6 +48,8 @@ function fakeDb(
     rowsOf?: (events: JournalApplyEvent[]) => unknown[];
     /** 적용 RPC 반환 `errors`(투영 실패 · 포이즌 격리) — 19-REVIEW WR-05. */
     errorsOf?: (events: JournalApplyEvent[]) => Array<{ seq: number; error: string }>;
+    /** 이전 확정 epoch 조회(`dma_journal_events` — 리뷰 WR-06) 응답. 기본 행 없음 · "throw" 면 예외. */
+    prevEpoch?: CursorResponse | "throw";
   } = {},
 ) {
   const calls: RpcCall[] = [];
@@ -56,6 +58,8 @@ function fakeDb(
   let active = 0;
   let maxActive = 0;
   const cursorQueries: Array<{ table: string; cols: string; col: string; val: string }> = [];
+  /** 이전 epoch 조회 — 걸린 조건을 모은다(리뷰 WR-06). */
+  const prevQueries: Array<Record<string, unknown>> = [];
 
   const okResult = (events: JournalApplyEvent[]) => ({
     data: {
@@ -86,16 +90,35 @@ function fakeDb(
         active -= 1;
       }
     },
-    from: (table: string) => ({
-      select: (cols: string) => ({
-        eq: (col: string, val: string) => ({
+    from: (table: string) => {
+      if (table === "dma_journal_events") {
+        const q: Record<string, unknown> = {};
+        const chain = {
+          select: (cols: string) => ((q.select = cols), chain),
+          eq: (col: string, val: unknown) => ((q[`eq.${col}`] = val), chain),
+          neq: (col: string, val: unknown) => ((q[`neq.${col}`] = val), chain),
+          gte: (col: string, val: unknown) => ((q[`gte.${col}`] = val), chain),
+          order: (col: string, o: { ascending: boolean }) => ((q.order = `${col}.${o.ascending ? "asc" : "desc"}`), chain),
+          limit: (n: number) => ((q.limit = n), chain),
           maybeSingle: () => {
-            cursorQueries.push({ table, cols, col, val });
-            return Promise.resolve(opts.cursor ?? { data: null, error: null });
+            prevQueries.push(q);
+            if (opts.prevEpoch === "throw") return Promise.reject(new Error("fetch failed"));
+            return Promise.resolve(opts.prevEpoch ?? { data: null, error: null });
           },
+        };
+        return chain;
+      }
+      return {
+        select: (cols: string) => ({
+          eq: (col: string, val: string) => ({
+            maybeSingle: () => {
+              cursorQueries.push({ table, cols, col, val });
+              return Promise.resolve(opts.cursor ?? { data: null, error: null });
+            },
+          }),
         }),
-      }),
-    }),
+      };
+    },
   } as unknown as SupabaseClient;
 
   return {
@@ -103,6 +126,7 @@ function fakeDb(
     calls,
     script,
     cursorQueries,
+    prevQueries,
     get maxActive() {
       return maxActive;
     },
@@ -1013,6 +1037,54 @@ describe("Phase 45 — committed 이벤트 · 확정 위치 한 쌍 · position 
     db.release();
     await flush();
     expect(w.previousEpoch()).toBe(E1);
+  });
+
+  it("리뷰 WR-06 — 재시작 때 커서가 이미 E2(전환을 이 프로세스가 못 봄) → DB 의 가장 최근 E 행 epoch E1 을 이전 표지로 · 조회 조건", async () => {
+    vi.setSystemTime(new Date("2026-12-04T03:00:00.000Z"));
+    const db = fakeDb({ ...cursorOf(E2, 7), prevEpoch: { data: { journal_epoch: E1 }, error: null } });
+    const w = make(db);
+    await w.readCursor();
+    expect(w.committedPosition()).toEqual({ epoch: E2, seq: 7 });
+    expect(w.previousEpoch()).toBe(E1);
+    expect(db.prevQueries).toEqual([
+      {
+        select: "journal_epoch",
+        "eq.gateway": GATEWAY,
+        "eq.notice_type": "E",
+        "neq.journal_epoch": E2,
+        "gte.trade_date": "2026-11-20",
+        order: "gw_time.desc",
+        limit: 1,
+      },
+    ]);
+    // 그 뒤 이 프로세스가 본 전환이 표지를 바꾼다(E2 → E3 첫 커밋 → E2)
+    w.beginEpoch(E3, { resync: false, headSeq: 0 });
+    w.push([fill(1)]);
+    await flush();
+    expect(w.previousEpoch()).toBe(E2);
+  });
+
+  it("리뷰 WR-06 — 이전 epoch 조회 오류 · 예외 · 행 없음 → 표지 null(종전) · 커서 적재는 그대로 · warn", async () => {
+    const warn = vi.spyOn(logger, "warn").mockImplementation((() => undefined) as never);
+    for (const prevEpoch of [{ data: null, error: PG_ERROR }, "throw" as const, { data: null, error: null }]) {
+      const w = make(fakeDb({ ...cursorOf(E2, 7), prevEpoch }));
+      await expect(w.readCursor()).resolves.toEqual({ epoch: E2, lastSeq: 7 });
+      expect(w.committedPosition()).toEqual({ epoch: E2, seq: 7 });
+      expect(w.previousEpoch()).toBeNull();
+    }
+    expect(warn).toHaveBeenCalledTimes(2);
+    expect(JSON.stringify(warn.mock.calls)).not.toContain("SECRET-ROW-VALUE");
+  });
+
+  it("리뷰 WR-06 — 전략 스트림 커서 적재는 이전 epoch 를 조회하지 않는다 · 커서 없음도 조회하지 않는다", async () => {
+    const db = fakeDb({ cursor: { data: { strategy_journal_epoch: E2, strategy_last_seq: 3 }, error: null } });
+    const sw = createStrategyWriter({ supabase: db.supabase, gateway: GATEWAY });
+    await sw.readCursor();
+    sw.close();
+    const empty = fakeDb({ cursor: { data: null, error: null } });
+    await make(empty).readCursor();
+    expect(db.prevQueries).toEqual([]);
+    expect(empty.prevQueries).toEqual([]);
   });
 
   it("P45-W11 previousEpoch — 재시작(새 기록기 · E1 커밋 0건): 커서 E1 → beginEpoch(E2) → 첫 E2 커밋 → E1", async () => {

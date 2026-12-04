@@ -61,6 +61,12 @@ import type { JournalCursor, JournalPushResult, JournalRecord, JournalWriterHeal
 /** 적용 RPC 1회당 최대 레코드 수. */
 export const JOURNAL_BATCH_SIZE = 200;
 
+/**
+ * 부팅 때 이전 확정 epoch 를 DB 에서 되살릴 때 보는 기간(일 · 리뷰 WR-06) — 그 게이트웨이의 체결(E) 행 중 지금 커서 epoch 가 아닌
+ * 가장 최근 행의 epoch. 체결 부분 인덱스(`idx_dma_journal_events_fill_day` — trade_date 선두)로 이 기간만 훑는다.
+ */
+export const PREVIOUS_EPOCH_LOOKBACK_DAYS = 14;
+
 /** 큐 상한(레코드). 넘으면 `overflow` — e2-micro 메모리 방어(T-19-09). */
 export const JOURNAL_MAX_QUEUE = 5_000;
 
@@ -351,6 +357,10 @@ export class JournalWriter<R extends { seq: number } = JournalRecord, Out = Jour
    * 지금 확정 쌍 바로 앞에 확정됐던 epoch 이름 — `committedPosition()` 이 값을 줄 때만, 아니면 null.
    * 출처 epoch 변경 절차(45-06)가 대상의 옛 꼬리 위치를 찾는 이름표 — seq 는 싣지 않는다(쌍은 `committedPosition()` 뿐).
    * 부팅 커서의 epoch 도 이전 epoch 가 될 수 있어 relay 재시작 뒤에도 남는다. 커밋 없이 지나간 epoch 는 표지가 되지 않는다.
+   *
+   * 리뷰 WR-06 — 이 프로세스가 epoch 전환을 보지 못한 채 재시작되면(커서가 이미 새 epoch) 메모리 표지가 없다. 그래서 주문 스트림은
+   * `readCursor` 가 DB 에서 한 번 되살린다(`#lookupPreviousEpoch` — 지금 커서 epoch 가 아닌 가장 최근 **체결** 행의 epoch). 체결이
+   * 없던 epoch 는 건너뛰지만 건너뛴 epoch 에는 전달할 체결이 없으니 꼬리 합산 결과가 같다. 모르면 null(종전 — 「위치 없음」 멈춤).
    */
   previousEpoch(): string | null {
     return this.committedPosition() === null ? null : this.#previousAppliedEpoch;
@@ -404,6 +414,11 @@ export class JournalWriter<R extends { seq: number } = JournalRecord, Out = Jour
       return { epoch: "", lastSeq: 0 };
     }
     const lastSeq = Number(data[seqCol] ?? 0);
+    // 이전 확정 epoch 되살리기(리뷰 WR-06) — 주문 스트림(체결 원천)만 · 메모리 표지가 없을 때만 · 실패해도 커서 적재는 이어간다.
+    if (this.#previousAppliedEpoch === null && this.#stream.fillAccountOf !== undefined) {
+      const prev = await this.#lookupPreviousEpoch(rowEpoch);
+      if (prev !== null && this.#previousAppliedEpoch === null) this.#previousAppliedEpoch = prev;
+    }
     const before = this.committedPosition();
     this.#epoch = rowEpoch;
     this.#lastReceivedSeq = lastSeq;
@@ -411,6 +426,38 @@ export class JournalWriter<R extends { seq: number } = JournalRecord, Out = Jour
     logger.info({ gateway: this.#gateway, stream, epoch: rowEpoch, lastSeq }, "[journal] 커서 적재");
     this.#emitPositionIfChanged(before);
     return { epoch: rowEpoch, lastSeq };
+  }
+
+  /**
+   * 그 게이트웨이 체결(E) 행 중 epoch 가 `current` 가 아닌 가장 최근 행(gw_time)의 epoch — `PREVIOUS_EPOCH_LOOKBACK_DAYS` 안에서만
+   * (리뷰 WR-06). 게이트웨이 저널은 한 번에 한 epoch 라 그 epoch 가 `current` 바로 앞의 「체결 있던」 epoch 다. 없음 · 조회 실패 ·
+   * 형식 밖 값은 null(warn 1줄 · reject 하지 않는다 — 커서 적재를 막지 않는다).
+   */
+  async #lookupPreviousEpoch(current: string): Promise<string | null> {
+    const since = new Date(Date.now() - PREVIOUS_EPOCH_LOOKBACK_DAYS * 86_400_000).toISOString().slice(0, 10);
+    try {
+      const { data, error } = await this.#supabase
+        .from("dma_journal_events")
+        .select("journal_epoch")
+        .eq("gateway", this.#gateway)
+        .eq("notice_type", "E")
+        .neq("journal_epoch", current)
+        .gte("trade_date", since)
+        .order("gw_time", { ascending: false })
+        .limit(1)
+        .maybeSingle<{ journal_epoch: unknown }>();
+      if (error) {
+        logger.warn({ gateway: this.#gateway, pgError: safePgError(error) }, "[journal] 이전 epoch 조회 실패 — 모르는 채로 둔다");
+        return null;
+      }
+      const epoch = data?.journal_epoch;
+      if (typeof epoch !== "string" || epoch === "" || epoch === current) return null;
+      logger.info({ gateway: this.#gateway, epoch: current, previousEpoch: epoch }, "[journal] 이전 확정 epoch 를 DB 에서 되살림");
+      return epoch;
+    } catch (err) {
+      logger.warn({ gateway: this.#gateway, pgError: safePgError(err) }, "[journal] 이전 epoch 조회 예외 — 모르는 채로 둔다");
+      return null;
+    }
   }
 
   /**
