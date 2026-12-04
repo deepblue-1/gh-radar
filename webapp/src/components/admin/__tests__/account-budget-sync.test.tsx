@@ -466,6 +466,16 @@ describe('② 패널 — 열기 · 고르기', () => {
     expect(panel()).toHaveTextContent('고른 값으로 세 서버의 예수금을 맞추고, 지금부터의 체결만 서로 전달해요.');
   });
 
+  it('(IN-55) 설명의 서버 수는 붙어 있는 서버만 — 세 서버 중 KB121 끊김 → 두 서버 · 두 서버 중 KB117 끊김 → 한 서버', () => {
+    const { unmount } = renderOff({ KB120: ORDER, KB117: LOWER, KB121: ORDER }, { offline: ['KB121'] });
+    openPanel();
+    expect(panel()).toHaveTextContent('고른 값으로 두 서버의 예수금을 맞추고, 지금부터의 체결만 서로 전달해요.');
+    unmount();
+    renderOff({ KB120: ORDER, KB117: LOWER }, { offline: ['KB117'] });
+    openPanel();
+    expect(panel()).toHaveTextContent('고른 값으로 한 서버의 예수금을 맞추고, 지금부터의 체결만 서로 전달해요.');
+  });
+
   it('「기준점 맞추고 다시 켜기」 도 같은 패널(제목 「기준점 맞추기」)', () => {
     renderBlock(
       master(['KB120', 'KB117']),

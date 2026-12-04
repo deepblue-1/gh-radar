@@ -67,8 +67,8 @@ const won = (krw: number) => `${KO_NUM.format(krw)}원`;
 /** 여러 서버 키 — 「KB117 · KB121」(조사는 마지막 키로). */
 const keysText = (keys: readonly string[]) => keys.join(" · ");
 const lastKey = (keys: readonly string[]) => keys[keys.length - 1] ?? "";
-/** 패널 설명의 서버 수 낱말(재량 13). */
-const COUNT_WORD: Readonly<Record<number, string>> = { 2: "두", 3: "세", 4: "네", 5: "다섯" };
+/** 패널 설명의 서버 수 낱말(재량 13 · IN-55 붙어 있는 서버가 하나뿐이면 「한」). */
+const COUNT_WORD: Readonly<Record<number, string>> = { 1: "한", 2: "두", 3: "세", 4: "네", 5: "다섯" };
 
 export const ACCOUNT_BUDGET_SYNC_TEXT = {
   title: "서버 간 동기화",
@@ -110,7 +110,7 @@ export const ACCOUNT_BUDGET_SYNC_TEXT = {
   pauseFailed: "멈추지 못했어요 — 다시 눌러 주세요",
   // ── ② 「기준점 맞추기」 패널 ──
   panelTitle: "기준점 맞추기",
-  /** 설명 — 등록 서버 수에 따라 두 · 세 · 네(재량 13). */
+  /** 설명 — 실제로 맞춰지는(붙어 있는) 서버 수에 따라 한 · 두 · 세 · 네(재량 13 · IN-55). */
   panelDesc: (count: number) =>
     `고른 값으로 ${COUNT_WORD[count] ?? String(count)} 서버의 예수금을 맞추고, 지금부터의 체결만 서로 전달해요.`,
   optionsLabel: "맞출 값",
@@ -430,7 +430,8 @@ function BaselinePanel({
       className="flex flex-col gap-2 rounded-[12px] border border-[var(--border-subtle)] p-3 outline-none"
     >
       <p className="text-[13px] leading-[1.5] font-semibold text-[var(--fg)]">{T.panelTitle}</p>
-      <p className={NOTE_LINE}>{T.panelDesc(servers.length)}</p>
+      {/* IN-55 — 「서버 연결 안 됨」 서버는 맞춰지지 않는다(결과 offline) · 붙어 있는 서버만 센다. 하나도 없으면 등록 서버 수. */}
+      <p className={NOTE_LINE}>{T.panelDesc(servers.filter((s) => s.connected).length || servers.length)}</p>
 
       <div
         ref={groupRef}
