@@ -765,6 +765,48 @@ describe("BudgetSync — P45 전달(45-05)", () => {
     expect(h.store.upsert.mock.calls[0]?.[0]?.stopReasons).toEqual([{ kind: "same_epoch", servers: ["KB120", "KB117"] }]);
   });
 
+  it("리뷰 WR-07 — 사람 멈춤 뒤 늦게 온 86 code 14 는 paused 를 stopped 로 덮지 않는다(pausedAt 그대로 · 멈춤 쓰기 0)", async () => {
+    const h = base();
+    const admin = h.pipe("KB117").admin;
+    const late = deferred<AdminCommandOutcome>();
+    admin.command.mockReturnValueOnce(late.promise);
+    h.sum.mockResolvedValue(FILL);
+    ready120(h);
+    commit120(h);
+    await flush();
+    expect(admin.command).toHaveBeenCalledTimes(1);
+    await h.sync.pause("KB", ACCT, "admin@x");
+    late.resolve(result(14));
+    await flush();
+    expect(h.sync.modeOf("KB", ACCT)).toBe("paused");
+    expect(h.store.upsert).toHaveBeenCalledTimes(1); // 사람 멈춤 1건뿐
+    expect(h.store.upsert.mock.calls[0]?.[0]).toMatchObject({ mode: "paused" });
+  });
+
+  it("리뷰 WR-07 — 보낸 뒤 기준점 맞추기로 다시 켠 행(enabledAt 바뀜)은 늦은 86 code 15 로 멈추지 않는다", async () => {
+    const h = base();
+    const admin = h.pipe("KB117").admin;
+    const late = deferred<AdminCommandOutcome>();
+    admin.command.mockReturnValueOnce(late.promise);
+    h.sum.mockResolvedValue(FILL);
+    ready120(h);
+    commit120(h);
+    await flush();
+    await h.store.upsert(onRow({ enabledAt: "2026-12-04T01:00:00.000Z" })); // 다시 켬(다른 enabledAt)
+    h.store.upsert.mockClear();
+    late.resolve(result(15));
+    await flush();
+    expect(h.sync.modeOf("KB", ACCT)).toBe("on");
+    expect(h.store.upsert).not.toHaveBeenCalled();
+  });
+
+  it("리뷰 WR-07 — stopAccount(사람이 누른 절차의 기록)는 paused 계좌도 stopped 로 기록한다", async () => {
+    const h = make({ rows: [onRow({ mode: "paused", pausedAt: "2026-12-03T12:00:00.000Z" })] });
+    await h.sync.stopAccount("KB", ACCT, legacy("KB121"));
+    expect(h.sync.modeOf("KB", ACCT)).toBe("stopped");
+    expect(h.store.upsert.mock.calls[0]?.[0]).toMatchObject({ mode: "stopped", stopReasons: [legacy("KB121")] });
+  });
+
   it("code 16 → 멈춤 아님 · 다음 committed 에서 다시 보낸다", async () => {
     const h = base();
     const admin = h.pipe("KB117").admin;

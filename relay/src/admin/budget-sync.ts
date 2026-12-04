@@ -447,7 +447,7 @@ export class BudgetSync {
    * 쓰기 실패해도 reject 하지 않는다 — 덮개로 멈춘 채 두고 error 로그(계좌 마스킹).
    */
   stopAccount(broker: DmaBroker, accountNo: string, reason: AdminBudgetSyncStopReason): Promise<void> {
-    return this.#stop(broker, accountNo, this.#effectiveRow(broker, accountNo) ?? null, reason);
+    return this.#stop(broker, accountNo, this.#effectiveRow(broker, accountNo) ?? null, reason, { allowPaused: true });
   }
 
   /**
@@ -550,7 +550,9 @@ export class BudgetSync {
     const legacyServers = set.attached.filter((k) => this.#live(k)?.journalEpoch === null);
     if (legacyServers.length > 0) {
       for (const k of legacyServers) {
-        await this.#stop(broker, accountNo, this.#effectiveRow(broker, accountNo) ?? null, { kind: "legacy_server", servers: [k] });
+        await this.#stop(broker, accountNo, this.#effectiveRow(broker, accountNo) ?? null, { kind: "legacy_server", servers: [k] }, {
+          allowPaused: true, // 사람이 누른 기준점 맞추기 — 멈춘 계좌라도 왜 켜지지 않았는지를 이유로 남긴다
+        });
       }
       logger.warn({ broker, account, servers: legacyServers }, "[budget-sync] 기준점 맞추기 — 옛 빌드 서버가 그 계좌를 가져 켜지 않고 멈춤");
       return { results: [] };
@@ -904,10 +906,32 @@ export class BudgetSync {
   /**
    * 멈춤 기록 — 이유를 (kind, servers) 로 겹치지 않게 더하고 `mode: "stopped"` 로 표에 쓴다(행이 없으면 `members: []` 새 행).
    * 쓰기 전에 덮개를 동기로 세우고, 성공하면 걷고, 실패하면 남긴 채 error 로그(계좌 마스킹). reject 하지 않는다.
+   *
+   * 바탕 행은 지금 행(덮개 → 저장소)이고 없을 때만 `row` 다(작업이 들고 있던 옛 사본으로 덮지 않는다 · 리뷰 WR-07). 지금 행이
+   * 사람 멈춤(paused)이면 저절로 멈춤으로 덮지 않는다 — 멈춤 전에 나간 op 11 의 늦은 86 · 늦은 작업이 `pausedAt` 의 뜻을 바꾸지
+   * 않게(`allowPaused` = 사람이 누른 기준점 맞추기 · `stopAccount` 만). `enabledAt` 을 주면(늦은 86) 지금 행의 `enabledAt` 이 그
+   * 값과 같을 때만 멈춘다 — 그 사이 기준점 맞추기로 다시 켠 행을 옛 결과로 멈추지 않는다.
    */
-  #stop(broker: DmaBroker, accountNo: string, row: BudgetSyncRow | null, reason: AdminBudgetSyncStopReason): Promise<void> {
+  #stop(
+    broker: DmaBroker,
+    accountNo: string,
+    row: BudgetSyncRow | null,
+    reason: AdminBudgetSyncStopReason,
+    opts: { allowPaused?: boolean; enabledAt?: string | null } = {},
+  ): Promise<void> {
     const key = budgetSyncKey(broker, accountNo);
-    const base = this.#autoStopped.get(key) ?? row;
+    const base = this.#effectiveRow(broker, accountNo) ?? row;
+    if (base?.mode === "paused" && opts.allowPaused !== true) {
+      logger.info({ broker, account: maskAccountNo(base.accountNo), kind: reason.kind }, "[budget-sync] 사람 멈춤 계좌 — 저절로 멈춤으로 덮지 않는다");
+      return Promise.resolve();
+    }
+    if (opts.enabledAt !== undefined && base !== null && base.enabledAt !== opts.enabledAt) {
+      logger.info(
+        { broker, account: maskAccountNo(base.accountNo), kind: reason.kind },
+        "[budget-sync] 보낸 뒤 다시 켜진 계좌 — 옛 결과로 멈추지 않는다",
+      );
+      return Promise.resolve();
+    }
     const reasons = (base?.mode === "stopped" ? base.stopReasons : []).map((r) => ({ kind: r.kind, servers: [...r.servers] }));
     const dup = reasons.some((r) => r.kind === reason.kind && sameServers(r.servers, reason.servers));
     if (base?.mode === "stopped" && dup) return Promise.resolve();
@@ -1612,7 +1636,9 @@ export class BudgetSync {
     accountNo: string,
     generation: number,
     fields: AdjustFields,
-  ): Promise<{ kind: "skipped" } | { kind: "legacy" } | { kind: "sent"; generation: number; outcome: AdminCommandOutcome }> {
+  ): Promise<
+    { kind: "skipped" } | { kind: "legacy" } | { kind: "sent"; generation: number; enabledAt: string | null; outcome: AdminCommandOutcome }
+  > {
     const t = this.#live(target);
     const admin = this.#deps.pipelines.get(target)?.admin;
     if (t === undefined || admin === undefined || t.generation !== generation) return { kind: "skipped" };
@@ -1622,6 +1648,8 @@ export class BudgetSync {
     }
     const acct = t.accounts.get(budgetSyncKey(broker, accountNo));
     if (acct === undefined) return { kind: "skipped" };
+    // 보낼 때 행의 enabledAt — 86 이 늦게 와 멈출 때 그 사이 다시 켠 행인지 가른다(리뷰 WR-07).
+    const enabledAt = this.#effectiveRow(broker, accountNo)?.enabledAt ?? null;
     this.#sendsInFlight += 1;
     this.#lastSentAtMs = this.#now();
     logger.debug(
@@ -1647,7 +1675,7 @@ export class BudgetSync {
       if (outcome.kind === "result" && outcome.result.budgetSync !== undefined) {
         this.#heldOf(target, budgetSyncKey(broker, accountNo)).add(outcome.result.budgetSync.epoch);
       }
-      return { kind: "sent", generation, outcome };
+      return { kind: "sent", generation, enabledAt, outcome };
     } finally {
       this.#sendsInFlight -= 1;
     }
@@ -1659,7 +1687,7 @@ export class BudgetSync {
    */
   #applyResult(
     ctx: JobCtx,
-    sent: { generation: number; outcome: AdminCommandOutcome },
+    sent: { generation: number; enabledAt: string | null; outcome: AdminCommandOutcome },
     epoch: string,
     opts: { restOnBadOp?: boolean } = {},
   ): bigint | null {
@@ -1688,6 +1716,7 @@ export class BudgetSync {
       );
     }
     const row = this.#effectiveRow(broker, accountNo) ?? null;
+    const late = { enabledAt: sent.enabledAt }; // 늦은 86 — 보낸 뒤 다시 켠 행 · 사람 멈춤은 덮지 않는다(리뷰 WR-07)
     switch (r.code) {
       case ADMIN_CODE.Ok:
         if (r.budgetSync !== undefined) this.#remember86(target, t, key, r.budgetSync);
@@ -1697,10 +1726,10 @@ export class BudgetSync {
         this.#remember86(target, t, key, r.budgetSync);
         return r.budgetSync.epoch === epoch ? r.budgetSync.seq : null;
       case ADMIN_CODE.BudgetSyncNoPosition:
-        void this.#stop(broker, accountNo, row, { kind: "no_position", servers: [target] });
+        void this.#stop(broker, accountNo, row, { kind: "no_position", servers: [target] }, late);
         return null;
       case ADMIN_CODE.BudgetSyncSelfEpoch:
-        void this.#stop(broker, accountNo, row, { kind: "same_epoch", servers: this.#registryOrder([source, target]) });
+        void this.#stop(broker, accountNo, row, { kind: "same_epoch", servers: this.#registryOrder([source, target]) }, late);
         return null;
       case ADMIN_CODE.BudgetSyncNoJournal:
         return null; // 그 대상만 다음 깨움까지 기다린다(멈춤 아님)
@@ -1713,7 +1742,7 @@ export class BudgetSync {
         // 1 · 5 · 모르는 code — 의도된 영구 멈춤: 1 은 relay 가 형식 · 범위를 먼저 막으므로 오면 relay 결함, 5 · 모르는 code 는 사람이
         // 원인을 봐야 하는 신호라 자동 재시도하지 않는다(풀기 = 기준점 맞추기).
         logger.error({ target, source, account, code: r.code }, "[budget-sync] op 11 예상 밖 code — 그 계좌 동기화 멈춤");
-        void this.#stop(broker, accountNo, row, { kind: "relay_error", servers: [target] });
+        void this.#stop(broker, accountNo, row, { kind: "relay_error", servers: [target] }, late);
         return null;
     }
   }
