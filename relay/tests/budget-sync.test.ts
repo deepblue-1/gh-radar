@@ -17,6 +17,9 @@ import {
   BUDGET_SYNC_ADVANCE_MIN_MS,
   BUDGET_SYNC_LAG_SEQ,
   BUDGET_SYNC_QUIET_MS,
+  BUDGET_SYNC_RETRY_BASE_MS,
+  BUDGET_SYNC_RETRY_MAX_ATTEMPTS,
+  BUDGET_SYNC_RETRY_MAX_MS,
   BudgetSync,
   BudgetSyncBusyError,
   BudgetSyncNotOnError,
@@ -1196,6 +1199,124 @@ describe("BudgetSync — P45 전달(45-05)", () => {
     expect(JSON.stringify(errorSpy.mock.calls)).not.toContain(ACCT);
   });
 
+  // ---------------- 리뷰 WR-01 — 일시 실패 뒤 늦은 다시 깨움 ----------------
+
+  /** 가짜 타이머(setTimeout · clearTimeout 만) 안에서 돈다 — 마이크로태스크 `flush` 는 그대로. */
+  async function withFakeTimers(fn: () => Promise<void>): Promise<void> {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      await fn();
+    } finally {
+      vi.useRealTimers();
+    }
+  }
+
+  it("리뷰 WR-01 — 합산 실패 뒤 같은 계좌 체결이 다시 오지 않아도 30초 뒤 한 번 다시 돌아 op 11 을 보낸다", async () => {
+    await withFakeTimers(async () => {
+      const h = base();
+      const admin = h.pipe("KB117").admin;
+      answerOk(admin);
+      vi.spyOn(logger, "error").mockImplementation((() => undefined) as never);
+      h.sum.mockRejectedValueOnce(new Error("rpc 순간 오류"));
+      h.sum.mockResolvedValue(FILL);
+      ready120(h);
+      commit120(h);
+      await flush();
+      expect(admin.command).not.toHaveBeenCalled();
+      vi.advanceTimersByTime(BUDGET_SYNC_RETRY_BASE_MS - 1);
+      await flush();
+      expect(admin.command).not.toHaveBeenCalled();
+      vi.advanceTimersByTime(1);
+      await flush();
+      expect(admin.command).toHaveBeenCalledTimes(1);
+      expect(adj(admin.command.mock.calls[0]?.[0])).toMatchObject({ epoch: E120, seq: 120n, prev: 100n, delta: -5000n });
+      // 성공하면 더 걸지 않는다
+      vi.advanceTimersByTime(BUDGET_SYNC_RETRY_MAX_MS * 4);
+      await flush();
+      expect(admin.command).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  it("리뷰 WR-01 — 86 timeout · code 16 뒤에도 늦게 다시(같은 prev 부터) · 멈춤 아님", async () => {
+    await withFakeTimers(async () => {
+      const h = base();
+      const admin = h.pipe("KB117").admin;
+      answerOk(admin);
+      admin.command.mockResolvedValueOnce({ kind: "timeout" });
+      admin.command.mockResolvedValueOnce(result(16));
+      h.sum.mockResolvedValue(FILL);
+      ready120(h);
+      commit120(h);
+      await flush();
+      expect(admin.command).toHaveBeenCalledTimes(1);
+      vi.advanceTimersByTime(BUDGET_SYNC_RETRY_BASE_MS);
+      await flush();
+      expect(admin.command).toHaveBeenCalledTimes(2); // code 16
+      vi.advanceTimersByTime(BUDGET_SYNC_RETRY_BASE_MS * 2);
+      await flush();
+      expect(admin.command).toHaveBeenCalledTimes(3);
+      expect(admin.command.mock.calls.map((c) => c[0].budgetSyncPrevSeq)).toEqual([100n, 100n, 100n]);
+      expect(h.sync.modeOf("KB", ACCT)).toBe("on");
+      expect(h.store.upsert).not.toHaveBeenCalled();
+    });
+  });
+
+  it("리뷰 WR-01 — 계속 실패하면 30 · 60 · 120 · 240 · 300초로 5번까지만 · warn 1줄 · close 뒤 타이머 0", async () => {
+    expect(BUDGET_SYNC_RETRY_MAX_ATTEMPTS).toBe(5);
+    await withFakeTimers(async () => {
+      const h = base();
+      vi.spyOn(logger, "error").mockImplementation((() => undefined) as never);
+      const warn = vi.spyOn(logger, "warn").mockImplementation((() => undefined) as never);
+      h.sum.mockRejectedValue(new Error("rpc 계속 실패"));
+      ready120(h);
+      commit120(h);
+      await flush();
+      expect(h.sum).toHaveBeenCalledTimes(1);
+      for (const [i, ms] of [30_000, 60_000, 120_000, 240_000, 300_000].entries()) {
+        vi.advanceTimersByTime(ms - 1);
+        await flush();
+        expect(h.sum).toHaveBeenCalledTimes(i + 1);
+        vi.advanceTimersByTime(1);
+        await flush();
+        expect(h.sum).toHaveBeenCalledTimes(i + 2);
+      }
+      vi.advanceTimersByTime(BUDGET_SYNC_RETRY_MAX_MS * 10);
+      await flush();
+      expect(h.sum).toHaveBeenCalledTimes(6);
+      expect(warn.mock.calls.filter((c) => String(c[1]).includes("늦은 다시 깨움을 멈춤"))).toHaveLength(1);
+      expect(vi.getTimerCount()).toBe(0);
+    });
+  });
+
+  it("리뷰 WR-01 — close() 는 걸린 다시 깨움을 지운다", async () => {
+    await withFakeTimers(async () => {
+      const h = base();
+      vi.spyOn(logger, "error").mockImplementation((() => undefined) as never);
+      h.sum.mockRejectedValue(new Error("rpc 실패"));
+      ready120(h);
+      commit120(h);
+      await flush();
+      expect(vi.getTimerCount()).toBe(1);
+      h.sync.close();
+      expect(vi.getTimerCount()).toBe(0);
+    });
+  });
+
+  it("리뷰 WR-01 — 대상 87 journalEpoch \"\" 로 쉬던 작업을 같은 세대의 다음 87(\"\" → 값)이 바로 깨운다", async () => {
+    const h = base({ journalEpoch: "" });
+    const admin = h.pipe("KB117").admin;
+    answerOk(admin);
+    h.sum.mockResolvedValue(FILL);
+    ready120(h);
+    commit120(h);
+    await flush();
+    expect(admin.command).not.toHaveBeenCalled();
+    h.deliver("KB117", snap("KB117", [{ accountNo: ACCT, budgetSync: [{ epoch: E120, seq: 100n }] }])); // 같은 세대 · 저널 열림
+    await flush();
+    expect(admin.command).toHaveBeenCalledTimes(1);
+    expect(adj(admin.command.mock.calls[0]?.[0])).toMatchObject({ seq: 120n, prev: 100n });
+  });
+
   it("counters — 마지막 송신 시각 · code 별 횟수", async () => {
     const h = base();
     const admin = h.pipe("KB117").admin;
@@ -2023,6 +2144,17 @@ describe("BudgetSync — P45 게이트 · 기준점 · 멈춤(45-16)", () => {
     expect(h.sum.mock.calls.map((c) => c[0].accountNo)).toContain("377-28502-101");
   });
 
+  it("리뷰 WR-01 — 게이트 ③ 이 뒤처짐(lagging)을 보면 그 쌍 작업을 깨워 op 11 을 보낸다(다시 누르면 통과할 수 있게)", async () => {
+    const h = await board();
+    h.pipe("KB120").writer.pos = { epoch: E120, seq: 130 };
+    h.sum.mockResolvedValue(FILL);
+    expect(await busyReason(h.sync.gate("KB", ACCT, { registered: REG }))).toBe("lagging");
+    await flush(60);
+    expect(op11Of(h, "KB117").map((i) => [i.budgetSyncSeq, i.budgetSyncPrevSeq])).toEqual([[130n, 120n]]);
+    h.sum.mockResolvedValue({ deltaKrw: 0n, fills: 0, lastFillSeq: null });
+    expect(await h.sync.gate("KB", ACCT, { registered: REG })).toMatchObject({ gated: true });
+  });
+
   it("on · 위치 뒤 합산이 체결 0 → 통과 / 합산 실패 → journal(체결 기록 확인 못 함)", async () => {
     const h = await board();
     h.pipe("KB120").writer.pos = { epoch: E120, seq: 130 };
@@ -2082,14 +2214,15 @@ describe("BudgetSync — P45 게이트 · 기준점 · 멈춤(45-16)", () => {
     expect(h.sync.modeOf("KB", ACCT)).toBe("stopped");
   });
 
-  it("검토 반영 — epoch 변경 대기(KB120 확정 { E2, 3 } · 이전 E1 · KB117 E2 없음 · E1 = 300) → lagging · 멈춤 0 · upsert 0", async () => {
+  it("검토 반영 — epoch 변경 대기(KB120 확정 { E2, 3 } · 이전 E1 · KB117 E2 없음 · E1 = 300) → lagging · 멈춤 0 · upsert 0 / 리뷰 WR-01 — 그 쌍을 깨워 E2 위치 설정을 보낸다", async () => {
     const h = await board({ kb117: { accountNo: ACCT, budgetKrw: BASE_KRW, budgetSync: [{ epoch: E1, seq: 300n }] } });
     h.pipe("KB120").writer.pos = { epoch: E2, seq: 3 };
     h.pipe("KB120").writer.prev = E1;
     expect(await busyReason(h.sync.gate("KB", ACCT, { registered: REG }))).toBe("lagging");
+    await flush(60);
     expect(h.store.upsert).not.toHaveBeenCalled();
     expect(h.sync.modeOf("KB", ACCT)).toBe("on");
-    expect(op11Of(h, "KB117")).toHaveLength(0);
+    expect(op11Of(h, "KB117").map((i) => [i.budgetSyncEpoch, i.budgetSyncSeq, i.budgetSyncSet])).toEqual([[E2, 0n, true]]);
   });
 
   it("검토 pass-2 Warning 1 — 같은 상태를 relay 메모리가 빈 새 BudgetSync(E1 이벤트를 받은 적 없음)로 → 역시 lagging · 멈춤 0", async () => {

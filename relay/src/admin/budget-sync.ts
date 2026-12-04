@@ -6,7 +6,8 @@
  *
  * 결정 근거:
  *   D-02 ①      깨움은 기록기 `committed`(적재 배치마다) · 기록기 `position`(출처 쌍이 생김) · 접속 직후 87 뿐 — 주기 타이머로 DB 를
- *               다시 읽지 않는다.
+ *               다시 읽지 않는다. 예외: 일시 실패로 끝난 작업만 작업 키당 늦은 다시 깨움 1개(횟수 상한 · 리뷰 WR-01 —
+ *               `BUDGET_SYNC_RETRY_*`) · 게이트가 뒤처짐을 보면 그 쌍을 깨움 · 같은 세대 87 에서 대상 저널이 열리면 깨움.
  *   D-02 ②      대상 서버 위치는 그 서버 87(admin "snapshot")에서만 통째로 다시 읽는다. 낮은 세대의 늦은 87 은 버리고, 세대가 오르면
  *               앞 세대 위치 · 예수금 기억을 쓰지 않는다(새 87 전에는 모른다 — admin `generation` 과 같은 세대의 87 만 쓴다).
  *   D-02 ③      출처 (epoch, seq) 는 `committedPosition()` 한 쌍뿐(검토 Blocker 2) — 기록기 epoch · lastAppliedSeq 를 따로 읽어
@@ -51,6 +52,15 @@ export const BUDGET_SYNC_QUIET_MS = 10_000;
 export const BUDGET_SYNC_LAG_SEQ = 2_000;
 /** 「증감 0 + 전진」 최소 간격((계좌, 출처)당). */
 export const BUDGET_SYNC_ADVANCE_MIN_MS = 60_000;
+/**
+ * 일시 실패 뒤 다시 깨움(리뷰 WR-01) — 합산 RPC 실패 · 86 결과 없음(timeout · offline) · code 16 · 대상 저널 안 열림 · 작업 예외로 끝난
+ * (대상, 계좌, 출처) 작업만 작업 키당 타이머 1개로 늦게 한 번 다시 돈다. 지연은 30초에서 두 배씩 5분까지 · 연속 5번이면 그만(경고
+ * 1줄 · 성공하면 다시 무장). 깨울 일이 없으면 타이머도 없다 — 주기 타이머가 아니다(D-02 ①). op 11 이 늘어나는 양은 실패 1건당 많아야
+ * 5회(한 번에 1건)다.
+ */
+export const BUDGET_SYNC_RETRY_BASE_MS = 30_000;
+export const BUDGET_SYNC_RETRY_MAX_MS = 300_000;
+export const BUDGET_SYNC_RETRY_MAX_ATTEMPTS = 5;
 /** seq 상한(서버 판정 ④ — 0 ~ INT64_MAX). */
 export const INT64_MAX_SEQ = (1n << 63n) - 1n;
 
@@ -96,6 +106,9 @@ type JobCtx = { target: string; source: string; broker: DmaBroker; accountNo: st
 
 /** 작업 키 하나의 비행 표시. */
 type Job = { dirty: boolean; advance: boolean; waiters: Array<() => void> };
+
+/** 실행 1회의 메모 — `retry` = 일시 실패로 끝났다(늦은 다시 깨움 대상 · 리뷰 WR-01). */
+type RunNote = { retry: boolean };
 
 /** op 11 칸(44 조립은 `#sendAdjust` 한 자리). */
 type AdjustFields = Required<
@@ -269,6 +282,8 @@ export class BudgetSync {
    * 세대가 바뀌어도 지우지 않는다(위치 **값**이 아니라 「가진 적 있음」 사실 — 값은 여전히 새 87 에서만 읽는다).
    */
   readonly #heldEpochs = new Map<string, Set<string>>();
+  /** 작업 키 → 일시 실패 뒤 다시 깨움(시도 횟수 · 걸린 타이머 — 리뷰 WR-01). 성공하면 지운다. */
+  readonly #retries = new Map<string, { attempts: number; timer: ReturnType<typeof setTimeout> | null }>();
   /** 상태 표 60초 미적재 error 로그를 이미 냈는가(적재되면 다시 무장 · 45-16 `health()`). */
   #storeAlarmed = false;
   #closed = false;
@@ -321,6 +336,8 @@ export class BudgetSync {
         }
       }
       const firstInGeneration = prev === undefined || prev.generation !== generation;
+      // 같은 세대에서 대상 저널이 열림("" → 값) — 「저널 안 열림」 으로 쉬던 작업을 깨운다(리뷰 WR-01 · 첫 87 이 아니어도).
+      const journalOpened = !firstInGeneration && prev?.journalEpoch === "" && journalEpoch !== null && journalEpoch !== "";
       // 세대가 바뀌면 앞 세대 86 예수금 기억을 버린다(노트 relay 규칙 1).
       if (firstInGeneration) this.#lastBudget.delete(serverKey);
       this.#targets.set(serverKey, {
@@ -332,6 +349,7 @@ export class BudgetSync {
         dropped: new Set(),
       });
       this.#checkTargets(serverKey);
+      if (journalOpened) this.#wakeTarget(serverKey);
     } catch (err) {
       logger.error({ serverKey, err: String(err) }, "[budget-sync] 87 처리 예외 — 무시하고 계속");
     }
@@ -846,6 +864,8 @@ export class BudgetSync {
 
   close(): void {
     this.#closed = true;
+    for (const r of this.#retries.values()) if (r.timer !== null) clearTimeout(r.timer);
+    this.#retries.clear();
     this.#targets.clear();
     this.#sources.clear();
     this.#heldEpochs.clear();
@@ -1097,7 +1117,10 @@ export class BudgetSync {
         if (!BUDGET_SYNC_EPOCH_RE.test(pos.epoch)) throw new BudgetSyncBusyError("journal");
         const p = acct.positions.get(pos.epoch);
         if (p === undefined) {
-          if (this.#epochSwitchOf(target, key, acct, pos, prev).kind === "switch") throw new BudgetSyncBusyError("lagging");
+          if (this.#epochSwitchOf(target, key, acct, pos, prev).kind === "switch") {
+            void this.#schedule(target, row, source); // 전달을 기다리는 쌍을 깨운다(멈춘 작업이면 409 만 거듭된다 · 리뷰 WR-01)
+            throw new BudgetSyncBusyError("lagging");
+          }
           await this.#stop(row.broker, row.accountNo, row, { kind: "no_position", servers: [target] });
           return "stopped";
         }
@@ -1120,7 +1143,10 @@ export class BudgetSync {
           );
           throw new BudgetSyncBusyError("journal");
         }
-        if (s.fills > 0) throw new BudgetSyncBusyError("lagging");
+        if (s.fills > 0) {
+          void this.#schedule(target, row, source); // 위와 같다 — 게이트가 뒤처짐을 보면 그 쌍을 깨운다(리뷰 WR-01)
+          throw new BudgetSyncBusyError("lagging");
+        }
       }
     }
     return "ok";
@@ -1428,14 +1454,18 @@ export class BudgetSync {
         job.advance = false;
         const waiters = job.waiters;
         job.waiters = [];
+        const note: RunNote = { retry: false };
         try {
-          await this.#runJob(ctx, advance);
+          await this.#runJob(ctx, advance, note);
         } catch (err) {
+          note.retry = true;
           logger.error(
             { target: ctx.target, source: ctx.source, account: maskAccountNo(ctx.accountNo), err: this.#scrub(err, ctx) },
-            "[budget-sync] 전달 작업 예외 — 다음 깨움까지 쉰다",
+            "[budget-sync] 전달 작업 예외 — 늦게 다시 깨운다",
           );
         } finally {
+          if (note.retry) this.#armRetry(jobKey, ctx);
+          else this.#clearRetry(jobKey);
           for (const w of waiters) w();
         }
       } while (job.dirty && !this.#closed);
@@ -1443,6 +1473,49 @@ export class BudgetSync {
       this.#jobs.delete(jobKey);
       for (const w of job.waiters) w(); // 닫힘으로 끝났으면 남은 기다림도 푼다
     }
+  }
+
+  /**
+   * 일시 실패 뒤 늦은 다시 깨움 1개(리뷰 WR-01) — 이미 걸렸으면 그대로 · 연속 `BUDGET_SYNC_RETRY_MAX_ATTEMPTS` 번이면 경고 1줄 뒤
+   * 그만(성공하면 `#clearRetry` 가 다시 무장). 타이머가 울리면 그 작업이 아직 돌아도 되는 행일 때만 `#schedule` 로 다시 들어간다.
+   */
+  #armRetry(jobKey: string, ctx: JobCtx): void {
+    if (this.#closed) return;
+    const r = this.#retries.get(jobKey) ?? { attempts: 0, timer: null };
+    this.#retries.set(jobKey, r);
+    if (r.timer !== null) return;
+    if (r.attempts >= BUDGET_SYNC_RETRY_MAX_ATTEMPTS) {
+      if (r.attempts === BUDGET_SYNC_RETRY_MAX_ATTEMPTS) {
+        r.attempts += 1;
+        logger.warn(
+          { target: ctx.target, source: ctx.source, account: maskAccountNo(ctx.accountNo), attempts: BUDGET_SYNC_RETRY_MAX_ATTEMPTS },
+          "[budget-sync] 일시 실패가 이어져 늦은 다시 깨움을 멈춤 — 다음 체결 · 재접속 · 저장 시도에서 다시",
+        );
+      }
+      return;
+    }
+    r.attempts += 1;
+    const delay = Math.min(BUDGET_SYNC_RETRY_BASE_MS * 2 ** (r.attempts - 1), BUDGET_SYNC_RETRY_MAX_MS);
+    const timer = setTimeout(() => {
+      r.timer = null;
+      if (this.#closed) return;
+      const row = this.#jobRow(ctx);
+      if (row === null) {
+        this.#retries.delete(jobKey); // 멈춤 · 사람 멈춤 · 참여 밖 — 다시 켤 때 새로 시작
+        return;
+      }
+      void this.#schedule(ctx.target, row, ctx.source);
+    }, delay);
+    timer.unref?.();
+    r.timer = timer;
+  }
+
+  /** 성공(일시 실패 아님)으로 끝난 작업 — 걸린 다시 깨움을 지우고 횟수를 되돌린다. */
+  #clearRetry(jobKey: string): void {
+    const r = this.#retries.get(jobKey);
+    if (r === undefined) return;
+    if (r.timer !== null) clearTimeout(r.timer);
+    this.#retries.delete(jobKey);
   }
 
   // ----------------------------------------------------------
@@ -1454,7 +1527,7 @@ export class BudgetSync {
    * 한 작업 안에서 출처 확정 위치 `pos` 는 한 번만 읽는다(같은 쌍으로 합산 · 송신 — 검토 Blocker 2). `advance` = 「증감 0 + 전진」
    * 표시(뒤처짐 · `prepareWrite` — 45-06): 합산이 0 이어도 위치를 `pos.seq` 까지 민다.
    */
-  async #runJob(ctx: JobCtx, advance = false): Promise<void> {
+  async #runJob(ctx: JobCtx, advance = false, note: RunNote = { retry: false }): Promise<void> {
     const { target, source, broker, accountNo, key } = ctx;
     const account = maskAccountNo(accountNo);
     // ① 모드 on · T, S ∈ members
@@ -1469,7 +1542,10 @@ export class BudgetSync {
       void this.#stop(broker, accountNo, row, { kind: "legacy_server", servers: [target] });
       return;
     }
-    if (t.journalEpoch === "") return;
+    if (t.journalEpoch === "") {
+      note.retry = true; // 저널이 열리면 87("" → 값)이 깨우지만 87 이 안 올 수도 있어 늦게 한 번 더(리뷰 WR-01)
+      return;
+    }
     // ④ 출처 확정 위치 한 쌍 — null(아직 모름)이면 쉼 · 멈춤 기록 0. 이전 확정 epoch 이름표도 같은 동기 구간에서 한 번 읽는다
     //   (사이에 await 없음 · 원천은 relay 메모리가 아니라 기록기 — 재시작 뒤에도 커서에서 이어진다 · 검토 pass-2 Warning 1).
     const writer = this.#deps.pipelines.get(source)?.writer;
@@ -1498,7 +1574,7 @@ export class BudgetSync {
     if (acct === undefined || t.dropped.has(key)) return;
     const budget = this.#budgetOf(target, t, key, acct);
     // ⑧ 위치 판정 · 출처 epoch 변경 절차(45-06 — 예수금 0 대상도 여기 닿는다: ⑨ 는 늘 ⑧ 뒤)
-    let after = await this.#positionOrEpochSwitch(ctx, row, acct, pos, budget === 0, prev, generation);
+    let after = await this.#positionOrEpochSwitch(ctx, row, acct, pos, budget === 0, prev, generation, note);
     if (after === null || this.#closed) return;
     // ⑨ 예수금 0(미설정) 대상에는 0 이 아닌 증감을 보내지 않는다 — 늘 ⑧ 뒤(노트 relay 규칙 5). 전진 표시가 없으면 쉼, 있으면 ⑧ 의
     //    위치 p 에서 증감 0 전진만(합산을 부르지 않는다 · seq = 이 작업의 pos.seq · 45-06 T2).
@@ -1512,7 +1588,7 @@ export class BudgetSync {
         budgetSyncPrevSeq: after,
         budgetSyncSet: false,
       });
-      if (sent0.kind === "sent" && !this.#closed) this.#applyResult(ctx, sent0, pos.epoch);
+      if (sent0.kind === "sent" && !this.#closed) this.#applyResult(ctx, sent0, pos.epoch, { note });
       return;
     }
     // ⑩ ~ ⑬ — code 17 이면 같은 pos 로 즉시 1회 더(작업당 1회)
@@ -1532,7 +1608,8 @@ export class BudgetSync {
           uptoSeq: upto,
         });
       } catch (err) {
-        logger.error({ target, source, account, err: this.#scrub(err, ctx) }, "[budget-sync] 증감 합산 실패 — 다음 깨움까지 쉰다");
+        logger.error({ target, source, account, err: this.#scrub(err, ctx) }, "[budget-sync] 증감 합산 실패 — 늦게 다시 깨운다");
+        note.retry = true;
         return;
       }
       if (this.#closed) return;
@@ -1547,7 +1624,7 @@ export class BudgetSync {
         budgetSyncSet: false,
       });
       if (sent.kind !== "sent" || this.#closed) return;
-      const next = this.#applyResult(ctx, sent, pos.epoch);
+      const next = this.#applyResult(ctx, sent, pos.epoch, { note });
       if (next === null) return;
       after = next;
     }
@@ -1580,11 +1657,12 @@ export class BudgetSync {
     zero: boolean,
     prev: string | null,
     generation: number,
+    note: RunNote,
   ): Promise<bigint | null> {
     const p = acct.positions.get(pos.epoch);
     if (p !== undefined) return p;
     const sw = this.#epochSwitchOf(ctx.target, ctx.key, acct, pos, prev);
-    if (sw.kind === "switch") return this.#epochSwitch(ctx, acct, pos, sw.prev, sw.p, zero, generation);
+    if (sw.kind === "switch") return this.#epochSwitch(ctx, acct, pos, sw.prev, sw.p, zero, generation, note);
     if (!zero) void this.#stop(ctx.broker, ctx.accountNo, row, { kind: "no_position", servers: [ctx.target] });
     return null;
   }
@@ -1622,6 +1700,7 @@ export class BudgetSync {
     p: bigint,
     zero: boolean,
     generation: number,
+    note: RunNote,
   ): Promise<bigint | null> {
     const { target, source, broker, accountNo, key } = ctx;
     const account = maskAccountNo(accountNo);
@@ -1637,7 +1716,8 @@ export class BudgetSync {
           uptoSeq: INT64_MAX_SEQ,
         });
       } catch (err) {
-        logger.error({ target, source, account, err: this.#scrub(err, ctx) }, "[budget-sync] 앞 epoch 꼬리 합산 실패 — 다음 깨움까지 쉰다");
+        logger.error({ target, source, account, err: this.#scrub(err, ctx) }, "[budget-sync] 앞 epoch 꼬리 합산 실패 — 늦게 다시 깨운다");
+        note.retry = true;
         return null;
       }
       if (this.#closed || this.#jobRow(ctx) === null) return null;
@@ -1654,7 +1734,7 @@ export class BudgetSync {
           budgetSyncSet: false,
         });
         if (tail.kind !== "sent" || this.#closed) return null;
-        this.#applyResult(ctx, tail, prev);
+        this.#applyResult(ctx, tail, prev, { note });
         if (!isOkResult(tail.outcome)) return null;
         if (this.#jobRow(ctx) === null) return null;
       }
@@ -1667,7 +1747,7 @@ export class BudgetSync {
       budgetSyncSet: true,
     });
     if (set.kind !== "sent" || this.#closed) return null;
-    this.#applyResult(ctx, set, pos.epoch, { restOnBadOp: true });
+    this.#applyResult(ctx, set, pos.epoch, { restOnBadOp: true, note });
     if (!isOkResult(set.outcome)) return null;
     const t = this.#live(target);
     if (t === undefined || t.generation !== generation) return null;
@@ -1747,13 +1827,14 @@ export class BudgetSync {
     ctx: JobCtx,
     sent: { generation: number; enabledAt: string | null; outcome: AdminCommandOutcome },
     epoch: string,
-    opts: { restOnBadOp?: boolean } = {},
+    opts: { restOnBadOp?: boolean; note?: RunNote } = {},
   ): bigint | null {
     const { target, source, broker, accountNo, key } = ctx;
     const account = maskAccountNo(accountNo);
     const { outcome } = sent;
     if (outcome.kind !== "result") {
-      logger.info({ target, source, account, kind: outcome.kind }, "[budget-sync] op 11 결과 없음 — 다음 깨움까지 쉰다");
+      logger.info({ target, source, account, kind: outcome.kind }, "[budget-sync] op 11 결과 없음 — 늦게 다시 깨운다");
+      if (opts.note !== undefined) opts.note.retry = true;
       return null;
     }
     const r = outcome.result;
@@ -1790,13 +1871,17 @@ export class BudgetSync {
         void this.#stop(broker, accountNo, row, { kind: "same_epoch", servers: this.#registryOrder([source, target]) }, late);
         return null;
       case ADMIN_CODE.BudgetSyncNoJournal:
-        return null; // 그 대상만 다음 깨움까지 기다린다(멈춤 아님)
+        if (opts.note !== undefined) opts.note.retry = true; // 그 대상만 기다렸다 다시(멈춤 아님 · 노트 relay 규칙 6 · 리뷰 WR-01)
+        return null;
       case ADMIN_CODE.NoSuchAccount:
         t.dropped.add(key); // 다음 87 까지 그 대상의 그 계좌는 대상 아님
         return null;
       default:
         // 위치 설정(epoch 변경 · 45-06)의 code 1 은 그 작업만 쉰다 — 위치를 기억하지 않고 다음 깨움에서 다시(플랜 45-06 T1).
-        if (opts.restOnBadOp === true && r.code === ADMIN_CODE.BadOp) return null;
+        if (opts.restOnBadOp === true && r.code === ADMIN_CODE.BadOp) {
+          if (opts.note !== undefined) opts.note.retry = true;
+          return null;
+        }
         // 1 · 5 · 모르는 code — 의도된 영구 멈춤: 1 은 relay 가 형식 · 범위를 먼저 막으므로 오면 relay 결함, 5 · 모르는 code 는 사람이
         // 원인을 봐야 하는 신호라 자동 재시도하지 않는다(풀기 = 기준점 맞추기).
         logger.error({ target, source, account, code: r.code }, "[budget-sync] op 11 예상 밖 code — 그 계좌 동기화 멈춤");
