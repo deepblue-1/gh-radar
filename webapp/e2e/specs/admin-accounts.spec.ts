@@ -424,7 +424,8 @@ test('P45-A1 1080 — 시작 전 블록 · 기준점 맞추기 → 켜짐', asyn
   expect(syncWrites(api)[0]).toEqual({
     method: 'POST',
     path: `/accounts/KB/${ADMIN_SYNC_OFF_ACCOUNT}/budget-sync/baseline`,
-    body: { budgetKrw: 387_401_657 },
+    // WR-53 — 서버 값(KB120)을 골랐으니 그 서버 · 단추 값을 basis 로 싣는다(relay 가 지금 값과 대조).
+    body: { budgetKrw: 387_401_657, basis: { serverKey: 'KB120', budgetKrw: 387_401_657 } },
   });
   await expect(panel).toHaveCount(0);
   await expect.poll(() => gets(api, '/users').length).toBeGreaterThan(usersGetsBefore);
