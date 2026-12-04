@@ -388,6 +388,57 @@ describe('줄 「지우기」 · 확인 창(⑨ · D-23)', () => {
     expect(deleteMock.mock.calls[0]).toEqual([8, false]);
   });
 
+  it('(CR-51) partial 줄 · 출처 KB120 ∈ ok · 지금 값 ≠ 목표값 → 목표값 대조로 떨어지지 않음 · 상자 켜짐 · 되돌림 미리 보기 · DELETE(9, true)', async () => {
+    deleteMock.mockResolvedValue(OK);
+    const partialRow = ledgerRow(9, {
+      txDate: '2026-11-19',
+      kind: 'contribute',
+      who: 'H',
+      toAcc: 'kbG',
+      amountKrw: 100_000_000,
+      reflect: true,
+      seeded: false,
+      // KB120 만 받음(목표값 945,000,000) — 그 뒤 체결로 지금 845,000,000(≠ 목표값). 출처는 KB120(받은 서버).
+      pend: { kbG: { deltaKrw: 100_000_000, targetKrw: 945_000_000, reason: 'partial', servers: { ok: ['KB120'], missed: ['KB117'] } } },
+    });
+    const v = view();
+    fetchSettlementMock.mockResolvedValue({
+      ...v,
+      accounts: v.accounts.map((a) => (a.accKey === 'kbG' ? { ...a, source: 'KB120' } : a)),
+      ledger: [...LEDGER, partialRow],
+    });
+    await ready();
+    await expand(9);
+    click(rowAction(9, '지우기'));
+    expect(confirmSwitch()?.getAttribute('aria-checked')).toBe('true');
+    expect(confirmLines()).toBe('KB 정근형 예수금 8억 4,500만 → 7억 4,500만');
+    click(confirmButton('지우기'));
+    await waitFor(() => expect(deleteMock).toHaveBeenCalledTimes(1));
+    expect(deleteMock.mock.calls[0]).toEqual([9, true]);
+  });
+
+  it('(CR-51 방어선) partial 줄 · 출처를 모름(응답에 source 없음) → 상자 켜짐 · 스위치 값 그대로 보냄(판정은 server)', async () => {
+    deleteMock.mockResolvedValue(OK);
+    const partialRow = ledgerRow(9, {
+      txDate: '2026-11-19',
+      kind: 'contribute',
+      who: 'H',
+      toAcc: 'kbG',
+      amountKrw: 100_000_000,
+      reflect: true,
+      seeded: false,
+      pend: { kbG: { deltaKrw: 100_000_000, targetKrw: 945_000_000, reason: 'partial', servers: { ok: ['KB120'], missed: ['KB117'] } } },
+    });
+    fetchSettlementMock.mockResolvedValue({ ...view(), ledger: [...LEDGER, partialRow] });
+    await ready();
+    await expand(9);
+    click(rowAction(9, '지우기'));
+    expect(q('[data-slot="reflect-box"]', confirmBox()!)).not.toBeNull();
+    click(confirmButton('지우기'));
+    await waitFor(() => expect(deleteMock).toHaveBeenCalledTimes(1));
+    expect(deleteMock.mock.calls[0]).toEqual([9, true]);
+  });
+
   it('스위치를 끄고 지우면 DELETE(7, false)', async () => {
     deleteMock.mockResolvedValue(OK);
     await ready();

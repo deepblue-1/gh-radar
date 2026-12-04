@@ -21,10 +21,12 @@ import {
   appliedEffect,
   appliedEffectAt,
   effectDiff,
+  hasPartialPend,
   isGateRejectedPend,
   isSettlementMarketHours,
   nowBudgetsOfAccounts,
   nowBudgetsOfReads,
+  nowSourcesOfAccounts,
   nowSourcesOfReads,
   pendAccKeys,
   reconcilePend,
@@ -188,6 +190,15 @@ describe("reconcilePend · appliedEffectAt (Pitfall 2 목표값 대조 · CR-01)
     expect(
       nowBudgetsOfAccounts([acc("kbG", "known", 445_000_000), acc("kyH", "stale", 684_000_000), acc("kyG", "unset", null)]),
     ).toEqual({ kbG: 445_000_000 });
+  });
+
+  it("(CR-51) nowSourcesOfAccounts — source 가 있는 계좌만 · hasPartialPend — partial 항목이 있는 줄이 하나라도 있으면 true", () => {
+    const acc = (accKey: SettlementAccountView["accKey"], source?: string) =>
+      ({ accKey, label: "", owner: "H", pool: "p1", state: "known", budgetKrw: 1, readAt: null, mismatch: false, ...(source ? { source } : {}) }) as SettlementAccountView;
+    expect(nowSourcesOfAccounts([acc("kbG", "KB120"), acc("kyH")])).toEqual({ kbG: "KB120" });
+    const partial: SettlementPend = { kbG: { deltaKrw: 1, targetKrw: 2, reason: "partial", servers: { ok: ["KB120"], missed: ["KB117"] } } };
+    expect(hasPartialPend([{ pend: {} }, { pend: partial }])).toBe(true);
+    expect(hasPartialPend([{ pend: { kbG: { deltaKrw: 1, targetKrw: 2, reason: "timeout" } } }])).toBe(false);
   });
 });
 

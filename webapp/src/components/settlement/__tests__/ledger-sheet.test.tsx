@@ -535,6 +535,22 @@ describe('LedgerSheet — 고치기(D-19 · D-23)', () => {
     expect(document.querySelector('[data-slot="reflect-off-note"]')).toBeNull();
   });
 
+  it('(CR-51) partial 줄 · 출처 KB120 ∈ ok · 지금 값 ≠ 목표값 → 옛 증감을 들어간 것으로 센다 · 미리 보기 = server 가 보낼 차이(새 금액 전체가 아님)', () => {
+    // 수익 출금 1억 · KB120 만 받음(목표값 745,000,000) — 그 뒤 체결로 지금 845,000,000.
+    const partial = {
+      ...old,
+      pend: { kbG: { deltaKrw: -100_000_000, targetKrw: 745_000_000, reason: 'partial' as const, servers: { ok: ['KB120'], missed: ['KB117'] } } },
+    };
+    const accounts = ACCOUNTS.map((a) => (a.accKey === 'kbG' ? { ...a, source: 'KB120' } : a));
+    open({ mode: 'edit', row: partial, accounts });
+    expect(preview()).toBe('');
+    type(amount(), '5000');
+    expect(preview()).toBe('KB 정근형 예수금 8억 4,500만 → 8억 9,500만');
+    // 「이전 반영분」 안내도 같은 판정(들어감)으로 — 스위치를 끄면 보인다.
+    click(sw());
+    expect(document.querySelector('[data-slot="reflect-off-note"]')?.textContent).toBe('이전 반영분은 예수금에 그대로 남아요');
+  });
+
   it('고치기 저장 → 바디는 고친 값', async () => {
     const { onSave } = open({ mode: 'edit', row: old });
     type(amount(), '5000');

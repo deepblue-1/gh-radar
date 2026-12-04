@@ -254,6 +254,11 @@ export interface SettlementAccountView {
   sync?: "on" | "off" | "unknown";
   /** active 등록 서버(연결 사용자 합집합)가 2대 이상 — 「계좌 메뉴에서 기준점 맞추기 ›」 링크 조건(상태와 무관 · UI E8 error). */
   syncTarget?: boolean;
+  /**
+   * 이번 조회 때 relay 로 읽은 값의 출처 서버 키(Phase 45 · CR-51) — server `nowSourcesOfReads` 와 같은 값(값이 0 이라 unset 으로
+   * 보이는 계좌 포함). 못 읽었으면 없다. 웹이 `partial` 항목을 server 와 같은 판정(출처 서버가 받았나)으로 보려고 싣는다.
+   */
+  source?: string;
 }
 
 export interface SettlementView {
@@ -425,8 +430,8 @@ export function buildSettlementAccounts(
         readAt: nowIso,
       });
       return pick.budgetKrw !== 0
-        ? { ...base, state: "known", budgetKrw: pick.budgetKrw, readAt: nowIso, mismatch }
-        : { ...base, state: "unset", budgetKrw: null, readAt: nowIso, mismatch: false };
+        ? { ...base, state: "known", budgetKrw: pick.budgetKrw, readAt: nowIso, mismatch, source: pick.source }
+        : { ...base, state: "unset", budgetKrw: null, readAt: nowIso, mismatch: false, source: pick.source };
     }
 
     const last = raw.reads.find((r) => r.accKey === def.key);
@@ -974,6 +979,21 @@ export function nowBudgetsOfAccounts(accounts: readonly SettlementAccountView[])
   const now: SettlementNowBudgets = {};
   for (const a of accounts) if (a.state === "known" && a.budgetKrw !== null) now[a.accKey] = a.budgetKrw;
   return now;
+}
+
+/**
+ * webapp — 화면 응답에서 이번 조회 때 읽은 값의 출처 서버(Phase 45 · CR-51). server `nowSourcesOfReads` 와 같은 값이라, 웹이
+ * `partial` 항목을 server 와 같은 판정으로 본다(목표값 대조로 떨어지지 않게). `source` 가 없는 계좌는 넣지 않는다.
+ */
+export function nowSourcesOfAccounts(accounts: readonly SettlementAccountView[]): SettlementNowSources {
+  const out: SettlementNowSources = {};
+  for (const a of accounts) if (typeof a.source === "string") out[a.accKey] = a.source;
+  return out;
+}
+
+/** 줄 pend 에 `partial`(일부 서버만 받음) 항목이 하나라도 있나 — 웹이 지우기 · 정산 취소의 반영 상자를 늘 보이는 방어선(CR-51). */
+export function hasPartialPend(rows: readonly Pick<SettlementLedgerRow, "pend">[]): boolean {
+  return rows.some((r) => pendAccKeys(r.pend).some((acc) => r.pend[acc]?.reason === "partial"));
 }
 
 /** 목표값 대조 결과. */

@@ -31,6 +31,8 @@ import { describe, expect, it } from "vitest";
 import { budgetSyncKey, type AdminAccountCostRow, type AdminAccountCostsRaw, type AdminBudgetSyncAccount } from "../admin";
 import {
   buildSettlementAccounts,
+  nowSourcesOfAccounts,
+  nowSourcesOfReads,
   carryBasisLabel,
   carryShown,
   cumProfit,
@@ -387,6 +389,19 @@ describe("buildSettlementAccounts (D-04)", () => {
     expect(reads).toEqual([]);
     expect(accounts[1]).toMatchObject({ accKey: "kyH", state: "stale", budgetKrw: 680_000_000, readAt: at });
     expect(accounts[0]).toMatchObject({ accKey: "kbG", state: "unset", budgetKrw: null, readAt: null });
+    // CR-51 — 못 읽은 계좌는 출처 서버가 없다(DB 의 마지막 값 출처를 싣지 않는다).
+    expect(accounts[1]!.source).toBeUndefined();
+  });
+
+  it("(CR-51) 읽은 계좌는 출처 서버 키를 싣는다 — server nowSourcesOfReads 와 같은 값(0 이라 unset 인 계좌 포함)", () => {
+    const costs: AdminAccountCostsRaw = {
+      servers: { KB120: [costRow("a01", "1001", 845_000_000)], KYOBO119: [costRow("a01", "2002", 0)] },
+    };
+    const { accounts, reads } = buildSettlementAccounts(raw(), costs, NOW);
+    expect(accounts[0]!.source).toBe("KB120");
+    expect(accounts[2]).toMatchObject({ accKey: "kyG", state: "unset", source: "KYOBO119" });
+    expect(accounts[3]!.source).toBeUndefined();
+    expect(nowSourcesOfAccounts(accounts)).toEqual(nowSourcesOfReads(reads));
   });
 
   it("못 읽음 + 마지막 값 0 → unset(그 시각)", () => {

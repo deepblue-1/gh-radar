@@ -5,9 +5,11 @@ import {
   addEffects,
   appliedEffectAt,
   effectDiff,
+  hasPartialPend,
   isBudgetSyncGateCode,
   isSettlementMarketHours,
   nowBudgetsOfAccounts,
+  nowSourcesOfAccounts,
   pendAccKeys,
   type SettlementAccountView,
   type SettlementCtx,
@@ -124,10 +126,21 @@ interface CancelTarget {
  * 지우기 · 정산 취소가 되돌릴 증감(CR-01 — server `revertOf` 와 같은 목표값 대조). 화면이 이번 조회 때 읽은 값으로 판정한다:
  * 지금 값 = 기록된 목표값인 계좌(보냈는데 응답만 못 받은 반영)는 「들어감」, 보냈지만 지금 못 읽은 계좌는 「들어갔을 수 있음」 으로
  * 센다 — 그래서 그런 계좌만 걸린 거래도 ⑩ 상자가 나오고 server 에 reflect true 를 보낸다(최종 판정은 server 가 그 순간 읽은 값으로).
+ * Phase 45(CR-51) — `partial`(일부 서버만 받음) 항목은 server 처럼 이번 조회의 출처 서버로 판정한다(`sources` · 목표값 대조로
+ * 떨어지면 체결로 값이 움직인 계좌를 「안 들어감」 으로 보고 반영 끔을 보내 되돌림이 빠진다).
  */
 function revertApplied(rows: readonly SettlementLedgerRow[], accounts: readonly SettlementAccountView[]) {
   const now = nowBudgetsOfAccounts(accounts);
-  return addEffects(rows.map((r) => appliedEffectAt(r, now, { unknownApplied: true })));
+  const sources = nowSourcesOfAccounts(accounts);
+  return addEffects(rows.map((r) => appliedEffectAt(r, now, { unknownApplied: true, sources })));
+}
+
+/**
+ * ⑩ 상자를 보일까(= server 에 스위치 값을 그대로 보낼까) — 되돌릴 증감이 있거나, 줄에 `partial` 항목이 있으면(CR-51 방어선 ·
+ * 일부 서버에는 들어가 있으니 판정은 server 에 맡긴다) 보인다. 아니면 상자 없이 늘 reflect false.
+ */
+function revertBoxShown(rows: readonly SettlementLedgerRow[], accounts: readonly SettlementAccountView[]): boolean {
+  return Object.keys(revertApplied(rows, accounts)).length > 0 || hasPartialPend(rows);
 }
 
 /**
@@ -259,7 +272,7 @@ export function SettlementClient() {
   const onConfirmDelete = async () => {
     const t = deleteTarget;
     if (!t || t.busy || t.locked) return;
-    const reflect = Object.keys(revertApplied([t.row], view?.accounts ?? [])).length > 0 ? t.reflect : false;
+    const reflect = revertBoxShown([t.row], view?.accounts ?? []) ? t.reflect : false;
     setDeleteTarget({ ...t, busy: true, error: null });
     try {
       const res = await deleteSettlementLedger(t.row.id, reflect);
@@ -319,7 +332,7 @@ export function SettlementClient() {
   const onConfirmCancel = async () => {
     const t = cancelTarget;
     if (!t || t.busy || t.locked) return;
-    const reflect = Object.keys(cancelApplied(t)).length > 0 ? t.reflect : false;
+    const reflect = revertBoxShown(t.outRows, view?.accounts ?? []) ? t.reflect : false;
     setCancelTarget({ ...t, busy: true, error: null });
     try {
       const res = await cancelSettlement(t.settle.id, reflect);
@@ -471,7 +484,7 @@ export function SettlementClient() {
               body={deleteConfirmText(deleteTarget.row, state.view.now)}
               confirmLabel={CONFIRM_TEXT.delete}
               reflect={
-                Object.keys(revertApplied([deleteTarget.row], state.view.accounts)).length > 0
+                revertBoxShown([deleteTarget.row], state.view.accounts)
                   ? {
                       on: deleteTarget.reflect,
                       onToggle: (next) =>
@@ -505,7 +518,7 @@ export function SettlementClient() {
               body={cancelConfirmText(cancelTarget.settle, cancelTarget.outRows.length, state.view.now)}
               confirmLabel={CONFIRM_TEXT.cancel}
               reflect={
-                Object.keys(cancelApplied(cancelTarget)).length > 0
+                revertBoxShown(cancelTarget.outRows, state.view.accounts)
                   ? {
                       on: cancelTarget.reflect,
                       onToggle: (next) =>

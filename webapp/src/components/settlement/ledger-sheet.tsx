@@ -13,6 +13,7 @@ import {
   isSettlementMarketHours,
   kstDateIso,
   nowBudgetsOfAccounts,
+  nowSourcesOfAccounts,
   personAllowedFor,
   reflectEffect,
   type SettlementAccKey,
@@ -244,12 +245,14 @@ export function LedgerSheet({ open, mode, row, accounts, nowIso, onClose, onSave
   const complete = isComplete(draft);
   const body = ledgerDraftToBody(draft, reflect);
   const now = nowBudgetsOfAccounts(accounts);
+  // Phase 45(CR-51) — partial 항목은 server 고치기처럼 이번 조회의 출처 서버로 판정한다(미리 보기 = server 가 실제로 보낼 차이).
+  const sources = nowSourcesOfAccounts(accounts);
   const lines = complete
-    ? reflectPreviewLines(effectDiff(editRow ? appliedEffectAt(editRow, now) : {}, reflectEffect(body)), accounts)
+    ? reflectPreviewLines(effectDiff(editRow ? appliedEffectAt(editRow, now, { sources }) : {}, reflectEffect(body)), accounts)
     : [];
   // IN-04 — 반영했던(들어갔을 수 있는 것 포함) 거래를 스위치를 끄고 고치면 옛 증감은 예수금에 남는다 · 줄은 「반영 안 함」 이 된다.
   const keepsApplied =
-    editRow !== null && Object.keys(appliedEffectAt(editRow, now, { unknownApplied: true })).length > 0;
+    editRow !== null && Object.keys(appliedEffectAt(editRow, now, { unknownApplied: true, sources })).length > 0;
 
   /** 알약 변경 — 계좌 · 종류를 바꾸면 금액 칸의 「같은 계좌」 오류만 지운다(관련 알약). */
   const pickPill = (patch: Partial<LedgerDraft>, accRelated: boolean) => {
