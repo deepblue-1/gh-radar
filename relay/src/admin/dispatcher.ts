@@ -47,7 +47,8 @@
  *     끊긴 서버는 결과 `offline`(D-09). `prepareWrite` 가 「밀기가 닿지 않음」 으로 거절하면 그 에러도 그대로(op 6 0건 · 리뷰
  *     WR-02). 줄은 계좌 단위(`account:<증권사>:<정규화 계좌>`) · 기록 없음.
  *   - 쓰기 없는 사전 확인 `checkBudgetGate`(거래 지우기 · 정산 취소) — 같은 게이트 · 거절 throw.
- *   - 옛 사용자 단위 `setAccountCost` op 6 — 같은 게이트(거절 throw · 허락이면 `prepareWrite`) · op 7 은 게이트 없음.
+ *   - 옛 사용자 단위 `setAccountCost` op 6 — 같은 게이트(거절 throw · 허락이면 `prepareWrite` 뒤 계좌 단위 경로와 같은 대상 · 계좌
+ *     줄 · 리뷰 WR-05) · op 7 은 게이트 없음.
  *   - op 3 · op 1 뒤 되싣기(`#reloadCosts`) — 처음 생긴 계좌의 예수금은 늘 `copyOnAdd` 를 먼저 부른다(`not_on` 만 지금처럼 op 6 ·
  *     `copied` 끝 · `skipped` · `failed` 는 warn 1줄 · op 6 없음). 87 0 복구는 `modeOf` 가 on · unknown 이면 예수금 op 6 을 보내지
  *     않는다(자동 재시도 기각 — 기준점 맞추기 몫). 수수료 · 매도세 op 7 은 어느 경우든 그대로다.
@@ -336,7 +337,10 @@ export class AdminDispatcher {
    *
    * Phase 45(옛 사용자 단위 경로 · 사실 6 ②) — op 6 이고 `budgetSync` 가 있으면 보내기 전에 게이트를 한 번 부른다(registered = 이
    * 사용자 그 계좌의 active 등록 서버). 거절이면 `BudgetSyncBusyError` 를 그대로 던진다(op 6 0건 · 409 는 경로 몫 · 45-17). 허락이면
-   * `prepareWrite` 뒤 종전 대상에 보낸다. op 7 은 게이트가 없다.
+   * (켜진 계좌) `prepareWrite` 뒤 계좌 단위 경로와 같은 대상 — 게이트 집합(붙은 참여 · 끊긴 서버 = `offline`) ∪ 이 사용자 등록 서버
+   * (리뷰 WR-05 — 다른 사용자 등록으로 같은 계좌를 가진 참여 서버를 빼고 보내면 값이 갈린 채 동기화가 이어진다). 다른 사용자 서버의
+   * op 6 계좌번호는 그 서버 87 원문. op 6 은 계좌 단위 줄(`account:` — 계좌 단위 쓰기 · 기준점 맞추기와 같은 줄)에도 선다(리뷰 WR-03).
+   * 게이트 없음(`gated: false`)은 종전 대상 그대로. op 7 은 게이트가 없다.
    */
   setAccountCost(
     dmaUserId: string,
@@ -352,13 +356,22 @@ export class AdminDispatcher {
       const rows = costTargetRows(await this.#deps.store.intent(dmaUserId), target);
       if (rows.length === 0) throw new IntentError("NO_SUCH_ACCOUNT");
       const accountNo = rows[0]!.accountNo;
+      const own = this.#serverKeysOf(rows);
       const sync = this.#deps.budgetSync;
-      if (cost.op === 6 && sync !== undefined) {
-        const gate = await sync.gate(target.broker, accountNo, { registered: this.#serverKeysOf(rows) });
-        if (gate.gated) await sync.prepareWrite(target.broker, accountNo);
-      }
       // 기록 없음(D-04) — #recordFinal · #record 를 부르지 않는다.
-      return this.#fanOut(progress, this.#serverKeysOf(rows), (serverKey) => this.#applyCost(serverKey, accountNo, cost));
+      if (cost.op !== 6 || sync === undefined) return this.#fanOut(progress, own, (serverKey) => this.#applyCost(serverKey, accountNo, cost));
+      return this.#serial(accountLaneKey(target.broker, accountNo), async () => {
+        const gate = await sync.gate(target.broker, accountNo, { registered: own });
+        if (!gate.gated) return this.#fanOut(progress, own, (serverKey) => this.#applyCost(serverKey, accountNo, cost));
+        await sync.prepareWrite(target.broker, accountNo);
+        const offline = new Set(gate.offline);
+        const no = normalizeAccountNo(accountNo);
+        return this.#fanOut(progress, this.#inRegistryOrder([...gate.targets, ...gate.offline, ...own]), (serverKey) =>
+          offline.has(serverKey)
+            ? Promise.resolve<AdminServerResult>({ server: serverKey, outcome: "offline" })
+            : this.#applyCost(serverKey, own.includes(serverKey) ? accountNo : (this.#rawAccountOf(serverKey, no) ?? accountNo), cost),
+        );
+      });
     });
     return this.#answerBy(dmaUserId, opts.deadlineAt, progress, full, (results) => results, { record: false, fallbackKeys });
   }

@@ -2078,6 +2078,21 @@ describe("P45 계좌 단위 예수금 쓰기 · 게이트 · op 3 뒤 copyOnAdd 
       expect(op6s(env.conns.KB121!)).toHaveLength(1);
     });
 
+    it("리뷰 WR-05 — 옛 setAccountCost op 6 · 켜진 계좌(게이트 허락 · 참여 KB117 은 다른 사용자 등록) → KB117 에도 op 6 · 끊긴 참여 서버는 offline", async () => {
+      const d = syncDouble({ gate: async () => ({ gated: true, targets: ["KB120", "KB117"], offline: ["KB121"] }) });
+      const env2 = setup(
+        { KB120: state({ u1: [kb(ACC)] }), KB121: state({ u1: [kb(ACC)] }), KB117: state({ u2: [kb(ACC)] }) },
+        [row("KB120"), row("KB117"), row("KB121")],
+        { budgetSync: d.sync },
+      );
+      seedU1(env2, [{ accountNo: ACC, servers: ["KB120", "KB121"] }]);
+      const results = await env2.dispatcher.setAccountCost("u1", { broker: "KB", accountNo: ACC }, { op: 6, budgetKrw: 4 }, { adminEmail: ADMIN });
+      expect(results.map((r) => `${r.server}:${r.outcome}`)).toEqual(["KB120:ok", "KB117:ok", "KB121:offline"]);
+      expect(op6s(env2.conns.KB117!)).toHaveLength(1);
+      expect(op6s(env2.conns.KB121!)).toHaveLength(0);
+      expect(d.gate.mock.calls[0]![2]).toEqual({ registered: ["KB120", "KB121"] });
+    });
+
     it("옛 setAccountCost op 7 → gate 안 부름 · op 7 그대로", async () => {
       const d = syncDouble({
         gate: async () => {
