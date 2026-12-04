@@ -139,7 +139,7 @@ adminAccountsRouter.post("/accounts", async (req, res, next) => {
 /**
  * 사용자 1명 relay 호출 → 팬아웃 1건. 거부(409) · 실패(502) · 클라이언트 없음은 그 항목 `error` 로 접는다(D-08 — 전체 실패로
  * 만들지 않는다). 계좌 저장(putAccount) · 수수료(op 7) 팬아웃이 함께 쓴다(quick 261106-ntl).
- * Phase 44 정산 예수금 반영(`services/settlement-budget.ts`)도 그대로 쓴다. 계좌 메뉴 예수금은 Phase 45 부터 계좌 단위 1회(아래).
+ * 예수금(계좌 메뉴 · 정산 반영)은 Phase 45 부터 이 팬아웃을 쓰지 않고 계좌 단위 1회 경로로 간다(아래 · `services/settlement-budget.ts`).
  */
 export async function fanoutOne(
   relay: RelayAdminClient | undefined,

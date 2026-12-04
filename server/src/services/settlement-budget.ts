@@ -334,11 +334,6 @@ export async function sendReflect(req: Request, plan: readonly ReflectPlanItem[]
   return (await sendPlan(req, plan)).pend;
 }
 
-/** 증감 한 벌 → 계획 + 보내기. 남은 계좌 pend. */
-export async function reflectDeltas(req: Request, read: SettlementRead, deltas: SettlementEffect): Promise<SettlementPend> {
-  return sendReflect(req, planReflect(read, deltas));
-}
-
 /**
  * 계좌별로 합친 pend → 줄별 pend — 그 계좌에 증감이 있는 줄마다 `{ deltaKrw: 그 줄 자기 증감, targetKrw: 합친 목표값, reason,
  * servers? }`(부분 반영이면 같은 servers — 한 번의 보내기 결과다). 받은 서버에만 되돌린 계좌(WR-51 · `attribution`)는 줄 증감이
